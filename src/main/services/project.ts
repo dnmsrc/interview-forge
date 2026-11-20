@@ -18,8 +18,9 @@ import { contentRoot, all, get, run, tx } from '../db'
 import { runLevel, runStages } from '../../shared/project-core.mjs'
 import { computeCoverage, indexNodes, topicKey } from '../../shared/project-coverage.mjs'
 import { recordProjectLevel } from './game'
+import { diagnoseCode, NoEndpoint } from '../ai/tasks'
 import type {
-  CoverageBucket, ProjectCard, ProjectCoverage, ProjectDetail, ProjectLevelCard,
+  CoverageBucket, ProjectCard, ProjectCoverage, ProjectDetail, ProjectDiagResult, ProjectLevelCard,
   ProjectRunResult, ProjectStageRun
 } from '../../shared/api'
 
@@ -493,15 +494,21 @@ export async function projectRunLevel(
       : (prev ? prev.code : lv.skeleton)
     const untouched = squashWs(src) === squashWs(baseCode)
     /**
-     * 只记「我正站着的那一步」的失败。
+     * 只记「我碰得到的那一步」的失败：当前站着的步，以及更靠前的步。
      *
-     * 站在第 3 步跑测试，第 4 步也会被判一遍：它当然红，因为第 4 步还没写。
-     * 把这种红算进「连续失败」，人还没开始写第 4 步就先攒了两次，
-     * 「卡 3 次看答案」的按钮会提前亮——兜底变成了捷径，而且每推进一次都白记一次。
-     * 跨步写（在第 1 步就把第 2 步写完）也不记：那份代码本来就是第 2 步的起点，
+     * 后续的步红了不记：站在第 3 步跑测试，第 4 步也会被判一遍，它当然红，
+     * 因为第 4 步还没写。把这种红算进「连续失败」，人还没开始写就先攒了两次，
+     * 「卡 3 次看答案」的按钮会提前亮——兜底变成了捷径，每推进一次还白记一次。
+     *
+     * 但更靠前的步红了必须记：那不是「还没写到」，而是「我刚把它改坏了」。
+     * 用户卡住时的真实形态就是这样——在第 4 步写 delete，顺手把第 1 步的透传弄红了，
+     * 判定串行停在前面，页面只能说「这次改动把第 1 步弄红了」，却永远攒不够
+     * 「连续 3 次」，于是标红行、看答案这些兜底全都不亮。现在把它算在第 N 步的账上。
+     *
+     * 跨步写（在第 1 步就把第 2 步写完）仍不记：那份代码本来就是第 2 步的起点，
      * 等他站到第 2 步再改、再跑，计数从那里开始，更符合「这一步我试了几次」。
      */
-    const onThisStep = typeof stepN !== 'number' || stuck.n === stepN
+    const onThisStep = typeof stepN !== 'number' || stuck.n <= stepN
     if (!untouched && onThisStep) stageFails[String(stuck.n)] = (stageFails[String(stuck.n)] ?? 0) + 1
   }
 
@@ -583,6 +590,63 @@ export function projectResetLevel(projectId: string, levelId: string) {
        WHERE project_id=? AND level_id=?`, [projectId, levelId])
   // 已发的 XP 不回收：奖励是「做到过」的凭证，重做不该倒扣
   return { ok: true }
+}
+
+/**
+ * 连续卡住后，请 AI 读一遍「这一步的代码，问题在哪一行」。
+ *
+ * 三个刻意的选择：
+ * 1) 服务端自己重跑判定，不接受前端传来的失败信息：输入必须是真实红字。
+ *    否则一次 devtools 改内存就能让 AI 去「诊断」一段根本没问题、或者压根没跑过的代码。
+ * 2) 只回行号落在用户代码范围内的 hint：小模型偶尔会指一个不存在的行，
+ *    与其在编辑器里画一个找不到的红点，不如不给（调用方还会再校验一次）。
+ * 3) 没配端点时返回结构化错误而不是抛异常：和 explain 的约定一致，
+ *    前端据此给「去设置页加端点」的引导，而不是弹一个红条。
+ */
+export async function projectDiagnose(
+  projectId: string, levelId: string, code: string, stepN: number
+): Promise<ProjectDiagResult> {
+  const p = loadOne(projectId)
+  const idx = p.levels.findIndex((l) => l.id === levelId)
+  if (idx < 0) throw new Error('关卡不存在')
+  const lv = p.levels[idx]
+  const stages = lv.stages ?? []
+  const src = String(code ?? '')
+  const n = Number(stepN) || 1
+  const st = stages.find((s) => s.n === n) ?? null
+
+  const r: any = stages.length
+    ? await runStages(src, stages, { timeoutMs: 4000 })
+    : await runLevel(src, lv.tests, { timeoutMs: 4000 })
+  const sg = stages.length ? (r.stages ?? []).find((x: any) => x.n === n) : null
+  const rawCases: any[] = stages.length ? (sg?.cases ?? []) : (r.cases ?? [])
+  const failed = rawCases
+    .map((c, i) => ({ c, i }))
+    .filter(({ c }) => !c.ok)
+    .map(({ c, i }) => ({
+      name: String(c?.name ?? ''),
+      message: String(c?.message ?? ''),
+      line: typeof c?.line === 'number' ? c.line : undefined,
+      // 内容作者写的失败诊断：AI 拿它当「最可能少写了什么」的提示，定位会准很多
+      diag: st?.diag?.[i]
+    }))
+
+  try {
+    const d = await diagnoseCode({
+      levelTitle: lv.title,
+      stepTitle: st?.title ?? lv.title,
+      goal: lv.goal,
+      hint: st?.hint ?? '',
+      code: src,
+      maxLine: src.split('\n').length,
+      cases: failed,
+      error: r.error ? { message: String(r.error.message ?? ''), line: r.error.line } : null
+    })
+    return { summary: d.summary, hints: d.hints, model: d.model, tokens: d.tokens, ms: d.ms }
+  } catch (e) {
+    if (e instanceof NoEndpoint) return { error: 'no-endpoint', message: e.message }
+    throw e
+  }
 }
 
 /**

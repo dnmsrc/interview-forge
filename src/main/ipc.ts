@@ -225,6 +225,7 @@ export const impl = {
     async resetLevel(projectId, levelId) { return projectSvc.projectResetLevel(String(projectId), String(levelId)) },
     async revertLevel(projectId, levelId) { return projectSvc.projectRevertLevel(String(projectId), String(levelId)) },
     async stepAnswer(projectId, levelId, step) { return projectSvc.projectStepAnswer(String(projectId), String(levelId), Number(step)) },
+    async diagnose(projectId, levelId, code, stepN) { return projectSvc.projectDiagnose(String(projectId), String(levelId), String(code ?? ''), Number(stepN) || 1) },
     async resetAll(projectId) { return projectSvc.projectResetAll(String(projectId)) },
     async coverage() { return projectSvc.projectCoverage() }
   },

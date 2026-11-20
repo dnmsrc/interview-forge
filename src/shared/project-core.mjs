@@ -35,6 +35,28 @@ const LEVEL_FIELDS = ['id', 'title', 'goal', 'skeleton', 'solution', 'tests']
  */
 const LEVEL_FIELDS_V2 = ['prereq', 'api', 'steps']
 
+/**
+ * 从错误栈里取出「用户代码第几行」。
+ *
+ * 关卡代码是用 vm.runInContext(code, { filename: 'level-code.js' }) 执行的，
+ * 所以 V8 的栈里会出现 `level-code.js:6:21` —— 这个行号就是编辑器里的行号，
+ * 不用猜、不用模型推断，运行时自己就说出来了。
+ *
+ * 只认 level-code.js：
+ * - 断言失败（same/ok 不满足）是从 level-tests.js 里抛的，那里的行号是测试的行，
+ *   对用户没有意义，更不能拿去标编辑器；
+ * - 拿不到行号就返回 undefined，前端退回「只显示文字」的老样子。
+ */
+const USER_CODE_FILE = 'level-code.js'
+function userLine(e) {
+  const stack = String(e?.stack ?? '')
+  // SyntaxError 的栈头是 `level-code.js:3`（没有列号），运行时错误是 `level-code.js:6:21`
+  const m = new RegExp(`${USER_CODE_FILE}:(\\d+)`).exec(stack)
+  if (!m) return undefined
+  const line = Number(m[1])
+  return Number.isInteger(line) && line > 0 ? line : undefined
+}
+
 function formatArg(v) {
   if (typeof v === 'string') return v
   try { return inspect(v, { depth: 2, breakLength: 140, compact: 3 }) } catch { return String(v) }
@@ -120,7 +142,7 @@ export async function runLevel(code, testsCode, opts = {}) {
         if (ret && typeof ret.then === 'function') {
           pending.push(Promise.resolve(ret).then(
             () => { c.ok = true },
-            (e) => { c.ok = false; c.message = String(e?.message ?? e) }
+            (e) => { c.ok = false; c.message = String(e?.message ?? e); c.line = userLine(e) }
           ))
         } else {
           c.ok = true
@@ -128,6 +150,7 @@ export async function runLevel(code, testsCode, opts = {}) {
       } catch (e) {
         c.ok = false
         c.message = String(e?.message ?? e)
+        c.line = userLine(e)
       } finally {
         currentCase = prev
       }
@@ -161,7 +184,7 @@ export async function runLevel(code, testsCode, opts = {}) {
     get __caseCount() { return cases.length }
   })
 
-  const wrap = (e) => ({ message: String(e?.message ?? e), stack: String(e?.stack ?? '') })
+  const wrap = (e) => ({ message: String(e?.message ?? e), stack: String(e?.stack ?? ''), line: userLine(e) })
   const finish = (error) => ({
     ok: !error && cases.length > 0 && cases.every((c) => c.ok),
     cases, logs, error, ms: Date.now() - started

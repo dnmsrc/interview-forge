@@ -227,6 +227,13 @@ export interface ProjectDetail extends ProjectCard {
 }
 export interface ProjectRunCase { name: string; ok: boolean; message: string
   /**
+   * 这条检查点失败时，用户代码里的行号（执行内核从 V8 错误栈的 level-code.js:N 取出）。
+   *
+   * 只有「运行时在这里抛错」才有值；断言失败（期望/实际不符）是从测试文件里抛的，
+   * 行号属于测试而不是用户代码，所以这里留空。前端据此把真正出错的那几行标红。
+   */
+  line?: number
+  /**
    * 失败诊断：这条检查点没做到时，最可能少写了什么。
    * 只在「跑红的用例」上由主进程附加（通过的、没跑到的都没有）——
    * 内容里逐条写，避免把「期望/实际」留成用户看不懂的原始值。
@@ -263,7 +270,7 @@ export interface ProjectRunResult {
    */
   answerReady: boolean
   logs: { level: string; text: string }[]
-  error: { message: string; stack: string } | null
+  error: { message: string; stack: string; line?: number } | null
   ms: number
   attempts: number
   /** 本次实际发放的 XP；重做已通关的关卡为 0（不重复给奖） */
@@ -273,6 +280,27 @@ export interface ProjectRunResult {
   projectDone: boolean
   solution: string | null
 }
+
+/** 卡关诊断里 AI 指出的「这一行有什么问题」 */
+export interface ProjectDiagHint {
+  /** 用户代码里的行号（1-based），服务端已校验落在代码范围内 */
+  line: number
+  text: string
+}
+/**
+ * 同一步连续卡住后，AI 对「我这段代码」的读法。
+ * 行号来自真实失败信息（V8 栈 / 服务端重跑判定），不是模型自己数的位置，
+ * 所以它可以直接接到编辑器的标红上。
+ */
+export interface ProjectDiag {
+  /** 一句话结论：这次卡住的主因 */
+  summary: string
+  hints: ProjectDiagHint[]
+  model: string
+  tokens: number
+  ms: number
+}
+export type ProjectDiagResult = ProjectDiag | ExplainErr
 
 /** preload 据此生成同名桥接方法（必须与主进程 impl 的方法名一一对应） */
 export const API_METHODS: Record<string, string[]> = {
@@ -291,7 +319,7 @@ export const API_METHODS: Record<string, string[]> = {
   ai: ['endpoints', 'saveEndpoints', 'test', 'usage', 'byTask', 'errors', 'tutorStatus', 'tutorStart', 'tutorStop', 'tutorLog', 'tutorSetMode', 'tutorSetModel', 'tutorCatalog'],
   settings: ['all', 'get', 'set'],
   game: ['overview', 'badges', 'events', 'drainEvents', 'bosses', 'chapters', 'reportExplorer'],
-  project: ['list', 'detail', 'run', 'saveDraft', 'resetLevel', 'revertLevel', 'stepAnswer', 'resetAll', 'coverage'],
+  project: ['list', 'detail', 'run', 'saveDraft', 'resetLevel', 'revertLevel', 'stepAnswer', 'diagnose', 'resetAll', 'coverage'],
   progress: ['summary', 'resetAll']
 }
 
@@ -493,6 +521,12 @@ export interface ForgeApi {
      * 只回这一步写完后到文件为止的代码，不含后面步骤，也不回测试源码。
      */
     stepAnswer(projectId: string, levelId: string, step: number): Promise<{ code: string; step: number }>
+    /**
+     * 同一步连续卡住后，请 AI 读一遍「我这段代码错在哪一行」。
+     * 服务端会自己重跑这一关的判定，不信任前端传来的失败信息；
+     * 没配 AI 端点时返回 error:'no-endpoint'，前端给引导而不是抛错。
+     */
+    diagnose(projectId: string, levelId: string, code: string, stepN: number): Promise<ProjectDiagResult>
     resetAll(projectId: string): Promise<{ ok: boolean }>
     /**
      * 全站覆盖总览：知识图谱里多少个知识点已经被项目闯关收编。

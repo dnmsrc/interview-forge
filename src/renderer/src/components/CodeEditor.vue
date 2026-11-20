@@ -18,9 +18,16 @@ const props = withDefaults(defineProps<{
   modelValue: string
   readonly?: boolean
   minHeight?: number
+  /**
+   * 需要标红的行（运行时错误实际抛在哪一行）。
+   * 只有行号、没有文案：编辑器的叠层只负责「指出位置」，解释放在右侧结果面板里，
+   * 这样不会把气泡塞进代码中间挡住人改。
+   */
+  marks?: { line: number }[]
 }>(), {
   readonly: false,
-  minHeight: 320
+  minHeight: 320,
+  marks: () => []
 })
 
 const emit = defineEmits<{
@@ -49,6 +56,8 @@ const padTop = ref(10)
 
 const lineCount = computed(() => Math.max(1, text.value.split('\n').length))
 const lineNumbers = computed(() => Array.from({ length: lineCount.value }, (_, i) => i + 1))
+/** 错误行集合：叠层与行号槽共用，Set 比每行 indexOf 快，也防止重复行号叠两层 */
+const errLines = computed(() => new Set((props.marks ?? []).map((m) => m.line)))
 /** 末尾补一个换行：让「最后一行为空」也占住一行高度，否则叠层比 textarea 少一行 */
 const highlighted = computed(() => `${highlightCode(text.value, 'js')}\n`)
 
@@ -242,7 +251,42 @@ function focusTodo(todo: string) {
   caretLine.value = line
 }
 
-defineExpose({ focusTodo })
+defineExpose({ focusTodo, focusLine, scrollToLine })
+
+/**
+ * 只把视野滚到某一行，不抢焦点、不动光标。
+ * 「标红了第 18 行」而错误行在屏幕外时，用它把那一行带进视野；
+ * 抢焦点会把用户正在写的光标顶走，所以和 focusLine 分开。
+ */
+function scrollToLine(line: number) {
+  const el = ta.value
+  if (!el || !Number.isInteger(line) || line < 1) return
+  if (line > text.value.split('\n').length) return
+  const viewH = el.clientHeight
+  const target = Math.max(0, padTop.value + (line - 1) * lineH.value - viewH / 2)
+  el.scrollTop = target
+  onScroll()
+}
+
+/**
+ * 把光标送到某个行号（结果面板点「第 6 行」就用这个）。
+ * 行号越界（比如那行已经被删掉）就静默不动，不因为「标红的行没了」打断人。
+ */
+function focusLine(line: number) {
+  const el = ta.value
+  if (!el || !Number.isInteger(line) || line < 1) return
+  const lines = text.value.split('\n')
+  if (line > lines.length) return
+  let offset = 0
+  for (let i = 0; i < line - 1; i++) offset += lines[i].length + 1
+  el.focus()
+  el.setSelectionRange(offset, offset)
+  const viewH = el.clientHeight
+  const target = Math.max(0, padTop.value + (line - 1) * lineH.value - viewH / 2)
+  el.scrollTop = target
+  onScroll()
+  caretLine.value = line
+}
 
 onMounted(() => {
   const el = ta.value
@@ -271,7 +315,10 @@ onMounted(() => {
     <!-- 行号槽：独立滚动容器，滚动位置由 textarea 的 scroll 事件驱动 -->
     <div ref="gutter" class="ce-gutter" aria-hidden="true">
       <div class="ce-lns">
-        <span v-for="n in lineNumbers" :key="n" class="ce-ln" :class="{ cur: n === caretLine }">{{ n }}</span>
+        <span
+          v-for="n in lineNumbers" :key="n" class="ce-ln"
+          :class="{ cur: n === caretLine, err: errLines.has(n) }"
+        >{{ n }}</span>
       </div>
     </div>
 
@@ -280,6 +327,7 @@ onMounted(() => {
       <div class="ce-overlay" aria-hidden="true">
         <div class="ce-bands" :style="{ transform: `translateY(${-scrollTop}px)` }">
           <span v-if="selRange" class="ce-band sel" :style="bandStyle(selRange[0], selRange[1] - selRange[0] + 1)" />
+          <span v-for="m in marks" :key="'err' + m.line" class="ce-band err" :style="bandStyle(m.line)" />
           <span class="ce-band cur" :style="bandStyle(caretLine)" />
         </div>
         <pre
@@ -345,6 +393,8 @@ onMounted(() => {
   transition: color var(--dur-fast), background-color var(--dur-fast);
 }
 .ce-ln.cur { color: var(--accent-2); background: color-mix(in oklab, var(--accent) 9%, transparent) }
+/* 出错行：行号变红 + 左侧红条，和「当前行」的高亮能同时看见（错误行通常就是光标所在行） */
+.ce-ln.err { color: var(--bad); font-weight: 600 }
 .ce.is-ro .ce-ln.cur { color: var(--text-dim); background: transparent }
 .ce.is-ro .ce-band.cur { background: transparent }
 
@@ -354,6 +404,12 @@ onMounted(() => {
 .ce-band { position: absolute; left: 0; right: 0; display: block; border-radius: 2px }
 .ce-band.cur { background: color-mix(in oklab, var(--accent) 7%, transparent) }
 .ce-band.sel { background: color-mix(in oklab, var(--accent) 4%, transparent) }
+/* 出错行：淡红底 + 左缘实条。用 --bad 的半透明混合而不是纯色，
+   叠在语法高亮上不盖住 token 颜色（叠层在 textarea 下面，文字仍是高亮层的） */
+.ce-band.err {
+  background: color-mix(in oklab, var(--bad) 13%, transparent);
+  box-shadow: inset 2px 0 0 var(--bad);
+}
 
 /* 高亮层：与 textarea 的字号/行高/内边距/空白完全一致，否则会错行 */
 .ce-hl {

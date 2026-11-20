@@ -135,4 +135,70 @@ ${userEdit ? `\n【用户手动修订后的内容 JSON】\n${userEdit}` : ''}
   return { action: ['fix', 'retire', 'replace', 'keep'].includes(data.action) ? data.action : 'keep', patch: data.patch, reason: String(data.reason ?? '') }
 }
 
+// ---------- 7. 卡关代码诊断 ----------
+
+/** 卡关诊断的输入：真实失败信息由服务层重跑判定得到，不信任渲染层传来的文本 */
+export interface CodeDiagInput {
+  levelTitle: string
+  stepTitle: string
+  goal: string
+  hint: string
+  code: string
+  maxLine: number
+  cases: { name: string; message?: string; line?: number; diag?: string }[]
+  error?: { message: string; line?: number } | null
+}
+
+export interface CodeDiagOutput {
+  /** 一句话结论：这次卡住的主因 */
+  summary: string
+  /** 按行的提示：行号必须在用户代码范围内（调用方会再过滤一遍） */
+  hints: { line: number; text: string }[]
+}
+
+/**
+ * 同一步连续错满 3 次后的「读代码」任务。
+ *
+ * 与 qaExplain 的区别：答疑是「我不懂这个概念」，这里是「我写了但跑不红/跑不对，
+ * 你看是哪一行的问题」。所以提示词必须死守两条约束：
+ * 1) 行号只能从给定的带行号代码里取，不许自己数、不许猜；
+ * 2) 有把握才说，没把握就少说——编一个不存在的行，比不说更伤人。
+ *
+ * 默认走内置答疑小模型（本地 CPU、零成本、离线可用）；它答不出来时前端可以换云端。
+ */
+export async function diagnoseCode(
+  input: CodeDiagInput, opts: { endpointId?: string; role?: 'tutor' | 'strong' } = {}
+): Promise<CodeDiagOutput & { model: string; tokens: number; ms: number }> {
+  const numbered = input.code.split('\n').map((l, i) => `${String(i + 1).padStart(3, ' ')} | ${l}`).join('\n')
+  const failed = input.cases
+    .filter((c) => c.message || c.diag)
+    .map((c) => `- ${c.name}：${c.message ?? ''}${c.diag ? `（提示：${c.diag}）` : ''}${c.line ? `（在代码第 ${c.line} 行抛错）` : ''}`)
+    .join('\n') || '（没有具体用例信息）'
+  const err = input.error
+    ? `\n【运行时错误】${input.error.message}${input.error.line ? `（第 ${input.error.line} 行）` : ''}\n`
+    : ''
+  const user = `我在做一个编程关卡练习，同一步连续错了 3 次，需要你读出问题出在哪一行。
+【关卡】${input.levelTitle}　【这一步】${input.stepTitle}
+【这一步要完成的事】${input.hint || input.goal}
+【我的代码（左边是行号）】
+${numbered}
+【没通过的检查点】
+${failed}${err}
+请只诊断「为什么没通过」，输出 JSON：
+{"summary":"一句话结论，说这次卡住的主因，≤60字","hints":[{"line":行号整数,"text":"这一行为什么要改、怎么改，≤50字"}]}
+硬约束：
+- hints 最多 3 条，按重要性排序，只放你确实有把握的；没有把握就返回空数组；
+- line 必须是上面代码里真实存在的行号（1 到 ${input.maxLine}），不许编造；
+- 不要重写整段代码，不要讲这个知识点的大道理，只说我这段代码的问题。`
+  const { data, model, outTokens, ms } = await chatJson<any>({
+    task: 'project_code_diag', role: opts.role ?? 'tutor', endpointId: opts.endpointId,
+    refType: 'project', maxTokens: 700, user, system: `你是代码审阅者，只指出这段代码里真实存在的问题。${JSON_ONLY}`
+  })
+  const hints = (Array.isArray(data.hints) ? data.hints : [])
+    .map((h: any) => ({ line: Number(h?.line), text: String(h?.text ?? '').trim() }))
+    .filter((h: any) => Number.isInteger(h.line) && h.line >= 1 && h.line <= input.maxLine && h.text)
+    .slice(0, 3)
+  return { summary: String(data.summary ?? '').trim(), hints, model, tokens: outTokens, ms }
+}
+
 export { NoEndpoint }
