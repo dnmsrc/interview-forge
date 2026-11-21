@@ -19,6 +19,7 @@ import * as srsSvc from './services/srs'
 import * as gameSvc from './services/game'
 import * as projectSvc from './services/project'
 import * as handwriteSvc from './services/handwrite'
+import * as coachSvc from './services/handwrite-coach'
 import * as progressSvc from './services/progress'
 import * as aiSvc from './ai/gateway'
 import * as tutorSvc from './ai/tutor-model'
@@ -231,10 +232,24 @@ export const impl = {
     async coverage() { return projectSvc.projectCoverage() }
   },
 
-  // 手写代码：筛选页的卡片墙 + 点进去的关卡地图（详情页）
+  /**
+   * 手写代码：筛选页的卡片墙 + 工作台（老程序员陪练）。
+   *
+   * 旧的关卡地图（detail → level 页）保留在路由里，但列表不再进它：
+   * 这一版的重心是「一道题一份工作台」，关卡验收那套先退居二线。
+   */
   handwrite: {
     async list() { return handwriteSvc.handwriteList() },
-    async detail(id: string) { return handwriteSvc.handwriteDetail(String(id ?? '')) }
+    async detail(id: string) { return handwriteSvc.handwriteDetail(String(id ?? '')) },
+    async coachOpen(id: string) { return coachSvc.coachOpen(String(id ?? '')) },
+    async coachCode(id: string, code: string) { return coachSvc.coachSaveCode(String(id ?? ''), String(code ?? '')) },
+    async coachRun(id: string, code: string, driver: string) {
+      return coachSvc.coachRun(String(id ?? ''), String(code ?? ''), String(driver ?? ''))
+    },
+    async coachAsk(id: string, question: string, code: string, driver: string) {
+      return coachSvc.coachAsk(String(id ?? ''), String(question ?? ''), String(code ?? ''), String(driver ?? ''))
+    },
+    async coachReset(id: string) { return coachSvc.coachReset(String(id ?? '')) }
   },
 
   // 从零开始：清空全部学习进度（不动 AI 配置与题库缓存）

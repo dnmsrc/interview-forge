@@ -66,9 +66,9 @@ function progressText(c: HandWriteCard) {
   return `未开始 · 共 ${c.levelCount} 关`
 }
 
-/** 进这道题的关卡地图 */
+/** 进这道题的工作台（老程序员陪练）。旧的关卡地图还在 /handwrite/:id/map，但卡片不再进它 */
 function open(c: HandWriteCard) {
-  void router.push({ name: 'handwrite-detail', params: { id: c.id } })
+  void router.push({ name: 'handwrite-work', params: { id: c.id } })
 }
 
 onMounted(() => { void load() })
@@ -117,7 +117,7 @@ onActivated(() => { if (loaded.value) void load() })
           v-for="c in shown" :key="c.id"
           class="card hcard lift"
           tabindex="0" role="link"
-          :aria-label="`打开「${c.title}」的关卡地图`"
+          :aria-label="`打开「${c.title}」的工作台`"
           @click="open(c)"
           @keydown.enter.prevent="open(c)"
           @keydown.space.prevent="open(c)"

@@ -7,6 +7,13 @@
   "tagline": "让 call/apply 把 this 换对，让 bind 在 new 调用时主动让位。",
   "difficulty": 2,
   "project": "mini-this-bind",
+  "coach": {
+    "entry": "myCall",
+    "signature": "myCall(fn, thisArg, ...args) · myApply(fn, thisArg, args) · myBind(fn, thisArg, ...args)",
+    "brief": "手写 call / apply / bind：让函数按你指定的对象作为 this 执行，bind 还要能预置参数。",
+    "goal": "myCall 把 this 换成 thisArg 并把剩余参数原样传进去；myApply 接收数组并摊开；myBind 返回一个新函数、预置参数拼在调用参数前面；被 bind 过的函数再用 new 调用时，绑定好的 this 要让位给新创建的对象，且构造函数返回对象时以返回值为准；thisArg 为 null/undefined 时退到全局对象，原始值要装箱。",
+    "start": "function myCall(fn, thisArg, ...args) {\n  // 先让 this 真的变成 thisArg，再谈别的\n}\n\nfunction myApply(fn, thisArg, args) {\n  // 只比 myCall 多做一件事\n}\n\nfunction myBind(fn, thisArg, ...preset) {\n  // 返回一个新函数；它被 new 调用时不能把 this 钉死\n}\n"
+  },
   "stacks": [
     "js"
   ],

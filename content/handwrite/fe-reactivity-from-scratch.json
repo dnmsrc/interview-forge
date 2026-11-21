@@ -7,6 +7,13 @@
   "tagline": "手写代理拦截、依赖收集与更新调度，做出「改数据就自动更新视图」的最小内核。",
   "difficulty": 4,
   "project": "mini-vue-reactivity",
+  "coach": {
+    "entry": "reactive",
+    "signature": "reactive(target) · effect(fn)",
+    "brief": "写一个最小响应式内核：reactive 返回的对象，读写都会经过你的代码；effect 里的函数用到哪些数据，那些数据一变它就自动重新执行。",
+    "goal": "reactive 读到的值与写入都落到原对象上，in / Object.keys / delete 行为不变；effect 首次立刻执行，并记住执行期间读过哪些属性；属性被写入后，读过它的 effect 重新执行；写入相同的值不重复触发；effect 里分支切换后，上一轮读过但这一轮不再读的依赖要清掉，不能残留触发；effect 嵌套时「当前正在收集谁」要能正确还原；触发时机可以交给调度器决定。",
+    "start": "function reactive(target) {\n  // 先别写。先问：什么样才算一个「响应式」？它和普通对象的区别在哪一行代码上\n}\n\nfunction effect(fn) {\n  // 谁在读、什么时候该重新跑，都归你管\n}\n"
+  },
   "stacks": [
     "vue",
     "js"

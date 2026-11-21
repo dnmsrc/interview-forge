@@ -76,8 +76,17 @@ if (instance) {
 // 以前 spawn('electron-vite.cmd', { shell: true }) 只在「由 npm run 启动」时才能找到命令
 // （npm 会把 node_modules/.bin 前置进 PATH）；一旦被 Start-Process / 别的进程树直接拉起，
 // 就会报 `'electron-vite.cmd' 不是内部或外部命令` 并以 127 退出——连日志都只有一行。
+/**
+ * `-w` / `--watch` 是必须的，不是可选优化。
+ *
+ * electron-vite 的 dev 默认只让 renderer 走 Vite 的 HMR，**不监听 main / preload**。
+ * 不加这个标志时，改 `src/main/**` 之后磁盘上的代码变了、产物 out/main 不重建，
+ * 页面继续跑旧主进程——表现是「明明改了代码，行为一点没变」，然后你会去怀疑
+ * 逻辑、去怀疑缓存，其实只是没重建。这个坑实测踩过：改了 AI 教练的提示词，
+ * 连续三轮验证拿到的都是旧提示词，直到对比 out/main/index.js 的 mtime 才发现。
+ */
 const cli = join(root, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js')
-const child = spawn(process.execPath, [cli, modeFlag, ...extra], { stdio: 'inherit', cwd: root })
+const child = spawn(process.execPath, [cli, modeFlag, '-w', ...extra], { stdio: 'inherit', cwd: root })
 child.on('exit', (code, signal) => process.exit(signal ? 1 : code ?? 0))
 child.on('error', (e) => {
   console.error('启动 electron-vite 失败：', e.message)

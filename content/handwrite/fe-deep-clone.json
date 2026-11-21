@@ -7,6 +7,13 @@
   "tagline": "改副本不能影响原对象：从递归拷贝写到循环引用与 Date。",
   "difficulty": 2,
   "project": "mini-deep-clone",
+  "coach": {
+    "entry": "deepClone",
+    "signature": "deepClone(value)",
+    "brief": "拿到一个对象，还它一个「内容一样、但改副本不会影响原对象」的新对象。",
+    "goal": "嵌套对象与数组要真的拷开（改副本不影响原对象）；循环引用不能爆栈、同一个对象被两个键引用时副本里仍是一份；Date / RegExp 保持各自类型而不是被拆成空对象；原始值直接返回。",
+    "start": "function deepClone(value) {\n  // 这里还什么都算不上。先在右边问：什么样才算「拷干净」？想清楚再下手\n}\n"
+  },
   "stacks": [
     "js"
   ],

@@ -25,7 +25,7 @@ import { join } from 'node:path'
 import { all, contentRoot } from '../db'
 import { STACK_LABEL, TOPIC_LABEL } from '../../shared/tag-labels'
 import { projectDetail } from './project'
-import type { HandWriteCard, HandWriteDetail, HandWriteLevel, HandWriteNodeRef, HandWriteTag } from '../../shared/api'
+import type { CoachProfile, HandWriteCard, HandWriteDetail, HandWriteLevel, HandWriteNodeRef, HandWriteTag } from '../../shared/api'
 
 interface HandWriteLevelFile {
   id: string
@@ -65,6 +65,26 @@ interface HandWriteFile {
    * 判题内核、阶段进度、草稿都在项目那边，这里不再造第二套，免得两份「已完成」各说各话。
    */
   project?: string
+  /**
+   * 工作台（老程序员陪练）的题目契约。只登记三件事：要交付的函数叫什么、
+   * 一句话任务、写完的标准。关卡那套 title/summary/steps 在这里用不上——
+   * 陪练模式下界面不摆步骤，路线是教练临时给的。
+   *
+   * 不写这段的题进不了工作台（列表卡片点进去会退回归档的关卡地图），
+   * 这是刻意的：契约不全，AI 给的场景脚本和用户函数对不上名。
+   */
+  coach?: {
+    /** 入口函数名，AI 的场景脚本按它调用 */
+    entry: string
+    /** 完整签名（可以有多个函数，用 · 分隔） */
+    signature?: string
+    /** 一句话任务：要达成什么效果 */
+    brief?: string
+    /** 写完的标准：要覆盖到哪些能力。只给 AI 看，界面不显示 */
+    goal?: string
+    /** 进页面时编辑器里的空壳 */
+    start?: string
+  }
 }
 
 function handwriteDir() { return join(contentRoot(), 'handwrite') }
@@ -208,5 +228,31 @@ function nodeTitles(): Map<string, string> {
     return new Map(rows.map((r) => [r.id, r.title]))
   } catch {
     return new Map()
+  }
+}
+
+/**
+ * 工作台的题目契约（老程序员陪练模式）。
+ *
+ * 内容里没写 coach 的题返回 null：调用方据此让卡片退回归档的关卡地图，
+ * 而不是在一个「连要写哪个函数都不知道」的工作台里让 AI 瞎猜。
+ * start 缺失时兜一个空壳——空编辑器里至少要有个能被调用的名字，
+ * 否则第一次运行只会得到 "xxx is not defined"，那不是教学。
+ */
+export function handwriteCoachProfile(id: string): CoachProfile | null {
+  const f = loadAll().find((x) => x.id === String(id ?? ''))
+  const c = f?.coach
+  if (!f || !c?.entry) return null
+  const entry = String(c.entry)
+  return {
+    id: f.id,
+    title: f.title,
+    domain: f.domain ?? '',
+    entry,
+    signature: String(c.signature ?? `${entry}()`),
+    brief: String(c.brief ?? f.tagline ?? ''),
+    goal: String(c.goal ?? ''),
+    start: String(c.start ?? '') || `function ${entry}() {\n  \n}\n`,
+    tags: tagsOf(f)
   }
 }

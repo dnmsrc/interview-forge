@@ -236,7 +236,37 @@ export const DDL_STATEMENTS = [
     updated_at TEXT DEFAULT (datetime('now','localtime')),
     PRIMARY KEY (project_id, level_id)
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_progress_project ON project_progress(project_id)`
+  `CREATE INDEX IF NOT EXISTS idx_progress_project ON project_progress(project_id)`,
+
+  // ---------- 手写代码工作台（老程序员陪练）----------
+  // 一道题一份会话：编辑器里的代码、上次跑的场景脚本、教练的「进展状态卡」。
+  // 刻意不塞进 project_progress：手写题不再按关卡验收（没有「通关」这个状态），
+  // 它记的是「这道题我写到哪了、和教练聊到哪了」。两套进度混在一张表里，
+  // 以后想分别重置都做不到。
+  `CREATE TABLE IF NOT EXISTS handwrite_session (
+    handwrite_id TEXT PRIMARY KEY,
+    code TEXT,
+    -- 最近一次在响应面板里跑的场景脚本。手动重跑要能拿回来，不能只在对话里躺着
+    driver TEXT,
+    -- 状态卡 JSON：{tried: 给过的场景, found: 指出的问题, next: 下一步}
+    -- 它是对早期对话的压缩替身：上下文只带它 + 最近几轮，不随对话变长而变长
+    state TEXT,
+    updated_at TEXT DEFAULT (datetime('now','localtime'))
+  )`,
+
+  // 对话逐条落库：教练的原话、附带的场景脚本、以及那次场景的自动运行结果。
+  // run 存快照而不是每次重跑——重跑会让「当时看到的那次红」变成「现在的绿」，
+  // 用户回头翻聊天记录时看到的结果就和当时说的对不上了。
+  `CREATE TABLE IF NOT EXISTS handwrite_msg (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    handwrite_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    scenario TEXT,
+    run TEXT,
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_hw_msg ON handwrite_msg(handwrite_id, id)`
 ]
 
 /**

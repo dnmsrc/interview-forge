@@ -212,6 +212,97 @@ export interface HandWriteDetail extends HandWriteCard {
   projectId: string | null
 }
 
+/**
+ * 手写工作台：这道题固定的「要交付什么」。
+ *
+ * 从「关卡验收」改成「老程序员陪练」之后，页面里唯一不变的锚点就是这几行：
+ * 他写的东西叫什么、调用方会怎么调它。没有它，AI 给的场景脚本和用户的函数对不上名，
+ * 响应面板里全是 "xxx is not defined"——那不是教学，是噪音。
+ *
+ * 起点代码（start）刻意只留一个空壳加一行注释：给空壳是为了让「调用方」找得到函数，
+ * 不是给答案。任何带实现的分支都必须出现在 AI 的正文里（而 AI 被禁止贴实现）。
+ */
+export interface CoachProfile {
+  /** 手写题 id（content/handwrite/*.json 的 id） */
+  id: string
+  title: string
+  domain: string
+  /** 你要交付的入口函数名，如 deepClone。AI 给的场景脚本按这个名字调用 */
+  entry: string
+  /** 完整签名，如 deepClone(value, memo?) */
+  signature: string
+  /** 一句话任务。只说「要达成什么效果」，不说步骤 */
+  brief: string
+  /**
+   * 写完的标准：要覆盖到哪些能力（不是步骤清单）。
+   * 只给 AI 看：它据此判断「这个实现够了没有」，也给它的场景挑靶子。
+   * 界面不显示——显示出来就变成检查点了，而这一版刻意没有检查点。
+   */
+  goal: string
+  /** 进页面时编辑器里的初始内容（空壳） */
+  start: string
+  tags: HandWriteTag[]
+}
+
+/** 一次场景运行的结果。形状与项目闯关的 testCase 同源，复用同一套断言引擎（shared/project-core.mjs） */
+export interface CoachRun {
+  /** 这次跑的场景脚本原文（AI 生成的那段） */
+  driver: string
+  cases: { name: string; ok: boolean; message?: string; line?: number }[]
+  logs: { level: string; text: string }[]
+  /** 代码整体没跑起来时的那一个异常；diag 是中文诊断，翻不出来时为 null */
+  error: { name?: string; message: string; stack: string; line?: number; diag?: CodeDiag | null } | null
+  ms: number
+}
+
+/** 一条对话。coach 消息可以带场景脚本与它那次运行的结果快照 */
+export interface CoachMsg {
+  id: number
+  role: 'user' | 'coach'
+  text: string
+  /** 这一轮教练给的场景脚本；没有则为 null（只讲道理也可以） */
+  scenario: string | null
+  /** 该场景跑出来的结果。存快照不重跑：重跑会把「当时的红」变成「现在的绿」 */
+  run: CoachRun | null
+  at: string
+}
+
+/**
+ * 进展状态卡。它是对早期对话的压缩替身：
+ * 上下文只带「状态卡 + 最近几轮」，对话再长，喂给模型的长度也基本不变。
+ * 由服务端机械维护（不花一次模型调用），所以不会因为模型跑偏而失真。
+ */
+export interface CoachState {
+  /** 已经给过的场景（一句话，按时间顺序） */
+  tried: string[]
+  /** 已经指出过的问题 */
+  found: string[]
+  /** 下一步该干嘛（一句话） */
+  next: string
+}
+
+/** 打开工作台时一次性拿到的全部状态：代码、上一条场景、对话、状态卡 */
+export interface CoachSession {
+  profile: CoachProfile
+  code: string
+  driver: string
+  msgs: CoachMsg[]
+  state: CoachState
+  /** 上次运行快照，重进页面时响应面板不空 */
+  lastRun: CoachRun | null
+}
+
+/** 问一次教练的结果。msg 是教练这条（含场景与自动运行结果） */
+export interface CoachAskResult {
+  msg: CoachMsg
+  run: CoachRun | null
+  state: CoachState
+  /** 'leak' = 它又贴了实现，被拦下来了；前端给一行灰字说明，不打断对话 */
+  guard: 'leak' | null
+  model: string
+  ms: number
+}
+
 /** 项目闯关（content/projects/*.json 的运行时视图）。关卡代码与测试都在主进程，前端只拿结果。 */
 export interface ProjectCard {
   id: string
@@ -545,7 +636,7 @@ export const API_METHODS: Record<string, string[]> = {
   settings: ['all', 'get', 'set'],
   game: ['overview', 'badges', 'events', 'drainEvents', 'bosses', 'chapters', 'reportExplorer'],
   project: ['list', 'detail', 'run', 'saveDraft', 'resetLevel', 'revertLevel', 'stepAnswer', 'diagnose', 'resetAll', 'coverage'],
-  handwrite: ['list', 'detail'],
+  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachReset'],
   progress: ['summary', 'resetAll']
 }
 
@@ -765,6 +856,26 @@ export interface ForgeApi {
     list(): Promise<HandWriteCard[]>
     /** 一道题的详情：整题信息 + 关卡清单。题不存在时返回 null，不抛异常 */
     detail(id: string): Promise<HandWriteDetail | null>
+
+    /**
+     * 打开工作台：拿到题目契约、上次的代码、对话、状态卡。
+     * 第一次打开（没有会话行）就按内容里的 start 建一份，并落一条开场白。
+     */
+    coachOpen(id: string): Promise<CoachSession | null>
+    /** 自动保存编辑器内容（前端防抖调用，不返回值给界面） */
+    coachCode(id: string, code: string): Promise<{ ok: boolean }>
+    /**
+     * 跑一段场景脚本。由前端在「手动重跑」或「AI 给了新场景」时调用。
+     * 用户代码与场景脚本在同一个 vm context 里，所以脚本能直接调用用户定义的函数。
+     */
+    coachRun(id: string, code: string, driver: string): Promise<CoachRun>
+    /**
+     * 问教练。服务端负责：拼上下文（状态卡 + 最近几轮）→ 调模型 → 拦「直接给实现」
+     * → 解析场景脚本 → 自动跑一次 → 落库。前端只负责显示。
+     */
+    coachAsk(id: string, question: string, code: string, driver: string): Promise<CoachAskResult>
+    /** 清空这道题的全部记录（代码回到空壳、对话清空）。不可撤销 */
+    coachReset(id: string): Promise<{ ok: boolean }>
   }
   /** 学习进度总账：设置页「从零开始」用它列清单、清空后回报清掉了什么 */
   progress: {

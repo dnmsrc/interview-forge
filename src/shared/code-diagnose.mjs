@@ -646,6 +646,20 @@ export function diagnoseError(code, error) {
 }
 
 /**
+ * 只跑扫描、不跑代码：返回一条中文语法诊断，没有问题时返回 null。
+ *
+ * 给「边打字边标红」用。渲染进程里不能起 vm，也不需要——这里要的只是
+ * 括号配平、引号闭合、中文标点这几类，纯文本扫描几十微秒就出结果。
+ * 它和 diagnoseError 共用同一套扫描与选优（pickScan），
+ * 所以编辑器里标出的行号和跑一次之后标出的行号是同一个说法，不会自相矛盾。
+ */
+export function diagnoseSyntax(code) {
+  const src = String(code ?? '')
+  const best = pickScan([...scanSyntax(src), ...scanDecls(src)])
+  return best ? { source: 'code', ...fromScan(best, src) } : null
+}
+
+/**
  * 「语法没错，但这一行不是你想的写法」。
  *
  * 这类问题编译能过、甚至测试也能跑，只是结果不对——V8 永远不会报它，

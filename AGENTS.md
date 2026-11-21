@@ -16,10 +16,15 @@
 ## 二、验证 UI 时不要重启实例
 
 - 改 renderer（`*.vue`、样式、router、store）：Vite HMR 立刻生效，**不重启**
-- 改 `src/main`、`src/preload`：electron-vite 自己会重启 Electron；重启前先确认实例是 `--hidden` 起的，
-  否则那一次重启就会弹窗
+- 改 `src/main`、`src/preload`：`scripts/dev.mjs` 已经给 electron-vite 加上 `-w`，会自动重建并重启 Electron；
+  重启会重建窗口，所以先确认实例是 `--hidden` 起的，否则那一次重启就会弹窗
+  - 反例（真实踩过）：`electron-vite` 的 `dev` 默认**只**让 renderer 走 HMR、不监听 main/preload。
+    没加 `-w` 时改主进程代码，`out/main` 不重建，页面继续跑旧主进程——表现为「代码明明改了，
+    行为一点没变」。判断方法很简单：看 `out/main/index.js` 的 mtime，没变就是没重建
 - 动手前先查有没有实例：`netstat -ano | findstr :9222`。有就复用，没有才起
 - 起多个实例用 `--instance=N`（CDP 端口 = 9222 + N - 1）
+- **别用 `taskkill /T` 杀 CDP 端口对应的 PID**：Electron 的进程树互相咬着，`/T` 会连带杀掉
+  别的实例的 renderer（实测把用户的可见窗口一起带走了）。要重启就按 PID 精确杀 electron 主进程 + dev.mjs + electron-vite 三个，再重起
 
 ## 三、常用命令
 
