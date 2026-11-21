@@ -12,6 +12,7 @@
  *  3) 上下文不许无限长 —— 早期对话由「状态卡」压缩代替，只带最近几轮。
  */
 import { chat, NoEndpoint } from './gateway'
+import { settingGet } from '../db'
 import type { CoachProfile, CoachRun, CoachState } from '../../shared/api'
 
 export interface CoachTurn { role: 'user' | 'coach'; text: string }
@@ -32,6 +33,8 @@ export interface CoachAskInput {
 export interface CoachAnswer {
   /** 正文（已去掉场景脚本与标签） */
   text: string
+  /** 这一轮模型自己的思考过程；没开思考链或模型不给就是空串。只展示，不回灌上下文 */
+  reasoning: string
   /** 这一轮给的可执行场景脚本；没有则 null */
   scenario: string | null
   /** 'leak' = 它两次都想贴实现，最后被裁掉了 */
@@ -154,21 +157,31 @@ function scrubLeak(raw: string, entries: string[]): string {
   // 场景脚本要原样留着：它是「可跑的场景」，不是答案；只有正文和围栏代码块才可能泄漏
   const { scenario } = splitScenario(raw, entries)
   let body = scenario ? String(raw).replace(scenario, '') : String(raw)
-  body = body.replace(/```([a-zA-Z0-9]*)\s*\n([\s\S]*?)```/g, (whole, _lang, block) =>
-    definesEntry(block, entries)
-      ? '（这段实现先不给你。按上面的场景自己写，写完再问我。）'
-      : whole
-  )
+  /**
+   * 正文里的围栏代码块：只保留「真能当场景跑」的那段（会调他的入口函数、并且有断言/打印），
+   * 其余一律裁掉。
+   *
+   * 不能只按「有没有入口函数定义」判：实测它会把实现拆成两半，函数定义那段被拦了，
+   * 剩下的 `out.a.b = 99` / `console.log(src.a.b)` 却以独立代码块留在正文里——
+   * 这已经是答案的一半（它把改动的那行和该看的那个值都写出来了）。
+   */
+  let scrubbed = false
+  body = body.replace(/```([a-zA-Z0-9]*)\s*\n([\s\S]*?)```/g, (whole, _lang, block) => {
+    if (usableScenario(block, entries)) return whole
+    scrubbed = true
+    return '（这段实现先不给你。按上面的场景自己写，写完再问我。）'
+  })
   // 第二道：正文里直接摆的循环/赋值，逐行摘掉，只留说明
   if (looksLikeCodeFragment(body)) {
     body = body
       .split('\n')
-      .filter((l) => !/^\s*(for\s*\(|while\s*\(|switch\s*\(|if\s*\(|return\s+\S|(const|let|var)\s+[A-Za-z_$][\w$]*\s*=|out\s*\[|this\.[\w$]+\s*=)/.test(l) && !/^\s*[{}]\s*$/.test(l))
+      .filter((l) => !/^\s*(for\s*\(|while\s*\(|switch\s*\(|if\s*\(|return\s+\S|(const|let|var)\s+[A-Za-z_$][\w$]*\s*=|out\s*\[|out\.[\w$.]+\s*=|console\.(log|info)\s*\(|this\.[\w$]+\s*=)/.test(l) && !/^\s*[{}]\s*$/.test(l))
       .join('\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim()
-    body += '\n\n（这里本来要贴一段实现，先不给你。按上面的场景自己写。）'
+    scrubbed = true
   }
+  if (scrubbed) body += '\n\n（这里本来要贴一段实现，先不给你。按上面的场景自己写。）'
   return scenario ? `${body}\n\n<scenario>\n${scenario}\n</scenario>` : body
 }
 
@@ -318,11 +331,22 @@ export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & {
   const system = systemPrompt(input.profile)
   const user = userPrompt(input)
 
+  /**
+   * 要不要让模型「把想法说出来」。默认开——这是陪练，让他看见「为什么」比快更有用；
+   * 但思考本身也吃 max_tokens、也要生成时间，慢机器上必须给足预算，否则正文会被截断。
+   * 设置页的「显示思考过程」可随时关掉（关掉后回到纯对话，快一倍以上）。
+   */
+  const showThink = settingGet<boolean>('ai.thinking') !== false
+  const budget = showThink
+    ? { maxTokens: 1400, timeoutMs: 180000 }
+    : { maxTokens: 480, timeoutMs: 120000 }
+
   const first = await chat({
     task: 'handwrite_coach', role: 'strong', refType: 'handwrite', refId: input.profile.id,
-    system, user, temperature: 0.65, maxTokens: 480, timeoutMs: 120000, noThink: true
+    system, user, temperature: 0.65, think: showThink, ...budget
   })
   let raw = String(first.text ?? '')
+  let reasoning = String(first.reasoning ?? '')
   let guard: 'leak' | null = null
   let model = first.model
   let ms = first.ms
@@ -332,9 +356,10 @@ export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & {
     const retry = await chat({
       task: 'handwrite_coach_retry', role: 'strong', refType: 'handwrite', refId: input.profile.id,
       system: `${system}\n\n【上一版你违规了】上一版回复里贴了 ${entries.join('/')} 的实现，被系统拦下。这一版只许给场景、定位、知识点，一个字都不要写实现。`,
-      user, temperature: 0.3, maxTokens: 480, timeoutMs: 120000, noThink: true
+      user, temperature: 0.3, think: showThink, ...budget
     })
     raw = String(retry.text ?? '')
+    reasoning = String(retry.reasoning ?? '') || reasoning
     model = retry.model
     ms += retry.ms
     tokens += retry.outTokens
@@ -349,6 +374,7 @@ export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & {
 
   return {
     text: split.text || (scenario ? '' : '（模型这次没说出有效内容，换个说法再问一次）'),
+    reasoning: reasoning.trim(),
     scenario,
     guard,
     model,

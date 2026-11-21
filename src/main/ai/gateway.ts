@@ -90,15 +90,24 @@ export interface ChatOpts {
   refId?: string
   refType?: string
   /**
-   * 本地思考型模型（Qwen3 系）关掉思考链。
+   * 思考链开关（仅本地端点有效，云端 API 不认 chat_template_kwargs）。
    *
-   * 短对话类任务（手写 bot：一次两三句话 + 一段场景脚本）不需要它先想 300 个 token：
-   * 实测本机 35B MoE 在显存被占、退化成 CPU 推理时只有 ~5 tok/s，思考链一项就能把
-   * 一轮回复拖到 2 分钟以上，直接超时。只对本地端点生效——云端 API 不认这个参数。
+   * - true：要求它先想再答。Qwen3 系会把思考放 `reasoning_content` 一起返回，
+   *   界面折叠展示「它是怎么想的」。
+   * - false：显式关掉（省 token、省时间）。
+   * - 不传：内置答疑模型默认关（答疑要直给），其它端点保持各自模板默认。
+   *
+   * 注意：打开后思考内容也吃 max_tokens。实测本机 35B 在显存被占、退化成 CPU
+   * 推理时只有 ~5 tok/s，想 800 个 token 就是两三分钟——调用方要同步放宽超时。
    */
-  noThink?: boolean
+  think?: boolean
 }
-export interface ChatResult { text: string; model: string; endpointId: string; inTokens: number; outTokens: number; ms: number }
+export interface ChatResult {
+  text: string
+  /** 模型这一轮的思考过程（开了思考链才有）。调用方不要把它塞回上下文，只拿来展示 */
+  reasoning?: string
+  model: string; endpointId: string; inTokens: number; outTokens: number; ms: number
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -124,8 +133,10 @@ export async function chat(o: ChatOpts): Promise<ChatResult> {
     temperature: o.temperature ?? ep.temperature ?? 0.2,
     stream: false
   }
-  // Qwen3.5 默认开思考链，reasoning 会把 max_tokens 吃光导致正文为空；答疑场景要直给，显式关闭
-  if (isLocalTutor(ep) || (o.noThink && ep.local)) body.chat_template_kwargs = { enable_thinking: false }
+  // Qwen3.5 默认开思考链，reasoning 会把 max_tokens 吃光导致正文为空；答疑场景要直给，默认显式关闭。
+  // 只有调用方明确要「看它怎么想」（think=true）才打开——那类任务必须自己放宽 max_tokens 与超时。
+  const wantThink = o.think === true ? true : o.think === false ? false : isLocalTutor(ep) ? false : undefined
+  if (wantThink !== undefined && ep.local) body.chat_template_kwargs = { enable_thinking: wantThink }
   const maxTok = o.maxTokens ?? ep.maxTokens
   if (maxTok) body.max_tokens = maxTok
 
@@ -146,13 +157,17 @@ export async function chat(o: ChatOpts): Promise<ChatResult> {
       clearTimeout(timer)
       if (!res.ok) { lastErr = `HTTP ${res.status} ${(await res.text()).slice(0, 200)}`; lastKind = 'http'; throw new Error(lastErr) }
       const j: any = await res.json()
-      const text: string = j?.choices?.[0]?.message?.content ?? ''
+      const msg: any = j?.choices?.[0]?.message ?? {}
+      const text: string = msg.content ?? ''
+      // Qwen3 / DeepSeek 系把思考放 reasoning_content；有的 OpenAI 兼容层叫 reasoning
+      const reasoning = String(msg.reasoning_content ?? msg.reasoning ?? '').trim()
       if (!text.trim()) {
         lastErr = '模型返回空内容'; lastKind = 'empty'; throw new Error(lastErr)
       }
       const usage = j?.usage ?? {}
       const out: ChatResult = {
         text,
+        reasoning: reasoning || undefined,
         model: j?.model ?? ep.model,
         endpointId: ep.id,
         inTokens: usage.prompt_tokens ?? 0,

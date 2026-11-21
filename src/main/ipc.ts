@@ -273,6 +273,9 @@ export const impl = {
       return {
         endpoints: aiSvc.endpoints(),
         routing: settingGet('ai.routing') ?? { fastEndpointId: null, strongEndpointId: null, tutorEndpointId: null },
+        // 手写陪练是否把模型的思考过程展示出来。默认开：陪练的重点是「为什么」；
+        // 关掉更快（思考链也要生成 token）。只影响手写对话，不影响判分/出题任务。
+        thinking: settingGet<boolean>('ai.thinking') ?? true,
         desiredRetention: settingGet<number>('srs.desiredRetention') ?? 0.9,
         globalMixRatio: settingGet<number>('srs.globalMixRatio') ?? 0.35,
         dailyTarget: settingGet<number>('practice.dailyTarget') ?? 20,
@@ -286,6 +289,7 @@ export const impl = {
     async set(key: string, value: unknown) {
       if (key === 'endpoints') aiSvc.saveEndpoints(value as any)
       else if (key === 'routing') settingSet('ai.routing', value)
+      else if (key === 'thinking') settingSet('ai.thinking', value)
       else if (key === 'desiredRetention') settingSet('srs.desiredRetention', value)
       else if (key === 'globalMixRatio') settingSet('srs.globalMixRatio', value)
       else if (key === 'dailyTarget') settingSet('practice.dailyTarget', value)

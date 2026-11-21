@@ -45,6 +45,7 @@ interface MsgRow {
   text: string
   scenario: string | null
   run: string | null
+  reasoning: string | null
   created_at: string
 }
 
@@ -73,6 +74,7 @@ function toMsg(r: MsgRow): CoachMsg {
     role: r.role === 'user' ? 'user' : 'coach',
     text: r.text,
     scenario: r.scenario ?? null,
+    reasoning: r.reasoning ?? null,
     run: parseJson<CoachRun | null>(r.run, null),
     at: String(r.created_at ?? '')
   }
@@ -80,23 +82,26 @@ function toMsg(r: MsgRow): CoachMsg {
 
 function msgsOf(id: string, limit: number): CoachMsg[] {
   const rows = all<MsgRow>(
-    'SELECT id, role, text, scenario, run, created_at FROM handwrite_msg WHERE handwrite_id=? ORDER BY id DESC LIMIT ?',
+    'SELECT id, role, text, scenario, run, reasoning, created_at FROM handwrite_msg WHERE handwrite_id=? ORDER BY id DESC LIMIT ?',
     [id, limit]
   )
   return rows.reverse().map(toMsg)
 }
 
-function insertMsg(id: string, role: 'user' | 'coach', text: string, scenario: string | null, run: CoachRun | null): CoachMsg {
+function insertMsg(
+  id: string, role: 'user' | 'coach', text: string,
+  scenario: string | null, run: CoachRun | null, reasoning: string | null
+): CoachMsg {
   const at = now()
   const r = exec(
-    'INSERT INTO handwrite_msg(handwrite_id, role, text, scenario, run, created_at) VALUES(?,?,?,?,?,?)',
-    [id, role, text, scenario, run ? JSON.stringify(run) : null, at]
+    'INSERT INTO handwrite_msg(handwrite_id, role, text, scenario, run, reasoning, created_at) VALUES(?,?,?,?,?,?,?)',
+    [id, role, text, scenario, run ? JSON.stringify(run) : null, reasoning || null, at]
   )
   // 只留最近 KEEP_MSGS 条：聊天记录是学习过程，不是档案，不该无限增长拖慢打开速度
   exec(`DELETE FROM handwrite_msg WHERE handwrite_id=? AND id <= (
            SELECT id FROM handwrite_msg WHERE handwrite_id=? ORDER BY id DESC LIMIT 1 OFFSET ?
          )`, [id, id, KEEP_MSGS])
-  return { id: Number(r.lastInsertRowid ?? 0), role, text, scenario, run, at }
+  return { id: Number(r.lastInsertRowid ?? 0), role, text, scenario, reasoning: reasoning || null, run, at }
 }
 
 /**
@@ -122,7 +127,7 @@ function ensureSession(profile: CoachProfile): { code: string; driver: string } 
   }
   exec(`INSERT INTO handwrite_session(handwrite_id, code, driver, state, updated_at) VALUES(?,?,?,?,?)`,
     [profile.id, profile.start, '', JSON.stringify(emptyState()), now()])
-  insertMsg(profile.id, 'coach', opening(profile), null, null)
+  insertMsg(profile.id, 'coach', opening(profile), null, null, null)
   return { code: profile.start, driver: '' }
 }
 
@@ -359,8 +364,8 @@ export async function coachAsk(id: string, question: string, code: string, drive
 
   const run = ans.scenario ? await execScenario(profile, src, ans.scenario) : null
 
-  insertMsg(profile.id, 'user', q || '（改完代码，看看现在怎么样）', null, null)
-  const msg = insertMsg(profile.id, 'coach', ans.text, ans.scenario, run)
+  insertMsg(profile.id, 'user', q || '（改完代码，看看现在怎么样）', null, null, null)
+  const msg = insertMsg(profile.id, 'coach', ans.text, ans.scenario, run, ans.reasoning)
   const nextState = updateState(state, ans.scenario, run)
   writeState(profile.id, nextState)
 

@@ -264,6 +264,7 @@ export const DDL_STATEMENTS = [
     text TEXT NOT NULL,
     scenario TEXT,
     run TEXT,
+    reasoning TEXT,
     created_at TEXT DEFAULT (datetime('now','localtime'))
   )`,
   `CREATE INDEX IF NOT EXISTS idx_hw_msg ON handwrite_msg(handwrite_id, id)`
@@ -296,7 +297,10 @@ export const MIGRATION_STATEMENTS = [
   `ALTER TABLE project_progress ADD COLUMN stage_base TEXT`,
   // R36 卡住了要有兜底：同一步连续红 3 次可以直接看这一步的答案
   `ALTER TABLE project_progress ADD COLUMN stage_fails TEXT`,
-  `ALTER TABLE project_progress ADD COLUMN answer_steps TEXT`
+  `ALTER TABLE project_progress ADD COLUMN answer_steps TEXT`,
+  // 手写陪练的思考过程：模型开了思考链时，除了正文还会给一段 reasoning。
+  // 只给用户看「它是怎么想的」，不参与后续上下文（回灌会污染提示词、也吃 token）。
+  `ALTER TABLE handwrite_msg ADD COLUMN reasoning TEXT`
 ]
 
 export const SUBJECTIVE_TYPES = new Set(['short', 'essay', 'code'])

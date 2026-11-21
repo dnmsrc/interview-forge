@@ -311,6 +311,8 @@ export interface TutorCatalog {
 export interface AppSettings {
   endpoints: EndpointConfig[]
   routing: { fastEndpointId: string | null; strongEndpointId: string | null; tutorEndpointId: string | null }
+  /** 手写陪练是否让模型输出思考过程并展示（关掉更快） */
+  thinking: boolean
   desiredRetention: number
   globalMixRatio: number
   dailyTarget: number

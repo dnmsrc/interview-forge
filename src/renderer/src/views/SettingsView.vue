@@ -18,6 +18,8 @@ const { themeMode, isDark, set: setTheme, cycle: cycleTheme } = useNaiveTheme()
 const eps = ref<EndpointConfig[]>([])
 const routing = ref<{ fastEndpointId: string | null; strongEndpointId: string | null; tutorEndpointId: string | null }>({ fastEndpointId: null, strongEndpointId: null, tutorEndpointId: null })
 const learning = ref({ desiredRetention: 0.9, globalMixRatio: 0.35, dailyTarget: 20, strictTiming: true, autoWeekUpdate: false, reminderOnLaunch: true })
+/** 手写陪练：是否让模型把思考过程说出来（关掉更快）。只影响工作台的对话 */
+const thinking = ref(true)
 const testing = ref('')
 const usage = ref<any>({})
 const byTask = ref<any[]>([])
@@ -129,6 +131,7 @@ async function boot() {
   eps.value = JSON.parse(JSON.stringify(s.endpoints))
   // 老库的 ai.routing 里没有 tutorEndpointId，补一个 null（null = 按 role 自动挑，即走内置本地模型）
   routing.value = { ...s.routing, tutorEndpointId: (s.routing as any).tutorEndpointId ?? null }
+  thinking.value = s.thinking !== false
   learning.value = {
     desiredRetention: s.desiredRetention, globalMixRatio: s.globalMixRatio, dailyTarget: s.dailyTarget,
     strictTiming: s.strictTiming, autoWeekUpdate: s.autoWeekUpdate, reminderOnLaunch: s.reminderOnLaunch
@@ -139,6 +142,11 @@ async function saveEndpoints() {
   await ipc.settings.set('routing', routing.value)
   await store.loadSettings()
   toast.ok('端点与路由已保存（立即对后续批改生效）')
+}
+async function saveThinking(v: boolean) {
+  thinking.value = v
+  await ipc.settings.set('thinking', v)
+  toast.ok(v ? '已打开：陪练对话会展示它的判断过程（更慢）' : '已关闭：不再等它思考，回复更快')
 }
 function addEndpoint() {
   eps.value.push({ id: Math.random().toString(36).slice(2, 10), label: '新端点', baseUrl: 'https://api.deepseek.com/v1', apiKey: '', model: 'deepseek-chat', role: 'fast', enabled: true })
@@ -308,6 +316,17 @@ onUnmounted(() => { if (tutorTimer) { clearInterval(tutorTimer); tutorTimer = nu
         <EndpointRow v-for="(ep, i) in eps" :key="ep.id" :ep="ep" :busy="testing === ep.id" :health="health[ep.id]"
           @test="testOne(ep)" @remove="removeAt(i)" />
       </template>
+
+      <div class="think-row">
+        <n-switch :value="thinking" size="small" aria-label="手写陪练显示思考过程" @update:value="saveThinking" />
+        <div class="think-txt">
+          <b>手写陪练显示思考过程</b>
+          <span class="micro faint">
+            打开后，bot 在给建议之前会先说一遍它的判断，工作台对话里可以展开看。代价是更慢、更费 token——
+            本地模型在显存不足时容易因此超时；赶时间就关掉。
+          </span>
+        </div>
+      </div>
     </section>
 
     <!-- ===== 2. 模型路由 ===== -->
@@ -715,6 +734,16 @@ onUnmounted(() => { if (tutorTimer) { clearInterval(tutorTimer); tutorTimer = nu
 .err[open] summary { border-bottom: 1px solid var(--border) }
 .err-pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: var(--sp-3); margin: 0; background: var(--surface); color: var(--text-dim); max-height: 260px; overflow: auto }
 .tutor-log { margin-top: 6px; max-height: 220px }
+
+/* ---- 手写陪练的思考开关 ---- */
+.think-row {
+  display: flex; align-items: flex-start; gap: var(--sp-3);
+  margin-top: var(--sp-3); padding-top: var(--sp-3);
+  border-top: 1px dashed var(--border);
+}
+.think-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0 }
+.think-txt b { font-size: var(--fs-sm); font-weight: 650 }
+.think-txt .micro { line-height: 1.5 }
 
 @media (max-width: 720px) {
   .rt-grid, .ap-grid, .lm-grid, .g2 { grid-template-columns: minmax(0, 1fr) }

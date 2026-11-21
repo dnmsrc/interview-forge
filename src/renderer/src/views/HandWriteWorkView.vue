@@ -283,7 +283,7 @@ async function ask(text?: string) {
   if (!q || asking.value || !profile.value) return
   draft.value = ''
   // 先把自己的话推进去：等模型期间界面不能像没反应
-  msgs.value.push({ id: -Date.now(), role: 'user', text: q, scenario: null, run: null, at: nowText() })
+  msgs.value.push({ id: -Date.now(), role: 'user', text: q, scenario: null, reasoning: null, run: null, at: nowText() })
   asking.value = true
   void scrollBottom()
   try {
@@ -301,7 +301,7 @@ async function ask(text?: string) {
     msgs.value.push({
       id: -Date.now(), role: 'coach',
       text: `（这次没连上模型：${msg}）\n\n模型端点可以在设置页里配或换一个；配好之后再问一遍就行，代码和对话都还在。`,
-      scenario: null, run: null, at: nowText()
+      scenario: null, reasoning: null, run: null, at: nowText()
     })
     if (/端点|endpoint/i.test(msg)) toast.err('没连上模型：去「设置」加一个 OpenAI 兼容端点')
   } finally {
@@ -645,6 +645,12 @@ onBeforeUnmount(() => {
               </template>
             </div>
 
+            <!-- 它这一轮的思考过程：默认展开（用户要看的就是这个），限高可滚，不挤掉正文 -->
+            <details v-if="m.reasoning" class="think" open>
+              <summary>思考过程 <span class="faint">· {{ m.reasoning.length }} 字</span></summary>
+              <pre class="think-body">{{ m.reasoning }}</pre>
+            </details>
+
             <!-- 场景卡片：聊天里也要给全（用户要求「你得在聊天中把这部分代码输出给我」），
                  并且能直接跑——不然他还得复制粘贴到别处 -->
             <div v-if="m.scenario" class="scenario">
@@ -815,6 +821,21 @@ onBeforeUnmount(() => {
   border-radius: var(--r-sm); border: 1px solid var(--border);
 }
 .msg-at { font-size: 10px; color: var(--text-faint) }
+
+/* 思考过程：左侧竖线 + 灰底，等宽小字，限高滚动；收起时只占一行摘要 */
+.think {
+  border-left: 2px solid color-mix(in oklab, var(--accent) 35%, var(--border));
+  background: color-mix(in oklab, var(--surface-2) 60%, transparent);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0; padding: 5px 9px; max-width: 100%;
+}
+.think summary { cursor: pointer; font-size: 11px; color: var(--text-faint); list-style: none; user-select: none }
+.think summary::-webkit-details-marker { display: none }
+.think summary:hover { color: var(--text-dim) }
+.think-body {
+  margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-family: var(--mono); font-size: 11px; line-height: 1.55;
+  color: var(--text-dim); max-height: 220px; overflow: auto;
+}
 
 .scenario { border: 1px solid color-mix(in oklab, var(--accent) 24%, var(--border)); border-radius: var(--r-md); background: var(--surface); overflow: hidden }
 .sc-head { display: flex; align-items: center; gap: 5px; padding: 5px 9px; background: color-mix(in oklab, var(--accent) 7%, var(--surface-2)); font-size: 11px; color: var(--accent-2); font-weight: 600 }

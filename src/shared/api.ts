@@ -262,6 +262,8 @@ export interface CoachMsg {
   text: string
   /** 这一轮教练给的场景脚本；没有则为 null（只讲道理也可以） */
   scenario: string | null
+  /** 模型这一轮的思考过程（设置里开了「显示思考」才有）；只展示，不回灌上下文 */
+  reasoning: string | null
   /** 该场景跑出来的结果。存快照不重跑：重跑会把「当时的红」变成「现在的绿」 */
   run: CoachRun | null
   at: string
