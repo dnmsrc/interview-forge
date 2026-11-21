@@ -16,7 +16,9 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { contentRoot, all, get, run, tx } from '../db'
 import { runLevel, runStages } from '../../shared/project-core.mjs'
+import { detectTraps, explainRuntimeMessage } from '../../shared/code-diagnose.mjs'
 import { computeCoverage, indexNodes, topicKey } from '../../shared/project-coverage.mjs'
+import { stackLabel, topicLabel } from '../../shared/tag-labels'
 import { recordProjectLevel } from './game'
 import { diagnoseCode, NoEndpoint } from '../ai/tasks'
 import type {
@@ -40,8 +42,25 @@ interface LevelFile {
   steps?: { todo: string; title: string; how: string; code?: string }[]
   /** v3：思维链 + 分阶段（每阶段一段完整代码 + 该阶段的测试） */
   thinking?: { title: string; md: string }[]
+  /** 进关第一屏：先看它怎么坏，再动笔（结构见 shared/api.ts 的 ProjectPrelude） */
+  prelude?: {
+    question: string
+    /** 折叠标题（「这条路怎么一步步逼到 ___」）；不填由前端给中性说法 */
+    route?: string
+    scene: {
+      title?: string
+      code: string
+      view: { label: string; value: string; stale?: boolean; tag?: string }[]
+      note?: string
+    }
+    ask: string[]
+    approach: { idea: string; flaw: string }[]
+    landing: string
+  } | null
   stages?: {
     n: number; title: string; think: string; hint: string
+    /** 一句话：这一步要回答的问题（可选，没有就不显示） */
+    aim?: string
     vocab?: { term: string; md: string }[]
     code: string; test: string
     /** 失败诊断：与 test 里 check() 的顺序一一对应；只在失败的用例上回给前端 */
@@ -275,8 +294,18 @@ function squashWs(s: string): string {
  * （「给 __raw 单开一个分支」这种），提前下发等于塞了一份接近答案的清单。
  */
 function withDiag(cases: any[], diag?: string[] | null): any[] {
-  if (!Array.isArray(diag) || !diag.length) return cases
-  return cases.map((c, i) => (c?.ok || !diag[i] ? c : { ...c, diag: diag[i] }))
+  if (!Array.isArray(cases) || !cases.length) return cases ?? []
+  return cases.map((c, i) => {
+    if (c?.ok) return c
+    const out = { ...c }
+    // 内容作者写的病因：按 check 顺序一一对应
+    if (Array.isArray(diag) && diag[i]) out.diag = diag[i]
+    // 用户代码自己在断言里抛了错（读 undefined 的属性之类）：case.message 是 V8 的英文原文，
+    // 顺手翻成中文。前端据此说「为什么」和「怎么改」，而不是把英文原文甩给用户。
+    const explained = explainRuntimeMessage(String(c?.message ?? ''))
+    if (explained) out.codeDiag = explained
+    return out
+  })
 }
 
 /** 前置关卡是否都已通关：第 0 关永远可做，其余要求上一关 done */
@@ -288,6 +317,24 @@ function unlockedAt(levels: LevelFile[], done: Map<string, { done: boolean }>, i
 /** 测试用例数：不用把 tests 源码发给前端，只给个数让界面显示「4 个检查点」 */
 function countCases(tests: string): number {
   return (tests.match(/\bcheck\s*\(/g) ?? []).length
+}
+
+/**
+ * 检查点的名字：`check('对象是副本：改副本不影响原对象', () => …)` 里那句人话。
+ *
+ * 只取名字，不取断言。名字是这一步的规格（吃进什么、该吐出什么），断言是答案的一部分；
+ * 前端拿名字在「还没跑」的时候就把验收条件摆出来——以前只给 caseCount，人得先瞎写
+ * 一版、跑一遍，才知道自己要满足哪几条，等于靠猜。
+ *
+ * 名字里可能出现转义引号（内容作者手写），所以按「反斜杠跟着的字符一起吞掉」来匹配。
+ */
+function caseNames(tests: string): string[] {
+  const out: string[] = []
+  for (const m of tests.matchAll(/check\s*\(\s*(['"`])((?:\\[\s\S]|(?!\1)[^\\])*?)\1/g)) {
+    const name = String(m[2] ?? '').trim()
+    if (name) out.push(name)
+  }
+  return out
 }
 
 export function projectList(): ProjectCard[] {
@@ -330,18 +377,32 @@ export function projectDetail(id: string): ProjectDetail {
       prereq: lv.prereq ?? [], api: lv.api ?? [], steps: lv.steps ?? [],
       hints: lv.hints ?? [], concepts: lv.concepts ?? [], xp: lv.xp ?? DEFAULT_XP,
       thinking: lv.thinking ?? [],
+      // 进关第一屏：先看它怎么坏。内容侧不写就是 null，前端直接跳过这一屏
+      prelude: lv.prelude ?? null,
       // 知识点映射：这一关讲透的知识点 + 据它推出的章节（前端按章节分网格）
       nodes: (lv.nodes ?? []).filter((n) => nodeMap.has(n)),
+      nodeCards: (lv.nodes ?? [])
+        .filter((n) => nodeMap.has(n))
+        .map((id) => {
+          const n = nodeMap.get(id)
+          return {
+            id,
+            stackLabel: stackLabel(n?.stack ?? null),
+            topicLabel: topicLabel(n?.topic ?? null),
+            title: String(n?.title ?? id)
+          }
+        }),
       chapter: chapterOf(lv, nodeMap),
       // 阶段：测试源码留在主进程，只给检查点个数。
       // 这一步的完整代码在「这一步已经通过」或整关通关后下发：中途要自己写出来才看得到。
       // 例外是「连续失败到门槛、主动点了看答案」的步骤——那几步的 code 也要下发，
       // 否则刷新一次答案就消失，用户还得再卡三轮。
       stages: (lv.stages ?? []).map((st) => ({
-        n: st.n, title: st.title, think: st.think, hint: st.hint,
+        n: st.n, title: st.title, aim: st.aim ?? '', think: st.think, hint: st.hint,
         vocab: st.vocab ?? [],
         code: isDone || stageDone.includes(st.n) || answerSteps.includes(st.n) ? st.code : null,
-        caseCount: countCases(st.test)
+        caseCount: countCases(st.test),
+        cases: caseNames(st.test)
       })),
       // 刷新页面不丢：服务端记住「我通过过哪几步」，前端据此外推当前推进到哪
       stageDone,
@@ -553,11 +614,19 @@ export async function projectRunLevel(
   })
 
   const nextLevelId = idx + 1 < p.levels.length ? p.levels[idx + 1].id : null
+  /**
+   * 判据跑红时，再扫一遍「语法没错、但写法容易写错」的地方。
+   *
+   * 只在代码本身能跑起来时给：语法错误已经在 error.diag 里说尽了，
+   * 这时候再说「你的循环写法可疑」是噪音——它连跑都没跑，猜不到是哪一行不对。
+   */
+  const traps = !result.ok && !result.error ? detectTraps(src) : []
   return {
     passed: result.ok,
     cases: result.cases,
     stages: result.stages,
     stageIndex: result.stageIndex,
+    traps,
     stageDone,
     stageFails,
     answerSteps,

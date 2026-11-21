@@ -12,6 +12,7 @@
  */
 import vm from 'node:vm'
 import { inspect } from 'node:util'
+import { diagnoseError } from './code-diagnose.mjs'
 
 const DEFAULT_TIMEOUT_MS = 4000
 const MAX_LOGS = 80
@@ -184,7 +185,26 @@ export async function runLevel(code, testsCode, opts = {}) {
     get __caseCount() { return cases.length }
   })
 
-  const wrap = (e) => ({ message: String(e?.message ?? e), stack: String(e?.stack ?? ''), line: userLine(e) })
+  /**
+   * 把异常收成「前端能直接说人话」的形状。
+   *
+   * 除原文之外多带三样：
+   *   name —— 语法错和运行时错要分成两类说，前端据此决定气泡是「语法没过」还是「跑出一处异常」；
+   *   diag —— 由 shared/code-diagnose.mjs 把 V8 的原话翻成「哪一行、为什么、怎么改」，
+   *           翻不出来就是 null，前端退回原文（宁可少说，不要瞎说）；
+   *   line —— 用户代码里的行号，只认 level-code.js 的帧，测试文件的行号对用户没有意义。
+   */
+  const wrap = (e) => {
+    const error = {
+      name: String(e?.name ?? ''),
+      message: String(e?.message ?? e),
+      stack: String(e?.stack ?? ''),
+      line: userLine(e)
+    }
+    const diag = diagnoseError(String(code ?? ''), error)
+    if (diag) error.diag = diag
+    return error
+  }
   const finish = (error) => ({
     ok: !error && cases.length > 0 && cases.every((c) => c.ok),
     cases, logs, error, ms: Date.now() - started
@@ -217,7 +237,20 @@ export async function runLevel(code, testsCode, opts = {}) {
       timeoutErr
     ])
     if (timer) clearTimeout(timer)
-    if (raced.__timeout) return finish({ message: `测试超时（${timeout + 1000}ms）：检查是否有 await 永远等不到结果`, stack: '' })
+    if (raced.__timeout) {
+      return finish({
+        name: 'TimeoutError',
+        message: `测试超时（${timeout + 1000}ms）：检查是否有 await 永远等不到结果`,
+        stack: '',
+        diag: {
+          source: 'code',
+          kind: 'runtime',
+          title: '代码跑太久，判题超时了',
+          reason: `判题有 ${Math.round((timeout + 1000) / 1000)} 秒上限，这段代码到这个时间还没跑完——通常是一个没有出口的循环，或者一个永远不 resolve 的 await。`,
+          fix: '检查循环的结束条件是不是永远不成立（比如 for 里忘了 i++、while 的条件恒为 true）；异步的话确认那个 Promise 真的会 resolve。'
+        }
+      })
+    }
     if (raced.__error) return finish(wrap(raced.__error))
     return finish(null)
   } catch (e) {
@@ -496,6 +529,32 @@ export async function dryRunProject(p) {
           if (!srow.ok) out.ok = false
           row.stages.push(srow)
         }
+        // 回溯自检：第 k 步的代码必须仍然过第 1..k-1 步的测试。
+        //
+        // 串行判定的前提就是这个。不成立的话，用户写完第 k 步会被前面某步挡住，
+        // 而那一步的代码是他自己上一步已经通过过的——他无论怎么改第 k 步都过不去。
+        // 实测事故：mini-vue-reactivity / lv2 第 1 步的测试要求「有 activeEffect 时也不许记账」，
+        // 第 2 步的测试要求「必须记账」，两者互斥；连官方第 2 步参考解跑第 1 步测试都是红的，
+        // 用户点「下一步」14 次，每次都被同一句「当前这一步还不会凭空建账本」挡住。
+        row.backward = []
+        for (let k = 1; k < lv.stages.length; k++) {
+          for (let j = 0; j < k; j++) {
+            const rb = await runLevel(lv.stages[k].code, lv.stages[j].test, { timeoutMs: 4000 })
+            if (!rb.ok) {
+              row.backward.push({
+                code: lv.stages[k].n, on: lv.stages[j].n,
+                failed: rb.cases.filter((c) => !c.ok).map((c) => c.name),
+                error: rb.error?.message
+              })
+            }
+          }
+        }
+        // 只记录、不置 out.ok = false：这类问题属于「内容要整改」，不属于「内容坏了不能构建」。
+        // 构建脚本会把每一条念成警告（project-build.mjs 的 warn），审计清单里也单独成条。
+        // 批量修复的目标是扫到 0，但在此之前不该让整个项目构建红——否则 120 关里 14 关的问题
+        // 会把「今天什么都不用做」变成「全红了，先放着吧」。
+        if (row.backward.length) out.backwardLevels = (out.backwardLevels ?? 0) + 1
+
         const fin = await runLevel(lv.finalCode, lv.tests, { timeoutMs: 4000 })
         row.final = { ok: fin.ok, passed: fin.cases.filter((c) => c.ok).length, total: fin.cases.length, failed: fin.cases.filter((c) => !c.ok).map((c) => c.name), error: fin.error?.message }
         if (!row.final.ok) out.ok = false

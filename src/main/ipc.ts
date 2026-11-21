@@ -18,6 +18,7 @@ import * as explainSvc from './services/explain'
 import * as srsSvc from './services/srs'
 import * as gameSvc from './services/game'
 import * as projectSvc from './services/project'
+import * as handwriteSvc from './services/handwrite'
 import * as progressSvc from './services/progress'
 import * as aiSvc from './ai/gateway'
 import * as tutorSvc from './ai/tutor-model'
@@ -228,6 +229,12 @@ export const impl = {
     async diagnose(projectId, levelId, code, stepN) { return projectSvc.projectDiagnose(String(projectId), String(levelId), String(code ?? ''), Number(stepN) || 1) },
     async resetAll(projectId) { return projectSvc.projectResetAll(String(projectId)) },
     async coverage() { return projectSvc.projectCoverage() }
+  },
+
+  // 手写代码：筛选页的卡片墙 + 点进去的关卡地图（详情页）
+  handwrite: {
+    async list() { return handwriteSvc.handwriteList() },
+    async detail(id: string) { return handwriteSvc.handwriteDetail(String(id ?? '')) }
   },
 
   // 从零开始：清空全部学习进度（不动 AI 配置与题库缓存）

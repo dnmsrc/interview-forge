@@ -57,6 +57,17 @@ if (process.env.FORGE_GPU !== '1') app.disableHardwareAcceleration()
 let win: BrowserWindow | null = null
 let qaWin: BrowserWindow | null = null
 
+/**
+ * 窗口显示策略。默认（什么都不设）＝正常 show()，抢焦点，适合用户自己启动。
+ * - FORGE_NO_FOCUS=1 → showInactive()：窗口照常出现、任务栏可见，但不激活、不抢前台焦点。
+ *   全屏游戏不会被顶回桌面；用户点一下窗口就正常拿到焦点。
+ * - FORGE_WINDOW=hidden → 完全不显示（任务栏里也没有），但渲染照跑。
+ *   这是 agent 做视觉验证该用的模式：屏幕上不弹任何东西，截图走 CDP。
+ * 这两个模式下「重复启动」也不会再把已有窗口拉到前台（见 second-instance）。
+ */
+const NO_FOCUS = process.env.FORGE_NO_FOCUS === '1'
+const HIDDEN_WIN = process.env.FORGE_WINDOW === 'hidden'
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1460,
@@ -66,6 +77,8 @@ function createWindow() {
     title: '练习册',
     backgroundColor: '#f7f8fa',
     show: false,
+    // 窗口没 show 过也要先绘制：HIDDEN_WIN 模式靠它保证 CDP 截图不是黑屏
+    paintWhenInitiallyHidden: true,
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -75,7 +88,13 @@ function createWindow() {
       spellcheck: false
     }
   })
-  win.on('ready-to-show', () => win?.show())
+  // 后台/隐藏窗口不做节流，否则 CDP 截图可能拿到旧帧或空白
+  win.webContents.setBackgroundThrottling(false)
+  win.on('ready-to-show', () => {
+    if (HIDDEN_WIN) return
+    if (NO_FOCUS) win?.showInactive()
+    else win?.show()
+  })
   // 外链一律走系统浏览器；window.open（无特征串，QA 测试窗口用的就是这种）开应用内新窗口，
   // 带 features 的 popup（width=... 等）维持旧行为交系统浏览器处理
   win.webContents.setWindowOpenHandler(({ url, disposition }) => {
@@ -107,7 +126,7 @@ function createWindow() {
     // ?qa=1 是给 QA 脚本认的靶子：CDP target 列表里靠它精确锁定后台窗，不会误操作用户主窗
     if (url) void qa.loadURL(url.replace(/\/+$/, '') + '/?qa=1#/graph')
     else void qa.loadFile(join(__dirname, '../renderer/index.html'), { hash: '/graph', query: { qa: '1' } })
-    qa.on('ready-to-show', () => qa.showInactive())   // 任务栏可见便于肉眼旁观；不抢主窗焦点
+    qa.on('ready-to-show', () => { if (!HIDDEN_WIN) qa.showInactive() })   // 任务栏可见便于肉眼旁观；不抢主窗焦点
     qa.on('closed', () => { qaWin = null })
     qaWin = qa
     bootLog('FORGE_QA 后台测试窗口已创建 (#/graph)')
@@ -159,7 +178,12 @@ if (!gotLock) {
   bootLog('已有实例在运行（单实例锁），本进程退出')
   app.quit()
 } else {
-  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus() } })
+  // 静默模式下重复启动不再抢前台：否则 agent 多起一次就把全屏游戏顶出去
+  app.on('second-instance', () => {
+    if (!win || NO_FOCUS || HIDDEN_WIN) return
+    if (win.isMinimized()) win.restore()
+    win.focus()
+  })
   app.on('child-process-gone', (_e, d) => bootLog(`child-process-gone ${JSON.stringify(d)}`))
   void app.whenReady().then(() => {
     bootLog(`ready electron=${process.versions.electron} node=${process.versions.node} chrome=${process.versions.chrome} data=${process.env.FORGE_DATA_DIR}`)

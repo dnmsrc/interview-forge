@@ -14,6 +14,7 @@ const ROUTES = [
   ['/dashboard', '数据面板'],
   ['/bank', '题库·版本'],
   ['/settings', '设置'],
+  ['/handwrite', '手写代码'],
   ['/projects', '项目闯关'],
   ['/projects/mini-vue-reactivity', '项目地图'],
   ['/projects/mini-vue-reactivity/lv1', '关卡工作台']

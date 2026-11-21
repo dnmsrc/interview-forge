@@ -47,7 +47,8 @@
     "project:build": "node scripts/project-build.mjs",
     "project:coverage": "node scripts/project-coverage.mjs",
     "project:plan": "node scripts/project-plan.mjs",
-    "project:audit": "node scripts/project-audit.mjs"
+    "project:audit": "node scripts/project-audit.mjs",
+    "project:preset": "node scripts/project-preset-audit.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

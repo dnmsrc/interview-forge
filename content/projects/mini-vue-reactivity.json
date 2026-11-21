@@ -14,52 +14,98 @@
     {
       "id": "lv1",
       "title": "让读写经过你的代码",
+      "prelude": {
+        "question": "页面上的那个数字，为什么自己不会变？",
+        "route": "这条路怎么一步步逼到 Proxy",
+        "scene": {
+          "code": "const state = { count: 0 }\nconst page = { text: '0' }\n\nfunction render() {\n  page.text = String(state.count)\n}\n\nrender()             // 页面显示 0\n\nstate.count = 1      // 有人点了「+」\n                     // 页面还是 0",
+          "view": [
+            {
+              "label": "state.count",
+              "value": "1"
+            },
+            {
+              "label": "page.text",
+              "value": "0",
+              "stale": true
+            }
+          ],
+          "note": "数据变了，那行字没变 —— 中间没有人负责把两边对上。"
+        },
+        "ask": [
+          "如果是你来修，第一反应会怎么做？（先想一下，别急着看下面）",
+          "那个办法，从第几个页面开始变得难受？"
+        ],
+        "approach": [
+          {
+            "idea": "每改完一次，记得再调一次 render()",
+            "flaw": "能修好这一个按钮。但往后每一处改动都得记得调：定时器里、await 之后、别人传进来的回调里。漏一处，页面就静默停在旧值，没有任何地方会提醒你漏了。"
+          },
+          {
+            "idea": "把「改」收进函数：setCount(v) { state.count = v; render() }",
+            "flaw": "一个字段配一个 setter。加到第十个字段，就有十个几乎一样的函数；新增字段忘了配，又静默失效。"
+          },
+          {
+            "idea": "反过来想：写的时候，叫醒「之前读过它」的人",
+            "flaw": "这是最终答案的雏形。但它有个前提 —— 每一次读、每一次写都得从我手里过一遍。而 JS 默认不给这个机会：state.count 这一行，引擎直接把值给你了，你插不上手。"
+          },
+          {
+            "idea": "那就造一层「替身」挡在原对象前面，接管所有访问",
+            "flaw": "而 JS 里能挡住对象操作的只有两条路：Object.defineProperty 只能改造已经存在的属性（新增属性、数组下标都拦不到，Vue2 才需要 $set）；Proxy 拦的是操作本身，新增、下标、delete、in、keys 全都能拦 —— 所以是它。"
+          }
+        ],
+        "landing": "所以这一关不从 Proxy 开始。第 1 步先让你写一个「什么都不做」的版本，跑出来全绿 —— 那绿是假的；第 2 步它就会被打脸。"
+      },
       "emoji": "🧩",
       "xp": 30,
       "regress": false,
       "goal": "写出 reactive(obj)：它返回一个「替身」，读、写、删、查都会先经过你写的函数，最后才落到原对象上。从空白开始写，每写完一步都能立刻跑测试。",
-      "why": "响应式的全部魔法都发生在「读」和「写」这两个瞬间。可 JavaScript 默认不给你插手的机会：state.count 这一行，引擎直接把值给你了，你没有任何机会知道「有人在读 count」。Proxy 就是那个能插手的口子。这一关先把口子接到「读、写、删、查」四个位置，并且每接一个就跑一次测试——不靠猜，靠红绿确认自己接对了。",
+      "why": "响应式的全部魔法都发生在「读」和「写」这两个瞬间。可 JavaScript 默认不给你插手的机会：state.count 这一行，引擎直接把值给你了，你没有任何机会知道「有人在读 count」。这一关分五步走：前两步先让你亲手撞上这堵墙、再亲手绕过去，后面三步才是接线。",
       "nodes": [
         "fe.vue.reactivity.proxify"
       ],
       "thinking": [
         {
-          "title": "先问「我要在哪一刻插手」，再问「用什么工具」",
-          "md": "拿到「做一个 reactive」这个需求，我没有先想 Proxy，而是先问：响应式到底需要我在哪一刻拿到控制权？\n\n答案只有两个瞬间——**有人读我的属性**、**有人写我的属性**。因为「数据变了要通知」这件事，必然是先有人读，才知道该通知谁；先有人写，才知道该通知了。把这两个瞬间想清楚，剩下的只是选工具。\n\n这个顺序很重要。反过来先想工具，就会陷进「Proxy 有 13 个陷阱，我该用哪几个」；先想需求，答案自己会收敛到 get 和 set。"
+          "title": "① 先把「响应式」翻译成三句人话",
+          "md": "需求只有三个字：「做响应式」。这个词本身没有可执行的含义，所以我先把它翻译成能落到代码上的三句话：\n\n1. 我改 `state.count` 的时候，\n2. 之前**读过** `count` 的那段代码，\n3. 要自动再跑一遍。\n\n全部设计约束都藏在这三句里。特别是第 2 句的「之前读过」——它意味着：**必须在读发生的那一刻就把「谁在读」记下来**。读的时候没记，第 3 句就无从下手，因为到时候你根本不知道该叫醒谁。\n\n所以源头是「读」，不是「写」。这也是为什么整季的顺序是：先接线 → 再记账 → 再通知。\n\n**这就是「从零架构」的第一步：不背术语，把术语翻译成一条有时间顺序的因果链，再看这条链的第一环出现在哪。**"
         },
         {
-          "title": "为什么不用 Object.defineProperty（Vue2 走的路）",
-          "md": "Vue2 是把对象上已有的每个属性改写成 getter/setter。它能拦读写，但有三件事拦不到，每一件都要额外打补丁：\n\n- **新增属性**：obj.newKey = 1 不触发，所以 Vue2 才需要 $set\n- **数组下标和 length**：arr[0] = x、arr.push 都不触发，所以它重写了 7 个数组方法\n- **必须初始化时递归遍历**所有嵌套属性，对象一大启动就卡\n\nProxy 是在对象外面套一层，**访问发生的那一刻才拦**：新增属性、数组下标、in、delete 天然就拦得到，不需要提前遍历。\n\n我选它不是因为「新」，是因为它把 Vue2 的三个补丁变成了零个。"
+          "title": "② 为什么不一上来就写 Proxy：先交原对象，是为了「证伪」",
+          "md": "我知道 Proxy 能解决，但我没有第一行就写它。第一步写的是最笨的版本：\n\n```js\nfunction reactive(target) { return target }\n```\n\n跑一遍，行为全对——读得到，写进去也真的落到了原对象上。\n\n那这步有什么用？它证明了一件事：**「行为正确」不等于「我能插手」**。返回原对象，用户用起来毫无差别，但我的函数从头到尾一次都没被叫到。而需求要的恰恰是「被叫到」。\n\n问题就这样被逼出来了：我需要的不是一个值，而是**一层挡在原对象前面的东西**——它长得和原对象一样，但别人的每一个动作都先落在它身上。\n\n反过来，直接抄一段 Proxy 代码，你得到一个能跑但不知道为什么的答案；先撞墙，墙会告诉你该找什么样的工具。\n\n**第二步的思考方法：先把问题边界画出来，再去找工具。工具是被问题选中的，不是反过来。**"
         },
         {
-          "title": "第一步为什么先写「一个空 handler」",
-          "md": "很多人一上来就写 get / set。我先写 new Proxy(target, {})——handler 是空对象——然后直接跑一遍测试。\n\n理由：我需要先确认「Proxy 的默认行为是不是透明的」。如果空 handler 就已经等价于原对象，我就有了一个可靠的基线：之后任何行为异常，都只可能来自我新加的那几行，排错范围立刻从「整个机制不可信」缩小到「我刚写的 3 行」。\n\n一跑，测试全绿。这 30 秒买到的是对机制的确认，不是功能。\n\n这是我最常用的调试习惯：**先让最小版本跑通，再一格一格加功能**。"
+          "title": "③ 那层东西为什么是 Proxy，不是 Object.defineProperty",
+          "md": "问题变成：JS 里什么东西能挡住「对对象的操作」？能想到的候选只有三类：\n\n| 方案 | 能拦吗 | 死在哪 |\n| --- | --- | --- |\n| 轮询比较（脏检查，早期 Angular） | 不能实时拦，只能定期扫 | 每次都要遍历整棵树，对象越大越慢；而且根本不知道「谁读的」 |\n| 改写属性的 getter/setter（Vue2） | 能拦读写 | 拦不到**新增属性**、拦不到**数组下标和 push**，所以 Vue2 才需要 `$set`、才重写了 7 个数组方法 |\n| Proxy 套一层 | 能拦，而且拦的是**操作**本身 | 没有上面两个漏洞，因为它不关心属性是否「已经存在」 |\n\n第三行就是答案。Proxy 的关键不是「新」，是它拦的位置不同：defineProperty 是**提前把每个已有属性改造成 getter**（所以必须遍历、且只能改造已存在的），Proxy 是**在访问发生的那一刻才介入**（不用遍历，新增 / 下标 / delete / in / keys 全都天然拦得到）。\n\n这也是为什么后面几步能那么顺：新增属性、`delete`、`in`、`Object.keys`，用 defineProperty 要一个个打补丁，用 Proxy 只是多写一个同名方法。\n\n**第三步的思考方法：候选方案要按「它拦在哪一层」来比较，而不是按「新不新 / 流不流行」。**"
         },
         {
-          "title": "get 里为什么必须写 Reflect.get(t, key, receiver)，而不是 t[key]",
-          "md": "这两行在普通对象上结果一模一样，所以我一开始也觉得无所谓。区别在一个参数上：**receiver**——正在被访问的那个代理。\n\n对象上如果有 getter，getter 里的 this 指向谁，取决于这次访问是怎么发起的。用 Reflect.get(t, key, receiver)，getter 的 this 就是代理；写成 t[key]，this 就退化成原对象。一旦 getter 内部又去读被代理的属性（响应式里极其常见），this 错了，后面的追踪就全断了。\n\n还有一个更实用的理由：Proxy 和 Reflect 是**官方设计上的对称**。你拦到的每一种操作，都有一个同名的 Reflect 方法替你去真正做这件事：\n\n- 拦 get，就用 Reflect.get\n- 拦 set，就用 Reflect.set\n- 拦 deleteProperty，就用 Reflect.deleteProperty\n- 拦 has，就用 Reflect.has\n- 拦 ownKeys，就用 Reflect.ownKeys\n\n记住这条对称，就不用背 API：**我拦什么，就交给同名的 Reflect 去做。**"
+          "title": "④ 为什么第二步先写「空 handler」，而不是直接写 get / set",
+          "md": "决定用 Proxy 之后，我第二步真的只写了 `new Proxy(target, {})`——第二个参数是空对象——然后直接跑测试。\n\n理由：我要先确认「Proxy 的默认行为是透明的」。空 handler 的代理如果完全等价于原对象，我就拿到了一个**可信的基线**。之后任何行为异常，只可能来自我新加的那几行，排错范围立刻从「整个机制不可信」缩小到「我刚写的 3 行」。\n\n一跑，测试全绿。这 30 秒买到的是对机制的确认，不是功能。\n\n**第四步的思考方法：换新工具时，先用最小可运行版本确认它的默认行为，再往里加你的逻辑。** 这条习惯在真实开发里同样管用——它把「调试一个陌生机制」变成了「调试我自己的 3 行代码」。"
         },
         {
-          "title": "每一步为什么都要留下一个「看得见的证据」",
-          "md": "如果第 2 步的 get 里只写了原样转发，测试照样是绿的——因为 Proxy 默认转发本来就是对的行为。那种绿什么也没证明。\n\n所以每一步我都让它留下一点可观察的东西：\n\n- 第 2 步：读 `__raw` 能拿回原对象\n- 第 3 步：读 `__setCount` 能看到「写入发生过几次」\n- 第 4 步：读 `__deleteCount` 能看到「删除发生过几次」\n\n这不是写测试的套路，是我随时要能回答「我这一步真的接上去了吗」。看不到现象，就等于没接。\n\n顺便说一句，这三笔「记账」正是下一关的地基：get 里记账就是**依赖收集**，set 里记账就是**触发更新**。我现在写的是最小版本，但它和最终的响应式是同一个形状。"
+          "title": "⑤ 每接一条口子，为什么都要留下一个「看得见的证据」",
+          "md": "如果 get 里只写原样转发，测试照样是绿的——因为 Proxy 默认转发本来就是对的行为。那种绿什么也没证明。\n\n所以每一步我都让它留下一点可观察的东西：\n\n- 第 3 步：读 `__raw` 能拿回原对象\n- 第 4 步：读 `__setCount` 能看到「写入发生过几次」\n- 第 5 步：读 `__deleteCount` 能看到「删除发生过几次」\n\n这不是写测试的套路，是我随时要能回答「我这一步真的接上去了吗」。看不到现象，就等于没接。\n\n顺便说一句，这三笔「记账」正是下一关的地基：get 里记账就是**依赖收集**，set 里记账就是**触发更新**。现在写的是最小版本，但它和最终的响应式是同一个形状。\n\n**第五步的思考方法：每改一处，都要有一个「看得见」的现象来证明它生效了。看不见的改动等于没改。**"
+        },
+        {
+          "title": "⑥ get 里为什么必须写 Reflect.get(t, key, receiver)，而不是 t[key]",
+          "md": "这两行在普通对象上结果一模一样，所以我一开始也觉得无所谓。区别在一个参数上：**receiver**——正在被访问的那个代理。\n\n对象上如果有 getter，getter 里的 this 指向谁，取决于这次访问是怎么发起的。用 `Reflect.get(t, key, receiver)`，getter 的 this 就是代理；写成 `t[key]`，this 就退化成原对象。一旦 getter 内部又去读被代理的属性（响应式里极其常见），this 错了，后面的追踪就全断了。\n\n还有一个更实用的理由：Proxy 和 Reflect 是**官方设计上的对称**。你拦到的每一种操作，都有一个同名的 Reflect 方法替你去真正做这件事：\n\n- 拦 get，就用 Reflect.get\n- 拦 set，就用 Reflect.set\n- 拦 deleteProperty，就用 Reflect.deleteProperty\n- 拦 has，就用 Reflect.has\n- 拦 ownKeys，就用 Reflect.ownKeys\n\n记住这条对称，就不用背 API：**我拦什么，就交给同名的 Reflect 去做。**"
         }
       ],
       "prereq": [
         {
           "title": "Proxy 是什么：new Proxy(target, handler)",
-          "md": "Proxy 是 JavaScript 内置的构造函数，用来给一个对象造一个**替身**。\n\n```js\nconst raw = { count: 1 }\nconst state = new Proxy(raw, {})   // 两个参数：原对象、陷阱集合\n\nstate.count        // 1，读得到\nstate.count = 2    // 写进去\nraw.count          // 2，原对象真的变了\n```\n\n三个要点：\n\n1. **不是拷贝**。整个过程中只有一个对象，raw 和 state 是「本体」与「影子」，改一个另一个立刻是一样。\n2. **handler 可以为空**。空 handler 的代理行为和原对象完全一致——因为 Proxy 本来就会把操作原样转发给 target。\n3. **它拦的是「操作」，不是「属性」**。拦截发生在你**访问的那一刻**，而不是初始化的时候逐个属性改写。这就是它比 defineProperty 强的地方。"
+          "md": "Proxy 是 JavaScript 内置的构造函数，用来给一个对象造一个**替身**。\n\n```js\nconst raw = { count: 1 }\nconst state = new Proxy(raw, {})   // 两个参数：原对象、陷阱集合\n\nstate.count        // 1，读得到\nstate.count = 2    // 写进去\nraw.count          // 2，原对象真的变了\n```\n\n三个要点：\n\n1. **不是拷贝**。整个过程中只有一个对象，raw 和 state 是「本体」与「影子」，改一个另一个立刻是一样。\n2. **handler 可以为空**。空 handler 的代理行为和原对象完全一致——因为 Proxy 本来就会把操作原样转发给 target。\n3. **它拦的是「操作」，不是「属性」**。拦截发生在你**访问的那一刻**，而不是初始化的时候逐个属性改写。这就是它比 defineProperty 强的地方。\n\n第 2 步才会用到它。现在先知道有这么个东西就够了，不用急着理解每个陷阱。"
         },
         {
           "title": "handler 里的「陷阱」：这一关只用 5 个",
-          "md": "handler 上每个方法就是一个**陷阱（trap）**，同名于你要拦截的操作。JavaScript 一共有 13 种，这一关只需要 5 个：\n\n| 陷阱 | 拦截的是什么 |\n| --- | --- |\n| get(t, key, receiver) | 读 t[key] |\n| set(t, key, value, receiver) | 写 t[key] = value |\n| deleteProperty(t, key) | delete t[key] |\n| has(t, key) | key in t |\n| ownKeys(t) | Object.keys(t)、for...in、Object.getOwnPropertyNames |\n\n其余几个（apply、construct、defineProperty、getOwnPropertyDescriptor…）等用到再说。\n\n**返回值规则不一样，这点最容易踩**：\n\n- get 返回什么，调用方就拿到什么\n- set 必须返回布尔。返回 false（或者不写 return，等于 undefined→false）在严格模式下会直接抛 TypeError\n- deleteProperty / has 必须返回布尔\n- ownKeys 必须返回数组（元素是字符串或 Symbol）"
+          "md": "handler 上每个方法就是一个**陷阱（trap）**，同名于你要拦截的操作。JavaScript 一共有 13 种，这一关只需要 5 个：\n\n| 陷阱 | 拦截的是什么 |\n| --- | --- |\n| get(target, key, receiver) | 读属性：`state.count` |\n| set(target, key, value, receiver) | 写属性：`state.count = 2` |\n| deleteProperty(target, key) | `delete state.count` |\n| has(target, key) | `'count' in state` |\n| ownKeys(target) | `Object.keys(state)` |\n\n名字必须一字不差（包括大小写：是 `deleteProperty` 不是 `delete`）。写错的陷阱不会报错，只会被悄悄忽略——所以每次加完都要跑测试，靠红绿确认它真的被叫到了。"
         },
         {
           "title": "Reflect：和 Proxy 一一对应的「真正干活的人」",
-          "md": "Reflect 是内置对象，13 个方法和 Proxy 的陷阱名一一对应。陷阱里负责**通知**，Reflect 负责**照做**。\n\n```js\nReflect.get(t, key, receiver)          // 读 t[key]，this 绑到 receiver\nReflect.set(t, key, value, receiver)   // 写 t[key] = value，返回 true / false\nReflect.has(t, key)                    // 等价于 key in t\nReflect.deleteProperty(t, key)         // 等价于 delete t[key]，返回布尔\nReflect.ownKeys(t)                     // 返回自有键数组\n```\n\n为什么不用 obj[key] 这种写法？两个原因：\n\n1. **receiver 传不下去**。obj[key] 的 this 永远是 obj，而 Reflect.get 能显式指定 this。\n2. **拿得到布尔结果**。delete 用操作符在严格模式下失败会抛错，Reflect.deleteProperty 只返回 false，你可以在陷阱里把它原样交回去。\n\n一句话：**陷阱里我拦，Reflect 里它做，中间的 return 就是通知的出口。**"
+          "md": "陷阱只负责「被叫到」，真正完成操作的是 Reflect。两者一一对应：\n\n```js\nReflect.get(target, key, receiver)        // 对应 get\nReflect.set(target, key, value, receiver) // 对应 set，返回 true / false\nReflect.deleteProperty(target, key)       // 对应 deleteProperty，返回 true / false\nReflect.has(target, key)                  // 对应 has\nReflect.ownKeys(target)                   // 对应 ownKeys\n```\n\n为什么不能直接在陷阱里写 `target[key]` / `target[key] = v`？三个原因：\n\n1. **通知和动作要分开写**。分开之后，你才能在「真正干活」的前后插入自己的逻辑。\n2. **返回值**。`Reflect.set` 返回布尔，你需要把它原样交回给调用方；`target[key] = v` 是语句，没有返回值。\n3. **receiver**。只有 Reflect 能显式指定这一次访问由谁发起（getter/setter 里的 this）。"
         },
         {
           "title": "get / set 的四个参数，逐个认一遍",
-          "md": "```js\nget(target, key, receiver)                // 3 个\nset(target, key, value, receiver)         // 4 个\n```\n\n- **target**：原对象（不是代理）。这一关里我习惯写成 t\n- **key**：被读/写的属性名，字符串或 Symbol\n- **value**：只出现在 set，准备写进去的新值\n- **receiver**：正在被访问的**代理本身**。上面那条思维链讲过它为什么重要\n\n读一个代理上和原型链上的属性都会触发 get；但 set 里如果这个属性其实是原型上的 setter，receiver 会决定 setter 被谁调用。\n\n这一关你只要记住：**t 永远是原对象，receiver 永远是代理**。写错这两个是最常见的 bug。"
+          "md": "```js\nget(target, key, receiver)                // 3 个\nset(target, key, value, receiver)         // 4 个\n```\n\n- **target**：原对象（不是代理）。这一关里我习惯写成 t\n- **key**：被读/写的属性名，字符串或 Symbol\n- **value**：只出现在 set，准备写进去的新值\n- **receiver**：正在被访问的**代理本身**。上面那条思维链讲过它为什么重要\n\n读一个代理上、以及原型链上的属性都会触发 get；但 set 里如果这个属性其实是原型上的 setter，receiver 会决定 setter 被谁调用。\n\n这一关你只要记住：**t 永远是原对象，receiver 永远是代理**。写错这两个是最常见的 bug。"
         }
       ],
       "api": [
@@ -81,31 +127,67 @@
       "stages": [
         {
           "n": 1,
-          "title": "先让它「什么都不改」也能用",
-          "think": "我要先确认 Proxy 默认行为是透明的。空 handler 的代理如果能完全等价于原对象，我就有了一个可靠基线：后面出问题只可能是我新加的那几行。这一步只需要 3 行。",
-          "hint": "写一个函数 reactive(target)，参数是原对象，返回值应该是一个「替身」。注意：这一步不要写任何拦截逻辑——空着就行。具体怎么造替身，看左栏 Proxy 那条知识卡。",
+          "title": "先写一个「什么都不做」的版本",
+          "aim": "直接返回原对象，测试能过吗？能过——那你为什么还要往下写？",
+          "think": "在动任何花招之前，我先写最笨的版本：reactive 直接把原对象交回去。跑一遍——行为全对，读得到、写进去也真的落到了原对象上。但这正是我要看到的：**绿得可疑**。我要先确认「行为正确」这件事本身不值钱，问题才浮出来。",
+          "hint": "这一步只有一行：把拿到的 target 原样交回去。别急着写 Proxy，那是下一步的事。跑完测试你会看到全绿——记住这个绿，它是「假绿」。",
           "diag": [
-            "这条查「替身」读出来必须和原对象一模一样。现在不一致，多半是你给 handler 写了逻辑（自己判断 key、自己给默认值）——第 1 步的第二个参数要空着 `{}`，全交给 Proxy 默认转发。",
-            "原对象上没有这个键，代理读出来也该是 undefined。你读到了别的值，说明 get 里凭空造了值（默认值、`??` 兜底），而不是把读取原样转发。",
-            "这条查「透过替身写，原对象要跟着变」。raw 没变，说明写入被你的 handler 吞掉了——第 1 步不写 set，让默认行为落回原对象。",
+            "读一致的检查没过，说明你交回去的不是原对象，也不是一个行为等价的替身。这一步就写 `return target`，越简单越好。",
+            "写进去了但原对象没变，说明你把写入吞掉了（比如返回了一个拷贝）。这一步不做任何拦截，写入应该天然落到原对象上。",
+            "`in` / `Object.keys` / `delete` 三条是同一个意思：交回来的东西必须和普通对象行为完全一致。不做任何拦截就天然一致。",
+            "这条查「拿到的东西能正常用吗」。如果前面都绿而这条红，通常是你返回了 undefined 或 null——检查有没有漏 `return`。"
+          ],
+          "vocab": [
+            {
+              "term": "什么叫「假绿」",
+              "md": "测试全绿，但你这一步的代码其实什么也没做。第 1 步的绿就是假绿：它只证明「直接返回原对象，行为是对的」，不证明 reactive 有任何用处——因为你的函数一次都没被叫到。第 2 步的测试会把这条戳破。"
+            },
+            {
+              "term": "「行为正确」和「可插手」是两件事",
+              "md": "一个函数返回原对象，使用者完全感觉不到差别。但响应式需要的不是「行为正确」，而是「每一次读写都经过我」。前者是函数式透明，后者才是拦截。这一步就是在确认：透明 ≠ 拦截。"
+            }
+          ],
+          "code": "function reactive(target) {\n  return target\n}\n",
+          "test": "{\n  const raw = { count: 1, name: 'vue' }\n  const state = reactive(raw)\n\n  check('读到的值和原对象一致', () => { same(state.count, 1); same(state.name, 'vue') })\n  check('写入会落到原对象上', () => { state.count = 5; same(raw.count, 5) })\n  check('in / Object.keys / delete 行为一致', () => {\n    ok('name' in state)\n    same(Object.keys(state).sort(), ['count', 'name'])\n    delete state.name\n    same('name' in raw, false)\n  })\n  check('拿到的东西能正常用（不是 undefined）', () => { ok(state != null); same(state.count, 5) })\n}\n"
+        },
+        {
+          "n": 2,
+          "title": "造一层挡在原对象前面",
+          "aim": "怎么让「别人的每个动作先落在你身上」？",
+          "think": "第 1 步证明了「行为正确」不够用：我把原对象原样交回去，用户用起来没差别，但我的代码从头到尾没被叫到过一次。问题现在清楚了——我需要的不是那个值，而是**一层挡在原对象前面的东西**：它长得和原对象一样，但别人的每个动作都先落在它身上。JS 里这个东西叫 Proxy，它返回的那层东西，一般就管它叫「替身」或者「代理」。这一步先让替身完全透明，不写任何拦截。",
+          "hint": "reactive 里返回 `new Proxy(target, {})`。第二个参数传空对象 `{}` —— 先别写任何拦截，让替身完全透明。跑测试，第 1 步那些绿应该原样保留，另外多出一条「不是原对象本人」。",
+          "diag": [
+            "替身读出来必须和原对象一模一样。现在不一致，多半是你给 handler 写了逻辑（自己判断 key、自己给默认值）——第 2 步的第二个参数要空着 `{}`，全交给 Proxy 默认转发。",
+            "这条查「你交回来的还是不是一个替身」。直接 `return target` 在行为上也全对，但那样就没有「中间」这一层；下一步要在中间插一脚，所以这一步必须真的造出替身来。",
+            "原对象上没有这个键，替身读出来也该是 undefined。读到了别的值，说明 get 里凭空造了值（默认值、`??` 兜底），而不是把读取原样转发。",
+            "这条查「透过替身写，原对象要跟着变」。raw 没变，说明写入被你的 handler 吞掉了——第 2 步不写 set，让默认行为落回原对象。",
             "`in` 走 has 陷阱。两边不一致，说明你写了 has 却没把结果交给 `Reflect.has(t, key)`，或者写死了一个布尔。",
             "`Object.keys` 走 ownKeys 陷阱，必须返回数组。不一致通常是没返回 `Reflect.ownKeys(t)`，或返回了字符串/对象。",
             "`delete` 走 deleteProperty。删完原对象还读得到，说明陷阱里没真删（可能返回了 true 但没删），或者你多接了这条路径。"
           ],
           "vocab": [
             {
+              "term": "「替身」是什么",
+              "md": "`new Proxy(原对象, 处理函数)` 返回一个新对象，它把「读、写、删」这些操作转交给处理函数。处理函数里什么都不拦的时候，它和原对象的表现完全一样——所以把它叫「替身」。`target` 就是它包着的那个原对象。"
+            },
+            {
+              "term": "为什么是 Proxy，不是 Object.defineProperty",
+              "md": "defineProperty 要**提前**把对象上每个已有属性改造成 getter/setter：得遍历一遍，而且新增属性、数组下标、`in`、`delete` 都拦不到（Vue2 因此才需要 `$set`、才重写了 7 个数组方法）。Proxy 是**在访问发生的那一刻**才介入，不用遍历，也不用关心属性是否已经存在。它不是「新」，是拦的层次不一样。"
+            },
+            {
               "term": "Proxy 的第二个参数",
-              "md": "必须是一个对象。传 {} 表示「一个陷阱都不拦」，这时 Proxy 会透明转发所有操作。省略第二个参数会直接 TypeError。"
+              "md": "必须是一个对象。传 `{}` 表示「一个陷阱都不拦」，这时 Proxy 会透明转发所有操作。省略第二个参数会直接 TypeError。"
             }
           ],
           "code": "function reactive(target) {\n  // handler 给空对象：Proxy 的默认行为就是「原样转发」\n  return new Proxy(target, {})\n}\n",
-          "test": "{\n  const raw = { count: 1, name: 'vue' }\n  const state = reactive(raw)\n\n  check('读到的值和原对象一致', () => { same(state.count, 1); same(state.name, 'vue') })\n  check('读不存在的属性得到 undefined', () => { same(state.nope, undefined) })\n  check('写入会落到原对象上', () => { state.count = 5; same(raw.count, 5) })\n  check('in 判断一致', () => { ok('name' in state); same('nope' in state, false) })\n  check('Object.keys 一致', () => { same(Object.keys(state).sort(), ['count', 'name']) })\n  check('delete 之后两边都读不到', () => { delete state.name; same('name' in raw, false) })\n}\n"
+          "test": "{\n  const raw = { count: 1, name: 'vue' }\n  const state = reactive(raw)\n\n  check('读到的值和原对象一致', () => { same(state.count, 1); same(state.name, 'vue') })\n  check('返回的是替身，不是原对象本身', () => { ok(state !== raw) })\n  check('读不存在的属性得到 undefined', () => { same(state.nope, undefined) })\n  check('写入会落到原对象上', () => { state.count = 5; same(raw.count, 5) })\n  check('in 判断一致', () => { ok('name' in state); same('nope' in state, false) })\n  check('Object.keys 一致', () => { same(Object.keys(state).sort(), ['count', 'name']) })\n  check('delete 之后两边都读不到', () => { delete state.name; same('name' in raw, false) })\n}\n"
         },
         {
-          "n": 2,
-          "title": "让「读」经过我",
-          "think": "基线有了，现在开始插手。为什么先做读、后做写？因为响应式里读先于写发生——先知道「谁在读」，后面的「谁该更新」才有对象。而且读坏了我立刻能看到 undefined，比写更好验证。",
-          "hint": "在 handler 里加一个方法，用来接住「读」。转发交给 Reflect 里同名的方法；另外加一个约定：读 __raw 时直接返回原对象。",
+          "n": 3,
+          "title": "让「读」经过替身",
+          "aim": "怎么在「有人读」的这一刻被叫到？",
+          "think": "替身现在完全透明，等于白造。要让它有用，就得让它开始「知道」事情。第一个要让它知道的是：**有人在读哪个属性**。为什么先做读？因为不知道谁在读，后面数据变了也不知道该叫醒谁——读是源头。而且读坏了立刻能看到 undefined，比写更好验证。",
+          "hint": "在 handler 里加一个方法 `get`，用来接住「读」。转发交给 `Reflect.get(t, key, receiver)`；另外加一个约定：读 `__raw` 时直接返回原对象。",
           "diag": [
             "加了 get 也得能读普通属性。这里是 undefined，通常是 get 里忘了 `return`，或者 return 的不是 `Reflect.get(t, key, receiver)` 的结果。",
             "对象上的 getter 里写了 `this`，它必须指向代理，否则 getter 内部再读属性会绕过你的拦截。现在不对，通常是调用 `Reflect.get(t, key)` 时漏了第三个参数 receiver。",
@@ -126,39 +208,41 @@
           "test": "{\n  let proxyRef = null\n  const raw = { n: 2, get dbl() { return this.n * 2 }, get isProxy() { return this === proxyRef } }\n  const state = reactive(raw)\n  proxyRef = state\n\n  check('普通属性读得到', () => { same(state.n, 2) })\n  check('getter 里的 this 是代理本身，不是原对象', () => { same(state.isProxy, true) })\n  check('读取 __raw 拿到原对象', () => { same(state.__raw, raw) })\n  check('读不存在的属性还是 undefined', () => { same(state.nope, undefined) })\n}\n"
         },
         {
-          "n": 3,
-          "title": "让「写」经过我",
-          "think": "读能拦了，写还没。写这里有两个细节：一是必须把 Reflect.set 的布尔结果原样 return（漏了 return，严格模式下会抛 TypeError）；二是我想在这里顺手留一笔「写入发生过几次」的记录——这正是下一关「写触发通知」的位置。",
-          "hint": "再加一个接住「写」的方法：先给计数加一，再交给 Reflect 的写方法，并把它返回的布尔值原样交回去。别忘了让 __setCount 能读到这个计数——计数器要放在 reactive 内部（每个代理各有一份）。计数器从 0 还是从 1 开始都行，测试只核对「每写一次多一笔」。",
+          "n": 4,
+          "title": "让「写」也经过替身",
+          "aim": "怎么在「有人写」的这一刻被叫到？",
+          "think": "读能拦了，写还没。写这里有两个细节：一是必须把 `Reflect.set` 的布尔结果原样 return（漏了 return，严格模式下会抛 TypeError）；二是我想在这里顺手留一笔「写入发生过几次」的记录——这正是下一关「写触发通知」的位置。",
+          "hint": "再加一个 `set` 方法：先给计数加一，再交给 `Reflect.set`，并把它返回的布尔值原样交回去。别忘了让 `__setCount` 能读到这个计数——计数器要放在 reactive 内部（每个代理各有一份）。计数器从 0 还是从 1 开始都行，测试只核对「每写一次多一笔」。",
           "diag": [
             "set 只负责「接住」，真要落盘得交给 `Reflect.set(t, key, value, receiver)`。raw 没变，说明你只记了数、没有转发这次写入（或转发后把结果丢了）。",
             "新键和已有键一样要能写进去。失败说明 set 里对「原对象上还没有的键」有判断或拦截，把它吞掉了。",
-            "set 的返回值必须是布尔：成功 true、失败 false；返回 undefined 会被当成失败，严格模式下直接抛 TypeError。这里要把 Reflect.set 的真实结果原样交回，而不是写死 true。",
+            "set 的返回值必须是布尔：成功 true、失败 false；返回 undefined 会被当成失败，严格模式下直接抛 TypeError。这里要把 `Reflect.set` 的真实结果原样交回，而不是写死 true。",
             "冻结对象上写入必须返回 false——这正是不能写死 `return true` 的原因。你返回了 true，等于骗调用方「写成功了」，而对象其实没变。",
             "计数器要放在 reactive 内部、Proxy 之前（每个代理各一份），并在 get 里开一个 `__setCount` 出口。对不上，多半是计数器写在模块外层（所有代理共用），或 get 里少了这个分支。"
           ],
           "vocab": [
             {
               "term": "set 陷阱的返回值",
-              "md": "必须返回 true / false。返回 false 表示「这次写入没成功」，在严格模式代码里会变成 TypeError 抛出。所以不要硬写 return true，要返回 Reflect.set 的真实结果。"
+              "md": "必须返回 true / false。返回 false 表示「这次写入没成功」，在严格模式代码里会变成 TypeError 抛出。所以不要硬写 return true，要返回 `Reflect.set` 的真实结果。"
             },
             {
               "term": "闭包里的计数器",
-              "md": "let setCount = 0 写在 reactive 内部、new Proxy 之前，get/set 两个陷阱都能访问到它。每个代理对象都有一份自己的计数，互不干扰。"
+              "md": "`let setCount = 0` 写在 reactive 内部、new Proxy 之前，get/set 两个陷阱都能访问到它。每个代理对象都有一份自己的计数，互不干扰。"
             },
             {
               "term": "为什么键名是 __setCount，而变量叫 setCount",
-              "md": "这是两个不同的东西，名字当然不一样：\n\n- `let setCount` 是 **reactive 函数内部的闭包变量**。函数外的人（包括拿着代理的调用方）看不见它，直接 `state.setCount` 也读不到——除非你在 get 里给它开一个出口。\n- `'__setCount'` 是 **代理对象上暴露出来的键名**，也就是那个出口。调用方读 `state.__setCount`，get 陷阱里命中这个键，然后把闭包里的 `setCount` 交出去。\n\n为什么不直接叫 `setCount`？因为原对象上可能真的存在一个叫 `setCount` 的业务属性（比如 `{ setCount: 5 }`）。两个同名，读 `state.setCount` 时你就分不清要的是「用户的数据」还是「你记的账」——前者必须原样转发给 Reflect，后者必须拦下来返回计数，同一行代码没法同时做两件事。\n\n`__` 前缀是 JavaScript 世界约定俗成的「内部 / 调试专用」标记（英文叫 dunder，double underscore）。它不改变任何语法，只是给读代码的人一个信号：**这个键不是业务数据**。你在别处见过它很多次：`__proto__`、Node 的 `__dirname`，Vue 内部自己的 `__v_isReactive`、`__v_raw`。\n\n所以那一行读作：「如果有人访问代理上名为 `__setCount` 的键，把我在闭包里数着的 `setCount` 给他。」"
+              "md": "这是两个不同的东西，名字当然不一样：\n\n- `let setCount` 是 **reactive 函数内部的闭包变量**。函数外的人（包括拿着代理的调用方）看不见它，直接 `state.setCount` 也读不到——除非你在 get 里给它开一个出口。\n- `'__setCount'` 是 **代理对象上暴露出来的键名**，也就是那个出口。调用方读 `state.__setCount`，get 陷阱命中这个键，然后把闭包里的 `setCount` 交出去。\n\n为什么不直接叫 `setCount`？因为原对象上可能真的存在一个叫 `setCount` 的业务属性（比如 `{ setCount: 5 }`）。两个同名，读 `state.setCount` 时你就分不清要的是「用户的数据」还是「你记的账」——前者必须原样转发给 Reflect，后者必须拦下来返回计数，同一行代码没法同时做两件事。\n\n`__` 前缀是 JavaScript 世界约定俗成的「内部 / 调试专用」标记（英文叫 dunder，double underscore）。它不改变任何语法，只是给读代码的人一个信号：**这个键不是业务数据**。你在别处见过它很多次：`__proto__`、Node 的 `__dirname`，Vue 内部自己的 `__v_isReactive`、`__v_raw`。\n\n所以那一行读作：「如果有人访问代理上名为 `__setCount` 的键，把我在闭包里数着的 `setCount` 给他。」"
             }
           ],
           "code": "function reactive(target) {\n  let setCount = 0\n\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      if (key === '__raw') return t\n      if (key === '__setCount') return setCount\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      setCount++\n      return Reflect.set(t, key, value, receiver)\n    }\n  })\n}\n",
           "test": "{\n  const raw = { a: 1 }\n  const state = reactive(raw)\n\n  check('写入落到原对象', () => { state.a = 9; same(raw.a, 9); same(state.a, 9) })\n  check('写一个新属性也能落下去', () => { state.b = 2; same(raw.b, 2) })\n  check('写入成功时返回 true', () => { same(Reflect.set(state, 'c', 3), true); same(raw.c, 3) })\n  check('写到冻结对象上返回 false，且不修改', () => {\n    const frozen = Object.freeze({ x: 1 })\n    const st = reactive(frozen)\n    same(Reflect.set(st, 'x', 2), false)\n    same(frozen.x, 1)\n  })\n  check('每一次写入都会被记下来（__setCount）', () => {\n    const raw2 = { a: 1 }\n    const s = reactive(raw2)\n    // 只核对「增量」：计数器从 0 开始、从 1 开始、从 10 开始都算对。\n    // 以前这里写死 same(s.__setCount, 0)，把「记对了但初始值不同」判成失败——\n    // 题面从没规定起点是几，这不是用户该猜的东西。\n    const before = s.__setCount\n    s.a = 2\n    s.b = 3\n    same(s.__setCount - before, 2)\n  })\n}\n"
         },
         {
-          "n": 4,
+          "n": 5,
           "title": "把「删」和「查」也接进来",
+          "aim": "delete、in、Object.keys 也要经过你吗？",
           "think": "读和写都接好了，但对象操作不止这两种：delete、in、Object.keys 也要么经过我，要么默认转发。我现在把它们显式写出来，不是这一步就需要，而是因为下一关我要在这些位置记账——得先有位置可写。这是「先接好口子、再灌业务」的工程习惯。",
-          "hint": "再加三个方法，分别接住 delete、in、Object.keys；其中 delete 要记一笔。转发继续用 Reflect 的同名方法，最后在 get 里补一个 __deleteCount 分支。",
+          "hint": "再加三个方法，分别接住 `delete`、`in`、`Object.keys`；其中 delete 要记一笔。转发继续用 Reflect 的同名方法，最后在 get 里补一个 `__deleteCount` 分支。",
           "diag": [
             "delete 要真正落到原对象上：交给 `Reflect.deleteProperty(t, key)`。删不掉通常是陷阱里没转发，或只记了数没删。",
             "和 `__setCount` 一样：计数器在 reactive 内部，get 里要有 `__deleteCount` 出口。数字不对，检查是不是计数写在 Proxy 外面、或 get 漏了这个分支。",
@@ -169,15 +253,15 @@
           "vocab": [
             {
               "term": "Reflect 的删除 / 查询方法",
-              "md": "Reflect.deleteProperty(t, key) 等价 delete t[key] 并返回布尔；Reflect.has(t, key) 等价 key in t；Reflect.ownKeys(t) 返回自有键数组（含 Symbol）。"
+              "md": "`Reflect.deleteProperty(t, key)` 等价 `delete t[key]` 并返回布尔；`Reflect.has(t, key)` 等价 `key in t`；`Reflect.ownKeys(t)` 返回自有键数组（含 Symbol）。"
             },
             {
               "term": "ownKeys 返回什么",
-              "md": "必须是数组，元素是字符串或 Symbol，否则 Proxy 会抛 TypeError。Reflect.ownKeys 刚好满足这个要求。"
+              "md": "必须是数组，元素是字符串或 Symbol，否则 Proxy 会抛 TypeError。`Reflect.ownKeys` 刚好满足这个要求。"
             },
             {
               "term": "`__deleteCount` 的 `__` 又是什么",
-              "md": "和上一步的 `__setCount` 同一套约定：闭包变量 `deleteCount` 在里面，代理上的键名 `__deleteCount` 是给外面看的窗口。`__` 只是「内部 / 调试专用」的记号，防止和原对象上的真实属性重名。起点是几不影响测试：第 4 步只核对「删除一次，账上多一笔」。"
+              "md": "和上一步的 `__setCount` 同一套约定：闭包变量 `deleteCount` 在里面，代理上的键名 `__deleteCount` 是给外面看的窗口。`__` 只是「内部 / 调试专用」的记号，防止和原对象上的真实属性重名。起点是几不影响测试：第 5 步只核对「删除一次，账上多一笔」。"
             }
           ],
           "code": "function reactive(target) {\n  let setCount = 0\n  let deleteCount = 0\n\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      if (key === '__raw') return t\n      if (key === '__setCount') return setCount\n      if (key === '__deleteCount') return deleteCount\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      setCount++\n      return Reflect.set(t, key, value, receiver)\n    },\n    deleteProperty(t, key) {\n      deleteCount++\n      return Reflect.deleteProperty(t, key)\n    },\n    has(t, key) {\n      return Reflect.has(t, key)\n    },\n    ownKeys(t) {\n      return Reflect.ownKeys(t)\n    }\n  })\n}\n",
@@ -187,14 +271,14 @@
       "finalCode": "/**\n * 第 1 关 · reactive(obj)：让读、写、删、查都经过你的函数\n *\n * 到这里你手上有一个「行为和普通对象一致，但每个操作都能插手」的代理。\n * 它现在只做了记账（__setCount / __deleteCount），下一关开始用这些账去通知别人。\n */\nfunction reactive(target) {\n  let setCount = 0      // 写入发生了多少次\n  let deleteCount = 0   // 删除发生了多少次\n\n  return new Proxy(target, {\n    // 读：包括 __raw / __setCount / __deleteCount 这类观察孔\n    get(t, key, receiver) {\n      if (key === '__raw') return t\n      if (key === '__setCount') return setCount\n      if (key === '__deleteCount') return deleteCount\n      return Reflect.get(t, key, receiver)\n    },\n    // 写：先记账，再交给 Reflect 真正写进去\n    set(t, key, value, receiver) {\n      setCount++\n      return Reflect.set(t, key, value, receiver)\n    },\n    // 删：同样先记账\n    deleteProperty(t, key) {\n      deleteCount++\n      return Reflect.deleteProperty(t, key)\n    },\n    has(t, key) {\n      return Reflect.has(t, key)\n    },\n    ownKeys(t) {\n      return Reflect.ownKeys(t)\n    }\n  })\n}\n",
       "usage": "// 1) 最普通的用法：把它当成原对象来用\nconst raw = { count: 0, name: 'vue' }\nconst state = reactive(raw)\n\nstate.count          // 0\nstate.count = 1      // 写进 raw\nraw.count            // 1，原对象真的变了\nstate.name = 'js'    // 新值也能写\n\n// 2) 观察孔：随时确认「我的拦截接上了没有」\nstate.__raw          // raw 本身\nstate.__setCount     // 1（写了一次 count）… 再加一次 name 就是 2\nstate.__deleteCount  // 0\n\ndelete state.name\nstate.__deleteCount  // 1\n\n// 3) 一个真实场景：把它当「数据源」用\nfunction render() {\n  return 'count = ' + state.count\n}\nrender()             // 'count = 1'\nstate.count = 2\nrender()             // 'count = 2' —— 但这次是手动调用的\n\n// 第 4 关会解决最后那一行：让 render 自动重跑。\n// 现在你还没有「谁在读」的账本，所以只能手动。",
       "hints": [
-        "Proxy 完全没用过：先看左栏「先懂这些」第 1 条，那里有一段能直接抄进编辑器的代码，抄完改成你要的样子。",
-        "一次只加一个陷阱，加完立刻跑测试。一次加两个，红了就分不清是谁的问题——这条在真实开发里同样成立。",
+        "还没搞懂「为什么要有替身」：回到第 1 步的测试看一眼——如果直接返回原对象就能通过，那说明这一关根本不需要 Proxy。但你会在第 2 步发现：测试多了一条「返回的不能是原对象本人」。那条就是整关的动机。",
+        "Proxy 的写法不熟：先抄 `new Proxy(target, {})` 跑通，再往里加陷阱。一次只加一个，加完立刻跑测试——一次加两个，红了就分不清是谁的问题，这条在真实开发里同样成立。",
         "set 陷阱忘了写 return，在严格模式下会抛 TypeError：因为返回 undefined 被当成 false，表示「写入失败」。"
       ],
       "concepts": [
         {
           "title": "空 handler 的 Proxy 就已经是透明的",
-          "md": "这是我第一步敢于先写 3 行的原因：Proxy 的默认行为就是把所有操作原样转发给 target。你不需要写任何陷阱，它就已经和原对象行为一致。**陷阱是「额外插入的代码」，不是「必须补全的骨架」**——这一点想明白，就不会把 Proxy 当成一件要「实现」的东西。"
+          "md": "这是我第二步敢于只写 3 行的原因：Proxy 的默认行为就是把所有操作原样转发给 target。你不需要写任何陷阱，它就已经和原对象行为一致。**陷阱是「额外插入的代码」，不是「必须补全的骨架」**——这一点想明白，就不会把 Proxy 当成一件要「实现」的东西。"
         },
         {
           "title": "为什么每个拦截都要配一个同名的 Reflect",
@@ -205,13 +289,51 @@
           "md": "setCount 和 deleteCount 现在只是给人看的。下一关它们会变成一个 Map：记录「哪个函数的哪次执行读了哪个对象的哪个属性」。到那时候，get 里不再只 +1，而是把这个函数登记进账本；set 里不再只 +1，而是把账本里相关的函数全叫醒重跑。\n\n所以这一关不是热身，是你把「通知的出口」提前留好了。"
         }
       ],
-      "skeleton": "/**\n * 第 1 关 · reactive(obj)：让读写经过你的代码\n *\n * 目标：返回一个「替身」，行为和原对象一致，\n *       但读、写、删、查都先经过你写的函数。\n *\n * 按左栏「第 1 步」开始，每写完一步就点一次「跑这一步测试」。\n *\n * 测试会用到的约定（照着实现）：\n *   proxy.__raw          读到原对象\n *   proxy.__setCount     到目前为止写入过几次\n *   proxy.__deleteCount  到目前为止删除过几次\n */\n\nfunction reactive(target) {\n  // 第 1 步：先让它「什么都不改」也能用\n  // 写完跑一次测试，全绿再进第 2 步\n}\n",
-      "solution": "/**\n * 第 1 关 · 参考答案：reactive(obj) 的完整实现\n *\n * 四个阶段合起来就是这一份：\n *   1) 空 handler → 通透的代理\n *   2) get → 读经过我\n *   3) set → 写经过我\n *   4) deleteProperty / has / ownKeys → 删和查也经过我\n */\nfunction reactive(target) {\n  let setCount = 0\n  let deleteCount = 0\n\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      if (key === '__raw') return t\n      if (key === '__setCount') return setCount\n      if (key === '__deleteCount') return deleteCount\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      setCount++\n      return Reflect.set(t, key, value, receiver)\n    },\n    deleteProperty(t, key) {\n      deleteCount++\n      return Reflect.deleteProperty(t, key)\n    },\n    has(t, key) {\n      return Reflect.has(t, key)\n    },\n    ownKeys(t) {\n      return Reflect.ownKeys(t)\n    }\n  })\n}\n",
-      "tests": "{\n  const raw = { count: 1, name: 'vue' }\n  const state = reactive(raw)\n\n  check('读到的值和原对象一致', () => { same(state.count, 1); same(state.name, 'vue') })\n  check('读不存在的属性得到 undefined', () => { same(state.nope, undefined) })\n  check('写入会落到原对象上', () => { state.count = 5; same(raw.count, 5) })\n  check('in 判断一致', () => { ok('name' in state); same('nope' in state, false) })\n  check('Object.keys 一致', () => { same(Object.keys(state).sort(), ['count', 'name']) })\n  check('delete 之后两边都读不到', () => { delete state.name; same('name' in raw, false) })\n}\n{\n  let proxyRef = null\n  const raw = { n: 2, get dbl() { return this.n * 2 }, get isProxy() { return this === proxyRef } }\n  const state = reactive(raw)\n  proxyRef = state\n\n  check('普通属性读得到', () => { same(state.n, 2) })\n  check('getter 里的 this 是代理本身，不是原对象', () => { same(state.isProxy, true) })\n  check('读取 __raw 拿到原对象', () => { same(state.__raw, raw) })\n  check('读不存在的属性还是 undefined', () => { same(state.nope, undefined) })\n}\n{\n  const raw = { a: 1 }\n  const state = reactive(raw)\n\n  check('写入落到原对象', () => { state.a = 9; same(raw.a, 9); same(state.a, 9) })\n  check('写一个新属性也能落下去', () => { state.b = 2; same(raw.b, 2) })\n  check('写入成功时返回 true', () => { same(Reflect.set(state, 'c', 3), true); same(raw.c, 3) })\n  check('写到冻结对象上返回 false，且不修改', () => {\n    const frozen = Object.freeze({ x: 1 })\n    const st = reactive(frozen)\n    same(Reflect.set(st, 'x', 2), false)\n    same(frozen.x, 1)\n  })\n  check('每一次写入都会被记下来（__setCount）', () => {\n    const raw2 = { a: 1 }\n    const s = reactive(raw2)\n    // 只核对「增量」：计数器从 0 开始、从 1 开始、从 10 开始都算对。\n    // 以前这里写死 same(s.__setCount, 0)，把「记对了但初始值不同」判成失败——\n    // 题面从没规定起点是几，这不是用户该猜的东西。\n    const before = s.__setCount\n    s.a = 2\n    s.b = 3\n    same(s.__setCount - before, 2)\n  })\n}\n{\n  const raw = { a: 1, b: 2 }\n  const state = reactive(raw)\n  // 和 __setCount 一样只看增量：起点是几不影响判定\n  const beforeDel = state.__deleteCount\n\n  check('delete 之后两边都读不到', () => { delete state.a; same('a' in raw, false); same(state.a, undefined) })\n  check('delete 会被记一次（__deleteCount）', () => { same(state.__deleteCount - beforeDel, 1) })\n  check('in 判断仍然正确', () => { ok('b' in state); same('a' in state, false) })\n  check('Object.keys 和原对象一致', () => { same(Object.keys(state).sort(), ['b']) })\n  check('回归：读、写、__raw 都没被弄坏', () => {\n    const r2 = { x: 1 }\n    const s2 = reactive(r2)\n    const beforeSet = s2.__setCount\n    s2.x = 5\n    same(r2.x, 5)\n    same(s2.__raw, r2)\n    same(s2.__setCount - beforeSet, 1)\n  })\n}\n"
+      "skeleton": "/**\n * 第 1 关 · reactive(obj)\n *\n * 目标：让 reactive 返回的东西，读写都要先经过你。\n * 从第 1 步「什么都不做」开始，跑绿了再往下走。\n */\n\nfunction reactive(target) {\n  // 输入 → 预期（这一步只要求「行为一点不变」，还没开始拦截）\n  //   reactive({ count: 1 }).count     → 1\n  //   reactive(raw).count = 5          → raw.count === 5\n  //   'name' in / Object.keys / delete → 和直接操作原对象一样\n}\n",
+      "solution": "/**\n * 第 1 关 · 参考答案：reactive(obj) 的完整实现\n *\n * 五个阶段合起来就是这一份：\n *   1) 原样返回原对象 → 证明「行为正确」不够\n *   2) 空 handler → 造出透明的替身\n *   3) get → 读经过我\n *   4) set → 写经过我\n *   5) deleteProperty / has / ownKeys → 删和查也经过我\n */\nfunction reactive(target) {\n  let setCount = 0\n  let deleteCount = 0\n\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      if (key === '__raw') return t\n      if (key === '__setCount') return setCount\n      if (key === '__deleteCount') return deleteCount\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      setCount++\n      return Reflect.set(t, key, value, receiver)\n    },\n    deleteProperty(t, key) {\n      deleteCount++\n      return Reflect.deleteProperty(t, key)\n    },\n    has(t, key) {\n      return Reflect.has(t, key)\n    },\n    ownKeys(t) {\n      return Reflect.ownKeys(t)\n    }\n  })\n}\n",
+      "tests": "{\n  const raw = { count: 1, name: 'vue' }\n  const state = reactive(raw)\n\n  check('读到的值和原对象一致', () => { same(state.count, 1); same(state.name, 'vue') })\n  check('返回的是替身，不是原对象本身', () => { ok(state !== raw) })\n  check('读不存在的属性得到 undefined', () => { same(state.nope, undefined) })\n  check('写入会落到原对象上', () => { state.count = 5; same(raw.count, 5) })\n  check('in 判断一致', () => { ok('name' in state); same('nope' in state, false) })\n  check('Object.keys 一致', () => { same(Object.keys(state).sort(), ['count', 'name']) })\n  check('delete 之后两边都读不到', () => { delete state.name; same('name' in raw, false) })\n}\n{\n  const raw = { count: 3 }\n  const state = reactive(raw)\n\n  check('行为回归：in / Object.keys / delete 都正常', () => {\n    ok('count' in state)\n    same(Object.keys(state).sort(), ['count'])\n    delete state.count\n    same('count' in raw, false)\n  })\n  check('行为回归：写入仍然落到原对象', () => { state.count = 5; same(raw.count, 5) })\n  check('行为回归：读不存在的属性还是 undefined', () => { same(state.nope, undefined) })\n  check('行为回归：拿到的东西能正常用', () => { ok(state != null) })\n}\n{\n  let proxyRef = null\n  const raw = { n: 2, get dbl() { return this.n * 2 }, get isProxy() { return this === proxyRef } }\n  const state = reactive(raw)\n  proxyRef = state\n\n  check('普通属性读得到', () => { same(state.n, 2) })\n  check('getter 里的 this 是代理本身，不是原对象', () => { same(state.isProxy, true) })\n  check('读取 __raw 拿到原对象', () => { same(state.__raw, raw) })\n  check('读不存在的属性还是 undefined', () => { same(state.nope, undefined) })\n}\n{\n  const raw = { a: 1 }\n  const state = reactive(raw)\n\n  check('写入落到原对象', () => { state.a = 9; same(raw.a, 9); same(state.a, 9) })\n  check('写一个新属性也能落下去', () => { state.b = 2; same(raw.b, 2) })\n  check('写入成功时返回 true', () => { same(Reflect.set(state, 'c', 3), true); same(raw.c, 3) })\n  check('写到冻结对象上返回 false，且不修改', () => {\n    const frozen = Object.freeze({ x: 1 })\n    const st = reactive(frozen)\n    same(Reflect.set(st, 'x', 2), false)\n    same(frozen.x, 1)\n  })\n  check('每一次写入都会被记下来（__setCount）', () => {\n    const raw2 = { a: 1 }\n    const s = reactive(raw2)\n    // 只核对「增量」：计数器从 0 开始、从 1 开始、从 10 开始都算对。\n    // 以前这里写死 same(s.__setCount, 0)，把「记对了但初始值不同」判成失败——\n    // 题面从没规定起点是几，这不是用户该猜的东西。\n    const before = s.__setCount\n    s.a = 2\n    s.b = 3\n    same(s.__setCount - before, 2)\n  })\n}\n{\n  const raw = { a: 1, b: 2 }\n  const state = reactive(raw)\n  // 和 __setCount 一样只看增量：起点是几不影响判定\n  const beforeDel = state.__deleteCount\n\n  check('delete 之后两边都读不到', () => { delete state.a; same('a' in raw, false); same(state.a, undefined) })\n  check('delete 会被记一次（__deleteCount）', () => { same(state.__deleteCount - beforeDel, 1) })\n  check('in 判断仍然正确', () => { ok('b' in state); same('a' in state, false) })\n  check('Object.keys 和原对象一致', () => { same(Object.keys(state).sort(), ['b']) })\n  check('回归：读、写、__raw 都没被弄坏', () => {\n    const r2 = { x: 1 }\n    const s2 = reactive(r2)\n    const beforeSet = s2.__setCount\n    s2.x = 5\n    same(r2.x, 5)\n    same(s2.__raw, r2)\n    same(s2.__setCount - beforeSet, 1)\n  })\n}\n"
     },
     {
       "id": "lv2",
       "title": "把「谁在读」记下来",
+      "prelude": {
+        "question": "每一次读写都被你看见了，改数据还是没人动？",
+        "route": "这条路怎么一步步逼到「一本账」",
+        "scene": {
+          "code": "const state = reactive({ count: 0 })   // 第 1 关的成果：读写都能被看见\n\nlet title = ''\nfunction render() {\n  title = 'count = ' + state.count        // get 陷阱进去过\n}\n\nrender()          // title: count = 0\nstate.count = 1   // set 陷阱也进去过，title 却没跟着变",
+          "view": [
+            {
+              "label": "get 陷阱被调用",
+              "value": "1 次"
+            },
+            {
+              "label": "title",
+              "value": "count = 0",
+              "stale": true
+            }
+          ],
+          "note": "「看见」不等于「记住」，更不等于「叫醒」。你手里只有一条打印语句，没有一本账。"
+        },
+        "ask": [
+          "get 被调用的那一刻，你怎么知道「是谁在读」？",
+          "就算知道了，这条信息你要存在哪儿 —— 一个变量？一个数组？"
+        ],
+        "approach": [
+          {
+            "idea": "在 get 里把读到的 key push 进一个数组",
+            "flaw": "只有一个 key，没有「哪个对象的」也没有「谁在读」。两个对象都有 count 时账目直接串了，触发的时候你会把不相干的人叫起来。"
+          },
+          {
+            "idea": "把每次都打日志，改的时候人肉去翻",
+            "flaw": "人能翻，代码翻不了。触发的那一刻需要机器能查的账本，而打印出来的字符串不是账本。"
+          },
+          {
+            "idea": "账本按「对象 → 属性 → 正在执行的那段代码」三层来建",
+            "flaw": "形状对了，但第三层要回答「正在执行的是谁」—— get 里没有这个信息，它只能看见有人在读，看不见是谁在读。所以这一关还要给你一个手动的 activeEffect。"
+          }
+        ],
+        "landing": "所以这一关只做「只记不通知」的一半：先把账本建对。通知留给下一关 —— 账本错了，通知再多也是乱叫。"
+      },
       "emoji": "📒",
       "xp": 40,
       "goal": "实现 track(target, key)：把「当前正在执行的那个函数」登记到「对象 → 属性」名下，建立一张依赖账本。",
@@ -270,14 +392,14 @@
           ],
           "diag": [
             "读属性必须仍然返回原值：track 只该在记账后放行，不能把 get 的返回值吞掉或改写。",
-            "只有 activeEffect 存在时才该建账；现在账本出现了，说明空值判断写反了，或者 return 漏写了。"
+            "没人读的时候（activeEffect 是 null），账本里不该出现这个对象：出现就说明空值判断写反了，或者 return 漏写了。"
           ],
           "code": "/**\n * 第 2 关 · 第 1 步：先挡住「没有正在执行的函数」的读取\n *\n * 这一步 track 只做一件事：没有 activeEffect 就地返回。\n * 账本结构留到下一步，先保证读取行为不受影响。\n */\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  // 没有正在执行的函数：这次读取不属于任何依赖，直接放行\n  if (!activeEffect) return\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      return Reflect.set(t, key, value, receiver)\n    }\n  })\n}\n",
-          "test": "{\n  const raw = { count: 1 }\n  const state = reactive(raw)\n\n  check('没有账本代码时，读属性仍然返回正确值', () => {\n    same(state.count, 1)\n  })\n  check('当前这一步还不会凭空建账本', () => {\n    activeEffect = () => state.count\n    state.count\n    activeEffect = null\n    same(targetMap.get(raw), undefined)\n  })\n}\n"
+          "test": "{\n  const raw = { count: 1 }\n  const state = reactive(raw)\n\n  check('没有账本代码时，读属性仍然返回正确值', () => {\n    same(state.count, 1)\n  })\n  check('没有「正在执行的人」时，读属性不该在账本里留痕', () => {\n    activeEffect = null\n    state.count\n    same(targetMap.get(raw), undefined)\n  })\n}\n"
         },
         {
           "n": 2,
-          "title": "把对象和属性的格子先搭出来",
+          "title": "搭出两层格子，先别往里塞函数",
           "think": "确认了「只在有函数执行时记账」，下一步解决记到哪。账本要分两层：对象一层、属性一层。先只把容器搭好、不塞人，这样测试能单独验证结构对不对；如果连 add 一起写，结构错了和登记错了会混在同一条红里。",
           "hint": "从 targetMap 取对象对应的 Map，没有就新建并 set 回去；再从这张 Map 里取属性对应的 Set，没有就新建。两次都是「有就用、没有就建」。",
           "vocab": [
@@ -291,11 +413,11 @@
             }
           ],
           "diag": [
-            "对象或属性名下的容器没建出来：检查两次「有就用、没有就 set 一个 new」是否都写了。",
+            "两层各要一次「没有就 new 一个」；少写哪一次，对应的那层就建不出来。",
             "格子不该有内容，也不该给没读过的属性建格子：add 要留到下一步，key 要用 get 传进来的那个。"
           ],
           "code": "/**\n * 第 2 关 · 第 2 步：搭出「对象 → 属性 → 集合」两层容器\n *\n * 这一步只建格子，不往里放函数。结构对了，下一步再登记。\n */\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n\n  // 对象这一层：没有就建一张 Map\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n\n  // 属性这一层：没有就建一个 Set\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      return Reflect.set(t, key, value, receiver)\n    }\n  })\n}\n",
-          "test": "{\n  const raw = { count: 1, name: 'vue' }\n  const state = reactive(raw)\n  const fn = () => state.count\n\n  activeEffect = fn\n  state.count\n  activeEffect = null\n\n  const depsMap = targetMap.get(raw)\n\n  check('读过属性后，对象名下建起 depsMap，属性名下建起 Set 格子', () => {\n    ok(depsMap instanceof Map, 'targetMap 里没有这个对象的 Map')\n    ok(depsMap.get('count') instanceof Set, 'count 名下不是 Set')\n  })\n  check('这一步只建空格子，还没登记函数', () => {\n    same(depsMap.get('count').size, 0)\n    same(depsMap.has('name'), false)\n  })\n}\n"
+          "test": "{\n  const raw = { count: 1, name: 'vue' }\n  const state = reactive(raw)\n  const fn = () => state.count\n\n  activeEffect = fn\n  state.count\n  activeEffect = null\n\n  const depsMap = targetMap.get(raw)\n\n  check('读过属性后，对象名下建起 depsMap，属性名下建起 Set 格子', () => {\n    ok(depsMap instanceof Map, 'targetMap 里没有这个对象的 Map')\n    ok(depsMap.get('count') instanceof Set, 'count 名下不是 Set')\n  })\n  check('没读过的属性，不该凭空长出格子', () => {\n    same(depsMap.has('name'), false)\n  })\n}\n"
         },
         {
           "n": 3,
@@ -333,13 +455,51 @@
           "md": "很多人以为依赖是初始化时静态分析出来的。实际上它是执行到哪读到哪就记到哪：if (flag) 读 a else 读 b，这一轮跑哪个分支，就只记哪个分支的属性。这也解释了第 6 关为什么必须清理——上一轮记的账，这一轮可能已经作废了。"
         }
       ],
-      "skeleton": "/**\n * 第 2 关 · 把「谁在读」记下来\n *\n * 第 1 关的 reactive 已经能在读写时插一手。这一关开始记账：\n * 谁读了哪个对象的哪个属性，就把它记在 targetMap 里。\n */\n\n/**\n * 依赖账本：WeakMap<原对象, Map<属性名, Set<读过它的函数>>>\n * 用 WeakMap：对象被回收时，它名下的依赖一起释放。\n */\nconst targetMap = new WeakMap()\n\n/**\n * 当前正在执行的函数 —— 「谁在读」的唯一线索。\n * 这一关由你在测试/调用代码里手动设置，第 4 关会交给 effect() 自动维护。\n */\nlet activeEffect = null\n\n/**\n * 收集依赖：把 activeEffect 登记到 target[key] 名下。\n * 调用点在 reactive 的 get 陷阱里：读了一次，就说明这个函数用到了它。\n */\nfunction track(target, key) {\n  // TODO 1：没有正在执行的函数（activeEffect 为 null）就直接返回\n  // TODO 2：从 targetMap 取出 target 的 depsMap，没有就新建一个 Map 放进去\n  //         再从 depsMap 取出 key 对应的 dep（一个 Set），没有就新建一个 Set 放进去\n  // TODO 3：把 activeEffect 加进这个 Set\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      // 接线已经帮你写好：先记账，再真正读\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      return Reflect.set(t, key, value, receiver)\n    }\n  })\n}\n",
+      "skeleton": "/**\n * 第 2 关 · 把「谁在读」记下来\n *\n * 第 1 关的 reactive 已经能在读写时插一手。这一关开始记账：\n * 谁读了哪个对象的哪个属性，就把它记在 targetMap 里。\n */\n\n/**\n * 依赖账本：WeakMap<原对象, Map<属性名, Set<读过它的函数>>>\n * 用 WeakMap：对象被回收时，它名下的依赖一起释放。\n */\nconst targetMap = new WeakMap()\n\n/**\n * 当前正在执行的函数 —— 「谁在读」的唯一线索。\n * 这一关由你在测试/调用代码里手动设置，第 4 关会交给 effect() 自动维护。\n */\nlet activeEffect = null\n\n/**\n * 收集依赖：把 activeEffect 登记到 target[key] 名下。\n * 调用点在 reactive 的 get 陷阱里：读了一次，就说明这个函数用到了它。\n */\nfunction track(target, key) {\n  // 输入 → 预期（这一步只处理「没有人正在执行」这一条路）\n  //   activeEffect 是 null 时读属性 → 值照常返回，接线不影响读\n  //   同一次读                      → 账本里不留痕迹（targetMap 仍空）\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      // 接线已经帮你写好：先记账，再真正读\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      return Reflect.set(t, key, value, receiver)\n    }\n  })\n}\n",
       "solution": "/**\n * 第 2 关 · 把「谁在读」记下来（参考答案）\n */\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  dep.add(activeEffect)\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      return Reflect.set(t, key, value, receiver)\n    }\n  })\n}\n",
       "tests": "const raw = { count: 1, name: 'vue' }\nconst state = reactive(raw)\nconst fnA = () => state.count\nconst fnB = () => state.name\n\nactiveEffect = fnA\nstate.count\nactiveEffect = fnB\nstate.name\nactiveEffect = null\n\ncheck('读到哪个属性，就记在哪个属性名下', () => {\n  const byKey = targetMap.get(raw)\n  ok(byKey, 'targetMap 里根本没有这个对象：depsMap 没建起来')\n  ok(byKey.get('count')?.has(fnA), 'count 名下没有 fnA')\n  ok(!byKey.get('count')?.has(fnB), 'count 名下不该有 fnB，它读的是 name')\n  ok(byKey.get('name')?.has(fnB), 'name 名下没有 fnB')\n})\n\ncheck('同一个函数反复读同一个属性，只记一份', () => {\n  activeEffect = fnA\n  state.count\n  state.count\n  state.count\n  activeEffect = null\n  same(targetMap.get(raw).get('count').size, 1)\n})\n\ncheck('没有正在执行的函数时，读属性不记账', () => {\n  const before = targetMap.get(raw).get('count').size\n  state.count\n  same(targetMap.get(raw).get('count').size, before)\n})\n\ncheck('两个不同的对象各记各的，不会串', () => {\n  const raw2 = { count: 1 }\n  const s2 = reactive(raw2)\n  activeEffect = fnA\n  s2.count\n  activeEffect = null\n  ok(targetMap.get(raw2).get('count').has(fnA), 'raw2 的 count 名下应该有 fnA')\n  same(targetMap.get(raw).get('count').size, 1)\n})\n\ncheck('两个函数读同一个属性，账本里两个都在', () => {\n  const raw3 = { count: 0 }\n  const s3 = reactive(raw3)\n  activeEffect = fnA\n  s3.count\n  activeEffect = fnB\n  s3.count\n  activeEffect = null\n  const dep = targetMap.get(raw3).get('count')\n  same(dep.size, 2)\n  ok(dep.has(fnA) && dep.has(fnB), '两个函数都该登记')\n})\n\ncheck('离开 effect 之后的读取，连格子都不会建', () => {\n  const raw4 = { n: 1 }\n  const s4 = reactive(raw4)\n  s4.n\n  same(targetMap.get(raw4), undefined)\n})"
     },
     {
       "id": "lv3",
       "title": "写完之后，把该醒的人叫醒",
+      "prelude": {
+        "question": "账本记好了，改数据的时候谁来叫醒那些人？",
+        "route": "这条路怎么一步步逼到「翻账叫人」",
+        "scene": {
+          "code": "const state = reactive({ count: 0 })\n\nfunction render() {\n  log('render:', state.count)   // 读的时候，render 已被登记进账本\n}\nrender()            // render: 0\nstate.count = 1     // set 陷阱进去了……\n                    // 然后呢？没有人去翻那本账\nlog('page:', text)  // page: 0",
+          "view": [
+            {
+              "label": "state.count",
+              "value": "1"
+            },
+            {
+              "label": "账本上 render 的名字",
+              "value": "还在，但没人去叫",
+              "stale": true
+            }
+          ],
+          "note": "账本上明明写着名字，缺的只是「翻到那一页」这个动作。"
+        },
+        "ask": [
+          "登记完之后，账本里那个函数怎么才能真的被调用到？",
+          "同一个函数被登记了两次，你要叫醒它一次还是两次？"
+        ],
+        "approach": [
+          {
+            "idea": "在 set 里直接调 render()",
+            "flaw": "你只叫得醒「你写代码时就知道名字」的那一个。账本存在的意义恰恰是不用知道名字：库不知道谁会读 count。"
+          },
+          {
+            "idea": "遍历账本，把所有函数都跑一遍",
+            "flaw": "改 count 会把只读 name 的函数也拖起来跑一次，白跑；更糟的是它在回调里可能读到根本不该由它处理的数据。所以必须精确到属性。"
+          },
+          {
+            "idea": "按 target + key 找到那一页，挨个执行",
+            "flaw": "方向对。但要小心「执行过程中账本又被改写」：被叫起来的函数自己也在读写，一边遍历一边增删会漏人 —— 所以第 2 阶段先把集合拷一份再遍历。"
+          }
+        ],
+        "landing": "这一关就是把账本翻到 target[key] 那一页，把名字上有的人逐个叫起来。做完，「记账 + 叫人」的最小闭环就通了。"
+      },
       "emoji": "🔔",
       "xp": 40,
       "goal": "实现 trigger(target, key)：数据变了，就照着账本把 target[key] 名下登记过的函数全部执行一遍。",
@@ -398,7 +558,7 @@
             "这一步还不该调用任何函数：runs 不为 0，说明 trigger 里已经开始遍历 Set 了，先把调用去掉、只留两层查询。"
           ],
           "code": "/**\n * 第 3 关 · 第 1 步：先查账，暂时不通知\n *\n * 对象没被读过、属性没被读过都是正常情况，查到就返回。\n * 这一步先把两条出口堵上，下一步再遍历 Set 叫醒函数。\n */\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  dep.add(activeEffect)\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n\n  const dep = depsMap.get(key)\n  if (!dep) return\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const ok = Reflect.set(t, key, value, receiver)\n      trigger(t, key)\n      return ok\n    }\n  })\n}\n",
-          "test": "{\n  const raw = { count: 1 }\n  const state = reactive(raw)\n\n  check('从没被读过的对象，改属性不报错且值写进去了', () => {\n    state.count = 2\n    same(raw.count, 2)\n  })\n  check('读过 count、改没读过的 name，不报错', () => {\n    activeEffect = () => state.count\n    state.count\n    activeEffect = null\n    state.name = 'vue'\n    same(raw.name, 'vue')\n  })\n  check('这一步还不会叫醒函数', () => {\n    let runs = 0\n    activeEffect = () => { runs++ }\n    state.count\n    activeEffect = null\n    state.count = 3\n    same(runs, 0)\n  })\n}\n"
+          "test": "{\n  const raw = { count: 1 }\n  const state = reactive(raw)\n\n  check('从没被读过的对象，改属性不报错且值写进去了', () => {\n    state.count = 2\n    same(raw.count, 2)\n  })\n  check('读过 count、改没读过的 name，不报错', () => {\n    activeEffect = () => state.count\n    state.count\n    activeEffect = null\n    state.name = 'vue'\n    same(raw.name, 'vue')\n  })\n  check('改成没被读过的属性，谁都不该被叫醒', () => {\n    let runs = 0\n    activeEffect = () => { runs++ }\n    state.count\n    activeEffect = null\n    state.name = 'vue'\n    same(runs, 0)\n  })\n}\n"
         },
         {
           "n": 2,
@@ -433,13 +593,51 @@
           "md": "这一关是同步触发：state.count = 2 这一行执行完，所有依赖它的函数已经跑完了。好处是「改完马上就能读到新状态」；坏处是同一轮改 10 个属性就会跑 10 轮。第 8 关的 scheduler 就是为解决这个而生的。"
         }
       ],
-      "skeleton": "/**\n * 第 3 关 · 写完之后，把该醒的人叫醒\n *\n * 账本（targetMap）已经能记下「谁读了什么」。这一关补上另一半：\n * 数据变了，照着账本把相关函数执行一遍。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  dep.add(activeEffect)\n}\n\n/**\n * 触发更新：target[key] 变了，把用过它的函数全部重新跑一遍。\n */\nfunction trigger(target, key) {\n  // TODO 1：取出 target 的 depsMap；没有（这个对象从没被读过）就直接 return\n  // TODO 2：取出 key 对应的 dep；没有（被改的属性没人读过）就直接 return\n  // TODO 3：遍历 dep 里的每个函数并调用它\n  //         注意：要用 [...dep] 先拷贝一份再遍历，原因见左栏前置知识\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const ok = Reflect.set(t, key, value, receiver)\n      // 先不判断「值有没有变」，第 5 关再补\n      trigger(t, key)\n      return ok\n    }\n  })\n}\n",
+      "skeleton": "/**\n * 第 3 关 · 写完之后，把该醒的人叫醒\n *\n * 账本（targetMap）已经能记下「谁读了什么」。这一关补上另一半：\n * 数据变了，照着账本把相关函数执行一遍。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  dep.add(activeEffect)\n}\n\n/**\n * 触发更新：target[key] 变了，把用过它的函数全部重新跑一遍。\n */\nfunction trigger(target, key) {\n  // 输入 → 预期（这一步只做「查不到账就收手」，还不叫醒任何人）\n  //   在一个从没被读过的对象上改属性 → 不报错，值照常写进去\n  //   读过 count，去改没读过的 name  → 不报错，值照常写进去\n  //   改一个没人读过的属性           → 没有任何函数被叫醒\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const ok = Reflect.set(t, key, value, receiver)\n      // 先不判断「值有没有变」，第 5 关再补\n      trigger(t, key)\n      return ok\n    }\n  })\n}\n",
       "solution": "/**\n * 第 3 关 · 写完之后，把该醒的人叫醒（参考答案）\n */\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  dep.add(activeEffect)\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const ok = Reflect.set(t, key, value, receiver)\n      trigger(t, key)\n      return ok\n    }\n  })\n}\n",
       "tests": "const raw = { count: 1 }\nconst state = reactive(raw)\nlet runs = 0\n\nactiveEffect = () => { runs++ }\nstate.count\nactiveEffect = null\n\ncheck('改一个被读过的属性，会把函数叫醒一次', () => { state.count = 2; same(runs, 1) })\ncheck('改一个没人读过的属性，谁都不该被叫醒', () => { state.name = 'x'; same(runs, 1) })\ncheck('登记了两个函数，改值两个都要跑', () => {\n  let a = 0\n  let b = 0\n  activeEffect = () => { a++ }\n  state.count\n  activeEffect = () => { b++ }\n  state.count\n  activeEffect = null\n  state.count = 3\n  same(a, 1)\n  same(b, 1)\n})\ncheck('没人读过的新对象，改它不会报错', () => {\n  const s2 = reactive({ v: 1 })\n  s2.v = 2\n  same(s2.v, 2)\n})\ncheck('同一个函数登记两次，也只会被叫醒一次', () => {\n  const s3 = reactive({ n: 0 })\n  let hits = 0\n  const fn = () => { hits++ }\n  activeEffect = fn\n  s3.n\n  s3.n\n  activeEffect = null\n  s3.n = 1\n  same(hits, 1)\n})\n\ncheck('同一轮里改了两次，每次都同步通知', () => {\n  const raw2 = { n: 0 }\n  const s = reactive(raw2)\n  let hits = 0\n  activeEffect = () => { hits++ }\n  s.n\n  activeEffect = null\n  s.n = 1\n  s.n = 2\n  same(hits, 2)\n  same(raw2.n, 2)\n})"
     },
     {
       "id": "lv4",
       "title": "effect：把「谁在读」这件事自动化",
+      "prelude": {
+        "question": "凭什么让用的人自己维护那个全局变量？",
+        "route": "这条路怎么一步步逼到「包一层 effect」",
+        "scene": {
+          "code": "let activeEffect = null\n\nactiveEffect = render     // 使用者得自己在外面设上\nrender()\nactiveEffect = null       // 还得自己记得清掉\n\nstate.count++             // 这一次没人再设 activeEffect\n                          // 账本里一条都没记上",
+          "view": [
+            {
+              "label": "手动那一轮的登记",
+              "value": "1 次"
+            },
+            {
+              "label": "之后 count++ 的登记",
+              "value": "0 次",
+              "stale": true
+            }
+          ],
+          "note": "「设 → 跑 → 清」漏一步，就是静默失败：不报错，只是从此不再更新。"
+        },
+        "ask": [
+          "这个「设—跑—清」的动作，凭什么是使用者的责任？",
+          "如果要把它包进一个函数，函数签名该站在谁那一侧设计？"
+        ],
+        "approach": [
+          {
+            "idea": "写个辅助函数 run(fn)，只给自己内部调用",
+            "flaw": "解决的只是你这一层的写法。库的使用者写的是 effect(() => ...)，他调不到你的 run —— 签名要从使用者那一侧长出来。"
+          },
+          {
+            "idea": "effect(fn)：先设 activeEffect，再执行 fn",
+            "flaw": "对了大半，少一块：跑完必须还原。而异常路径最容易被漏 —— fn 抛错时那行还原永远不执行，之后所有读取都记到这个已经崩掉的函数名下。所以第 3 阶段要 try/finally。"
+          },
+          {
+            "idea": "干脆每次重新包一层闭包",
+            "flaw": "包出来的是新函数，每次调用都换身份，账本里会堆出一串互不相认的副本，去重、清理、依赖比对全部失效。要存住 runner 本身，而不是每次新造。"
+          }
+        ],
+        "landing": "这一关把「设—跑—清」三行收进 effect 内部。收进去之后，前三关的零件才第一次拼成一个能用的整体。"
+      },
       "emoji": "🔁",
       "xp": 50,
       "goal": "实现 effect(fn)：注册一个函数，立刻执行一次，执行期间 activeEffect 指向它自己。",
@@ -498,7 +696,7 @@
             "依赖被自动收集了：说明你在 runner 里额外设置了 activeEffect，这一步故意不设置它。"
           ],
           "code": "/**\n * 第 4 关 · 第 1 步：把 fn 包成可以再调用的 runner\n *\n * effect 只做三件事：包一层、立刻跑一次、把 runner 交出去。\n * 这一步故意不碰 activeEffect —— 先确认「执行」这条链路通。\n */\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  dep.add(activeEffect)\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const ok = Reflect.set(t, key, value, receiver)\n      trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn) {\n  // 把「执行 fn」这个动作包装成可重复调用的函数\n  const runner = () => fn()\n  runner()        // 注册时立刻执行一次\n  return runner   // 交出去，之后还能再调\n}\n",
-          "test": "{\n  const state = reactive({ count: 1 })\n\n  check('注册 effect 时会立刻执行一次', () => {\n    let n = 0\n    effect(() => { n++ })\n    same(n, 1)\n  })\n  check('effect 返回的 runner 可以再叫一次', () => {\n    let n = 0\n    const runner = effect(() => { n++ })\n    same(typeof runner, 'function')\n    runner()\n    same(n, 2)\n  })\n  check('还没设置 activeEffect，依赖变化不会自动重跑', () => {\n    let seen = 0\n    effect(() => { seen = state.count })\n    same(seen, 1)\n    state.count = 2\n    same(seen, 1)\n  })\n}\n"
+          "test": "{\n  const state = reactive({ count: 1 })\n\n  check('注册 effect 时会立刻执行一次', () => {\n    let n = 0\n    effect(() => { n++ })\n    same(n, 1)\n  })\n  check('effect 返回的 runner 可以再叫一次', () => {\n    let n = 0\n    const runner = effect(() => { n++ })\n    same(typeof runner, 'function')\n    runner()\n    same(n, 2)\n  })\n  check('effect 里没读响应式属性，就不该被任何变化叫醒', () => {\n    let runs = 0\n    effect(() => { runs++ })\n    state.count = 2\n    same(runs, 1)\n  })\n}\n"
         },
         {
           "n": 2,
@@ -556,13 +754,51 @@
           "md": "finally 里写的是 activeEffect = null。只要 effect 里再套一个 effect，内层跑完把 activeEffect 置空，外层后面读的属性就全丢了。现在测试测不出来，因为还没有嵌套的场景。第 7 关会用栈把它修掉。"
         }
       ],
-      "skeleton": "/**\n * 第 4 关 · effect：把「谁在读」这件事自动化\n *\n * 到上一关为止，activeEffect 都是外部手动设置的。这一关把它包进来：\n * effect(fn) 负责「设置 activeEffect → 执行 fn → 还原 activeEffect」。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  dep.add(activeEffect)\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const ok = Reflect.set(t, key, value, receiver)\n      trigger(t, key)\n      return ok\n    }\n  })\n}\n\n/**\n * 注册一个副作用函数：立刻执行一次，之后它的依赖变化时再执行。\n * 返回 runner，调用 runner() 可以手动再执行一次。\n */\nfunction effect(fn) {\n  const runner = () => {\n    // TODO 1：执行 fn 之前，先让 activeEffect 指向 runner 自己\n    // TODO 2：用 try / finally 执行 fn，并在 finally 里把 activeEffect 还原成 null\n    //         （只写 fn() 不还原，测试「effect 外读属性」那条会红）\n    return fn()\n  }\n  runner()\n  return runner\n}\n",
+      "skeleton": "/**\n * 第 4 关 · effect：把「谁在读」这件事自动化\n *\n * 到上一关为止，activeEffect 都是外部手动设置的。这一关把它包进来：\n * effect(fn) 负责「设置 activeEffect → 执行 fn → 还原 activeEffect」。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  dep.add(activeEffect)\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const ok = Reflect.set(t, key, value, receiver)\n      trigger(t, key)\n      return ok\n    }\n  })\n}\n\n/**\n * 注册一个副作用函数：立刻执行一次，之后它的依赖变化时再执行。\n * 返回 runner，调用 runner() 可以手动再执行一次。\n */\nfunction effect(fn) {\n  const runner = () => {\n    // 输入 → 预期\n    //   let n = 0; effect(() => n++)       → 注册那一刻就执行：n === 1\n    //   把返回的 runner 再调一次           → n === 2\n    //   effect(() => m++) 后改 state.count → m 不变：它没读过响应式属性\n    return fn()\n  }\n  runner()\n  return runner\n}\n",
       "solution": "/**\n * 第 4 关 · effect：把「谁在读」这件事自动化（参考答案）\n */\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  dep.add(activeEffect)\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const ok = Reflect.set(t, key, value, receiver)\n      trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn) {\n  const runner = () => {\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      activeEffect = null\n    }\n  }\n  runner()\n  return runner\n}\n",
       "tests": "const state = reactive({ count: 1 })\nlet runs = 0\n\neffect(() => { runs++; state.count })\n\ncheck('注册时立刻执行一次', () => same(runs, 1))\ncheck('依赖的属性变化，函数自动重跑', () => { state.count = 2; same(runs, 2) })\ncheck('没被读过的属性变化，不重跑', () => { state.name = 'vue3'; same(runs, 2) })\ncheck('函数里读到的永远是最新值', () => {\n  let seen = 0\n  effect(() => { seen = state.count })\n  state.count = 7\n  same(seen, 7)\n})\ncheck('多个 effect 互不干扰', () => {\n  let a = 0\n  let b = 0\n  effect(() => { a++; state.count })\n  effect(() => { b++; state.count })\n  state.count = 8\n  same(a, 2)\n  same(b, 2)\n})\ncheck('effect 返回的 runner 可以手动再执行一次', () => {\n  let n = 0\n  const runner = effect(() => { n++ })\n  same(n, 1)\n  runner()\n  same(n, 2)\n})\ncheck('effect 执行完之后，activeEffect 是干净的 null', () => {\n  effect(() => {})\n  same(activeEffect, null)\n})\ncheck('effect 里抛错时异常继续抛出，而且 activeEffect 已被还原', () => {\n  let thrown = null\n  try {\n    effect(() => { throw new Error('boom') })\n  } catch (e) {\n    thrown = e.message\n  }\n  same(thrown, 'boom')\n  same(activeEffect, null)\n})\ncheck('手动重跑 runner 之后，后续变化依然收得到', () => {\n  let hit = 0\n  const runner = effect(() => { hit++; state.count })\n  same(hit, 1)\n  runner()\n  same(hit, 2)\n  state.count = 11\n  same(hit, 3)\n})"
     },
     {
       "id": "lv5",
       "title": "写相同的值，不算变化",
+      "prelude": {
+        "question": "写了一个没变的值，凭什么让所有人重跑一遍？",
+        "route": "这条路怎么一步步逼到「先判变没变」",
+        "scene": {
+          "code": "const state = reactive({ count: 0 })\neffect(() => { log('render'); text = state.count })\n\nstate.count = 0   // 本来就是 0\nstate.count = 0   // 再写一次 0\nstate.count = 0   // 又写一次\n\n// render 跑了 4 次：第一次执行 + 三次「写了但没变」",
+          "view": [
+            {
+              "label": "state.count",
+              "value": "0"
+            },
+            {
+              "label": "render 执行次数",
+              "value": "4 次",
+              "stale": true
+            }
+          ],
+          "note": "三次通知对应零次真实变化 —— 通知的语义不是「有人写了」，是「值真的变了」。"
+        },
+        "ask": [
+          "这四次里哪几次是有必要的？",
+          "判断「变没变」用什么比较，才不会在边界值上出错？"
+        ],
+        "approach": [
+          {
+            "idea": "在 set 里比较新旧值：相同就不 trigger",
+            "flaw": "对，这一关干的就是这事。但「比较」两个字里藏着两个坑，见下面两条。"
+          },
+          {
+            "idea": "用 old !== value 比较",
+            "flaw": "NaN !== NaN 恒为真 —— 连写两次 NaN 会被判成变了两次，白跑一轮。所以要用 Object.is：NaN 等于自己，其余行为和 === 一致。"
+          },
+          {
+            "idea": "只看新旧值不等就够了",
+            "flaw": "还有个盲区：写入可能失败。冻结对象、只读属性、setter 里拒绝，这时原对象上的值没变，但 old 与 value 不同，代码照样 trigger —— 通知了一次根本没发生的变更。条件得是「写成功 && 值变了」。"
+          }
+        ],
+        "landing": "这一关不是可有可无的优化：它把「通知」的语义从「有人写」修正成「值真的变了」。先让语义对，性能只是顺带的结果。"
+      },
       "emoji": "🧮",
       "xp": 40,
       "goal": "在 set 陷阱里加判断：只有写入成功、并且新旧值真的不同，才去 trigger。",
@@ -674,13 +910,51 @@
           "md": "在组件树里，一个父组件重渲染会把一整套 props 重新赋值下去。其中大部分值和上次相同，没有这个判断，每一个都会被当成「变化」触发下游重算，一路放大到整棵子树。Vue3 在 set 陷阱里做这个判断，和在 diff 里做 key 复用是同一类思路：先把不可能变化的排除掉，再算真正需要算的。"
         }
       ],
-      "skeleton": "/**\n * 第 5 关 · 写相同的值，不算变化\n *\n * 上一关的 set 陷阱不管值有没有变，只要写了就 trigger。\n * 这一关把它改成：写成功了、并且值真的变了，才通知依赖。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  dep.add(activeEffect)\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction effect(fn) {\n  const runner = () => {\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      activeEffect = null\n    }\n  }\n  runner()\n  return runner\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      // TODO 1：写入之前，先把旧值记下来\n      // TODO 2：真正写入，并接住 Reflect.set 返回的 ok\n      // TODO 3：只有 ok 为真、且 !Object.is(old, value) 时才 trigger(t, key)\n      // TODO 4：return ok\n    }\n  })\n}\n",
+      "skeleton": "/**\n * 第 5 关 · 写相同的值，不算变化\n *\n * 上一关的 set 陷阱不管值有没有变，只要写了就 trigger。\n * 这一关把它改成：写成功了、并且值真的变了，才通知依赖。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  dep.add(activeEffect)\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction effect(fn) {\n  const runner = () => {\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      activeEffect = null\n    }\n  }\n  runner()\n  return runner\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      // 输入 → 预期（这一步只要求「写得进去、说得清写没写成」）\n      //   const r = (state.count = 5) → r === true（返回值要反映成败）\n      //   raw.count                   → 5（真的落到原对象上）\n      //   依赖里那个函数              → 同步读到 5\n    }\n  })\n}\n",
       "solution": "/**\n * 第 5 关 · 写相同的值，不算变化（参考答案）\n */\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  dep.add(activeEffect)\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction effect(fn) {\n  const runner = () => {\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      activeEffect = null\n    }\n  }\n  runner()\n  return runner\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n",
       "tests": "const state = reactive({ count: 1 })\nlet runs = 0\neffect(() => { runs++; state.count })\n\ncheck('注册时执行一次', () => same(runs, 1))\ncheck('改成一个新值，重跑一次', () => { state.count = 2; same(runs, 2) })\ncheck('再写一次相同的值，不该重跑', () => { state.count = 2; same(runs, 2) })\ncheck('effect 里读到的一定是最新值', () => {\n  let seen = 0\n  effect(() => { seen = state.count })\n  state.count = 9\n  same(seen, 9)\n})\ncheck('NaN 写两次视为「没有变化」', () => {\n  const s2 = reactive({ n: 0 })\n  let r = 0\n  effect(() => { r++; s2.n })\n  s2.n = NaN\n  same(r, 2)\n  s2.n = NaN\n  same(r, 2)\n})\ncheck('set 依然返回 true，写入本身是成功的', () => {\n  same(Reflect.set(state, 'count', 3), true)\n})\ncheck('只读属性写入失败：返回 false，而且不触发重跑', () => {\n  const frozen = reactive(Object.freeze({ locked: 1 }))\n  let hits = 0\n  effect(() => { hits++; frozen.locked })\n  same(Reflect.set(frozen, 'locked', 2), false)\n  same(hits, 1)\n  same(frozen.locked, 1)\n})\ncheck('连写三个不同值，每次都该通知', () => {\n  const s = reactive({ k: 0 })\n  let hits = 0\n  effect(() => { hits++; s.k })\n  s.k = 1\n  s.k = 2\n  s.k = 3\n  same(hits, 4)\n})"
     },
     {
       "id": "lv6",
       "title": "分支变了，旧依赖要清账",
+      "prelude": {
+        "question": "不再读的属性，为什么还留在账本上？",
+        "route": "这条路怎么一步步逼到「清旧账」",
+        "scene": {
+          "code": "const state = reactive({ flag: true, a: 1, b: 2 })\neffect(() => { text = state.flag ? state.a : state.b })\n\n// 第一轮：读了 flag、a\nstate.flag = false   // 重跑，这次只读 flag、b\nstate.a = 9          // 没人读 a 了，可 effect 又被叫醒一次",
+          "view": [
+            {
+              "label": "这一轮实际读的",
+              "value": "flag、b"
+            },
+            {
+              "label": "账本上还挂着的",
+              "value": "flag、a、b",
+              "stale": true
+            }
+          ],
+          "note": "「这一轮读了什么」和「账本上记着什么」是两份不同的东西，没人负责对齐。"
+        },
+        "ask": [
+          "要擦掉一条依赖，你需要知道哪些信息？",
+          "擦除放在什么时候最安全 —— 读之前，还是写之前？"
+        ],
+        "approach": [
+          {
+            "idea": "在 get 里把 key 记进 Set，天然去重",
+            "flaw": "Set 只解决「同一轮重复登记」。这里是上一轮登记过、这一轮根本不读了 —— 旧的那条没有任何人、任何时机去通知它作废。"
+          },
+          {
+            "idea": "写一个 clean(effect) 让使用者自己调",
+            "flaw": "库不能要求使用者记得收尾。真实代码里没人会调它，于是 bug 照旧，只是多了一个可以怪罪的函数名。"
+          },
+          {
+            "idea": "让 effect 自己记下「我登过哪些格子」",
+            "flaw": "正解要双向指针：登记的时候顺手在自己的数组里留一格，清理时照着数组反向从每个 dep 里摘掉自己。只做单向登记，擦的时候你就找不到那本账在哪。"
+          }
+        ],
+        "landing": "所以顺序是：先记下「我登过哪」（第 1 阶段），每轮执行前先清账（第 2 阶段），再按这一轮实际读到的重建（第 3 阶段）。"
+      },
       "emoji": "🧹",
       "xp": 50,
       "goal": "实现 cleanupEffect：每轮执行前先把自己上一轮登记的依赖全部作废，再执行、再按这一轮实际读到的重新登记。",
@@ -804,13 +1078,51 @@
           "md": "清理会让某些属性名下的 Set 变空。这一关不用管它——空 Set 在 trigger 里遍历一次什么也不会发生。真实实现里会顺手把空格子删掉，但那属于内存优化的范畴，先把手上的语义做对。"
         }
       ],
-      "skeleton": "/**\n * 第 6 关 · 分支变了，旧依赖要清账\n *\n * 上一关的账本只加不减：effect 换成另一条分支之后，\n * 旧分支里已经不再读的属性，照样一变化就把它叫醒。\n *\n * 这一关要做到：每轮执行前先把自己上一轮的依赖清掉，\n * 再执行、再按这一轮实际读到的重新登记。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  // 只做了正向登记：dep 里有了这个 effect，但 effect 不知道自己进过哪些 dep\n  dep.add(activeEffect)\n}\n\nfunction cleanupEffect(eff) {\n  // 这里还空着：应该从每个 dep 里删掉 eff，并清空 eff 的反向清单\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn) {\n  const runner = () => {\n    // 执行前没有清账：上一轮的依赖会一直留在账本里\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      activeEffect = null\n    }\n  }\n  runner.deps = []\n  runner()\n  return runner\n}\n",
+      "skeleton": "/**\n * 第 6 关 · 分支变了，旧依赖要清账\n *\n * 上一关的账本只加不减：effect 换成另一条分支之后，\n * 旧分支里已经不再读的属性，照样一变化就把它叫醒。\n *\n * 这一关要做到：每轮执行前先把自己上一轮的依赖清掉，\n * 再执行、再按这一轮实际读到的重新登记。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  // 输入 → 预期（这一步把「我进过谁」反过来也记一份）\n  //   一个 effect 先读 count、再读 name    → 它身上记着两个来源\n  //   同一个属性连着读两次                 → 反向清单只有一份，不重复\n  //   手动把 activeEffect 设成普通函数再读 → 也能现建一份清单\n  dep.add(activeEffect)\n}\n\nfunction cleanupEffect(eff) {\n  // 这里还空着：应该从每个 dep 里删掉 eff，并清空 eff 的反向清单\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn) {\n  const runner = () => {\n    // 执行前没有清账：上一轮的依赖会一直留在账本里\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      activeEffect = null\n    }\n  }\n  runner.deps = []\n  runner()\n  return runner\n}\n",
       "solution": "/**\n * 第 6 关 · 分支变了，旧依赖要清账（完整实现）\n *\n * 两处改动互相配合：\n *   1) track 里登记反向指针：effect.deps 记下「我进过哪些 dep」\n *   2) runner 执行前先 cleanupEffect：上一轮的依赖全部作废，再重新收集\n */\nconst targetMap = new WeakMap()\nlet activeEffect = null\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  // 正向登记 + 反向指针，必须成对出现\n  if (!dep.has(activeEffect)) {\n    dep.add(activeEffect)\n    if (!activeEffect.deps) activeEffect.deps = []\n    activeEffect.deps.push(dep)\n  }\n}\n\nfunction cleanupEffect(eff) {\n  for (const dep of eff.deps ?? []) dep.delete(eff)\n  eff.deps.length = 0\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn) {\n  const runner = () => {\n    cleanupEffect(runner)\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      activeEffect = null\n    }\n  }\n  runner.deps = []\n  runner()\n  return runner\n}\n",
       "tests": "const state = reactive({ flag: true, a: 1, b: 2 })\nlet runs = 0\neffect(() => { runs++; state.flag ? state.a : state.b })\n\ncheck('第一次执行', () => same(runs, 1))\ncheck('切换分支会重新执行', () => { state.flag = false; same(runs, 2) })\ncheck('切换后，旧分支的属性变化不再触发', () => { state.a++; same(runs, 2) })\ncheck('切换后，新分支的属性变化能触发', () => { state.b++; same(runs, 3) })\ncheck('切回原分支，另一边的属性不再触发', () => { state.flag = true; same(runs, 4); state.b++; same(runs, 4) })\ncheck('切回后，原来的属性重新生效', () => { state.a++; same(runs, 5) })\n{\n  const raw = { a: 1, b: 2 }\n  const s = reactive(raw)\n  let n = 0\n  const runner = effect(() => { n++; s.a })\n\n  check('第 1 步：正向账本里登记了这个 effect', () => {\n    const dep = targetMap.get(raw).get('a')\n    ok(dep.has(runner))\n  })\n  check('第 1 步：effect 身上记下了它进过的那个 dep', () => {\n    same(runner.deps.length, 1)\n    ok(runner.deps[0] === targetMap.get(raw).get('a'))\n  })\n  check('第 1 步：同一个属性读两次，反向清单里也只有一份', () => {\n    runner()\n    runner()\n    same(runner.deps.length, 1)\n  })\n  check('第 1 步：读两个属性，反向清单里就有两条', () => {\n    const r2 = effect(() => { s.a; s.b })\n    same(r2.deps.length, 2)\n  })\n  check('第 1 步：手动把 activeEffect 设成普通函数，也能现建一份清单', () => {\n    const plain = () => { n++ }\n    activeEffect = plain\n    s.a\n    activeEffect = null\n    same(plain.deps.length, 1)\n  })\n}\n{\n  const raw = { a: 1, b: 2 }\n  const s = reactive(raw)\n  let n = 0\n  const runner = effect(() => { n++; s.a; s.b })\n  const depA = targetMap.get(raw).get('a')\n  const depB = targetMap.get(raw).get('b')\n\n  check('第 2 步：清理之后，每个 dep 里都不再有这个 effect', () => {\n    same(runner.deps.length, 2)\n    cleanupEffect(runner)\n    same(depA.has(runner), false)\n    same(depB.has(runner), false)\n  })\n  check('第 2 步：清理之后，effect 自己的反向清单也空了', () => {\n    same(runner.deps.length, 0)\n  })\n  check('第 2 步：清理之后，属性变化不再叫醒它', () => {\n    const before = n\n    s.a = 10\n    same(n, before)\n  })\n  check('第 2 步：清理之后再执行一次，依赖会重新登记回来', () => {\n    runner()\n    same(runner.deps.length, 2)\n    s.a = 20\n    same(n, 3)\n  })\n}\n{\n  const s = reactive({ flag: true, a: 1, b: 2 })\n  let n = 0\n  effect(() => { n++; s.flag ? s.a : s.b })\n\n  check('第 3 步：切换分支时，effect 会重新执行', () => {\n    s.flag = false\n    same(n, 2)\n  })\n  check('第 3 步：切换后，旧分支的属性不再触发', () => {\n    s.a++\n    same(n, 2)\n  })\n  check('第 3 步：切换后，新分支的属性能触发', () => {\n    s.b++\n    same(n, 3)\n  })\n  check('第 3 步：切回原分支，另一边的属性不再触发', () => {\n    s.flag = true\n    same(n, 4)\n    s.b++\n    same(n, 4)\n  })\n}"
     },
     {
       "id": "lv7",
       "title": "effect 套 effect：把「当前是谁」换成栈",
+      "prelude": {
+        "question": "内层跑完，外层为什么就瞎了？",
+        "route": "这条路怎么一步步逼到「一叠当前」",
+        "scene": {
+          "code": "effect(() => {\n  log('outer 开始')\n  effect(() => { inner = state.a })   // 内层读 a，记在 inner 名下\n  log('outer:', state.b)              // 外层读 b —— 但这次读取，账本是空的\n})\n\n// 之后 state.b 怎么变，outer 都不会再跑",
+          "view": [
+            {
+              "label": "state.a 的依赖",
+              "value": "inner"
+            },
+            {
+              "label": "state.b 的依赖",
+              "value": "空的",
+              "stale": true
+            }
+          ],
+          "note": "内层退出时把 activeEffect 清成了 null —— 它不知道外层还在跑。"
+        },
+        "ask": [
+          "内层结束时，activeEffect 应该恢复到什么？",
+          "如果有三层嵌套，你要记住什么才能一层层还原？"
+        ],
+        "approach": [
+          {
+            "idea": "退出时把 activeEffect 设回「上一次那个」",
+            "flaw": "只存一个「上一次」，两层时刚好够，三层就丢了 —— 覆盖之后再也回不到最外面。要存的是一串，不是一个。"
+          },
+          {
+            "idea": "用数组当栈：进来压入、退出弹出",
+            "flaw": "这是正解的骨架。但光有栈不够：读取的那一刻取的必须始终是「栈顶」，否则进出配平了，记依赖时用的还是旧值。"
+          },
+          {
+            "idea": "干脆禁止 effect 里套 effect",
+            "flaw": "真实框架里父子组件渲染天然就是嵌套，禁用它等于砍掉一半使用场景。"
+          }
+        ],
+        "landing": "这一关把「一个当前」换成「一叠当前」：进入压栈、退出弹栈、读取永远看栈顶。"
+      },
       "emoji": "🪜",
       "xp": 60,
       "goal": "用 effectStack 替代「执行完就置空」，让嵌套的 effect 各自收集自己的依赖，互不吞掉对方。",
@@ -924,13 +1236,51 @@
           "md": "父组件的 render effect 执行时会挂载子组件，子组件的 render effect 在内层执行。如果 activeEffect 恢复错，子组件更新完之后父组件的依赖就散了——这类 bug 在线上通常表现为「偶尔不更新」，因为只有在特定渲染顺序下才触发。用栈之后，嵌套多深都不会错。"
         }
       ],
-      "skeleton": "/**\n * 第 7 关 · effect 套 effect：把「当前是谁」换成栈\n *\n * 上一关 finally 里把 activeEffect 直接置成了 null。\n * 一旦 effect 里再套一个 effect，内层结束就把外层弄丢了：\n * 外层后面读的属性收不到依赖，之后再也不会被叫醒。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\n// 栈已经声明好了，但还没被用起来：进入不 push，退出不 pop\nconst effectStack = []\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  if (!dep.has(activeEffect)) {\n    dep.add(activeEffect)\n    if (!activeEffect.deps) activeEffect.deps = []\n    activeEffect.deps.push(dep)\n  }\n}\n\nfunction cleanupEffect(eff) {\n  for (const dep of eff.deps ?? []) dep.delete(eff)\n  eff.deps.length = 0\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn) {\n  const runner = () => {\n    cleanupEffect(runner)\n    // 进入时没有压栈\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      // 退出时直接把指针扔掉，外层还在等它呢\n      activeEffect = null\n    }\n  }\n  runner.deps = []\n  runner()\n  return runner\n}\n",
+      "skeleton": "/**\n * 第 7 关 · effect 套 effect：把「当前是谁」换成栈\n *\n * 上一关 finally 里把 activeEffect 直接置成了 null。\n * 一旦 effect 里再套一个 effect，内层结束就把外层弄丢了：\n * 外层后面读的属性收不到依赖，之后再也不会被叫醒。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\nconst effectStack = []\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  if (!dep.has(activeEffect)) {\n    dep.add(activeEffect)\n    if (!activeEffect.deps) activeEffect.deps = []\n    activeEffect.deps.push(dep)\n  }\n}\n\nfunction cleanupEffect(eff) {\n  for (const dep of eff.deps ?? []) dep.delete(eff)\n  eff.deps.length = 0\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn) {\n  const runner = () => {\n    cleanupEffect(runner)\n    // 输入 → 预期（这一关把「当前是谁」从一个指针换成栈）\n    //   effect 里再套 effect：内层执行期间读到的属性 → 只算在内层头上\n    //   内层结束以后，外层再读属性                   → 照样登记到外层头上\n    //   最外层跑完，在外部读属性                     → 谁都不记（栈空了）\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      activeEffect = null\n    }\n  }\n  runner.deps = []\n  runner()\n  return runner\n}\n",
       "solution": "/**\n * 第 7 关 · effect 套 effect：把「当前是谁」换成栈（完整实现）\n *\n * 进入时 push + activeEffect = runner；\n * 退出时（finally）先 pop，再把 activeEffect 交给新的栈顶，栈空才置 null。\n */\nconst targetMap = new WeakMap()\nlet activeEffect = null\nconst effectStack = []\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  if (!dep.has(activeEffect)) {\n    dep.add(activeEffect)\n    if (!activeEffect.deps) activeEffect.deps = []\n    activeEffect.deps.push(dep)\n  }\n}\n\nfunction cleanupEffect(eff) {\n  for (const dep of eff.deps ?? []) dep.delete(eff)\n  eff.deps.length = 0\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) eff()\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn) {\n  const runner = () => {\n    cleanupEffect(runner)\n    effectStack.push(runner)\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      effectStack.pop()\n      activeEffect = effectStack[effectStack.length - 1] ?? null\n    }\n  }\n  runner.deps = []\n  runner()\n  return runner\n}\n",
       "tests": "const state = reactive({ a: 1, b: 2 })\nlet outerRuns = 0\nlet innerRuns = 0\n\neffect(() => {\n  outerRuns++\n  effect(() => { innerRuns++; state.b })\n  state.a\n})\n\ncheck('外层与内层各执行一次', () => { same(outerRuns, 1); same(innerRuns, 1) })\ncheck('内层依赖变化，只重跑内层', () => { state.b = 3; same(innerRuns, 2); same(outerRuns, 1) })\ncheck('内层跑完后，外层的依赖没有被弄丢', () => { state.a = 2; same(outerRuns, 2) })\ncheck('外层再变一次，仍然能触发（依赖是持续有效的）', () => { state.a = 3; same(outerRuns, 3) })\n{\n  const s = reactive({ a: 1, b: 2 })\n\n  check('第 1 步：嵌套时，栈里能查到正在执行的那一层', () => {\n    const base = effectStack.length\n    const depths = []\n    effect(() => {\n      depths.push(effectStack.length - base)\n      effect(() => { depths.push(effectStack.length - base) })\n    })\n    same(depths, [1, 2])\n  })\n  check('第 1 步：内层执行期间读到的属性，只算在内层头上', () => {\n    let outer = 0\n    let inner = 0\n    effect(() => {\n      outer++\n      effect(() => { inner++; s.b })\n    })\n    same([outer, inner], [1, 1])\n    s.b = 1\n    same([outer, inner], [1, 2])\n  })\n  check('第 1 步：最外层跑完后，外部读取不会被记账', () => {\n    effect(() => {})\n    same(activeEffect, null)\n  })\n}\n{\n  check('第 2 步：嵌套跑完之后，栈里不留东西', () => {\n    effect(() => { effect(() => {}) })\n    same(effectStack.length, 0)\n  })\n  check('第 2 步：顶层跑完之后，栈空、activeEffect 回到 null', () => {\n    effect(() => {})\n    same(effectStack.length, 0)\n    same(activeEffect, null)\n  })\n  check('第 2 步：内层抛错时，栈同样会被弹干净', () => {\n    try {\n      effect(() => { effect(() => { throw new Error('boom') }) })\n    } catch (e) {}\n    same(effectStack.length, 0)\n    same(activeEffect, null)\n  })\n  check('第 2 步：手动重跑 runner，进出依然平衡', () => {\n    const runner = effect(() => {})\n    runner()\n    runner()\n    same(effectStack.length, 0)\n  })\n}\n{\n  const s = reactive({ a: 1, b: 2 })\n  let outer = 0\n  let inner = 0\n  effect(() => {\n    outer++\n    effect(() => { inner++; s.b })\n    s.a\n  })\n\n  check('第 3 步：嵌套时内外各执行一次', () => {\n    same(outer, 1)\n    same(inner, 1)\n  })\n  check('第 3 步：内层依赖变化，只重跑内层', () => {\n    s.b = 3\n    same(inner, 2)\n    same(outer, 1)\n  })\n  check('第 3 步：内层跑完后，外层读的属性仍然记在外层名下', () => {\n    s.a = 2\n    same(outer, 2)\n  })\n  check('第 3 步：顶层结束后 activeEffect 回到 null，栈也是空的', () => {\n    same(activeEffect, null)\n    same(effectStack.length, 0)\n  })\n}"
     },
     {
       "id": "lv8",
       "title": "调度器：什么时候执行，交给调用方",
+      "prelude": {
+        "question": "一轮里改了三次，凭什么让界面跑三遍？",
+        "route": "这条路怎么一步步逼到「中间人」",
+        "scene": {
+          "code": "effect(() => { render(state.a + state.b) })\n\nstate.a = 1   // 触发 → 立刻执行，渲染一次\nstate.b = 2   // 触发 → 立刻执行，渲染一次\nstate.a = 3   // 触发 → 立刻执行，渲染一次\n\n// 屏幕只需要最后那一次结果，中间两帧没人看见",
+          "view": [
+            {
+              "label": "这一轮改了",
+              "value": "3 次"
+            },
+            {
+              "label": "render 执行",
+              "value": "3 次",
+              "stale": true
+            }
+          ],
+          "note": "同步执行把「三个字段一次刷新」拆成了三次重渲染 —— 这就是批量更新要解决的问题。"
+        },
+        "ask": [
+          "不在 trigger 里直接执行，那「该执行谁」这件事交给谁？",
+          "同一个函数同一轮进了三次队列，怎么合并成一次？"
+        ],
+        "approach": [
+          {
+            "idea": "用 Promise / setTimeout 推迟执行",
+            "flaw": "时机推后了，但没合并：三次通知还是三次执行，只是都变慢了。延时不等于去重。"
+          },
+          {
+            "idea": "拿一个 Set 当队列，同一函数只进一次",
+            "flaw": "方向对，还差「谁来决定什么时候 flush」。调度器的价值不是延迟，是把时机决定权交出去：同步、微批、下一帧，由调用方选。"
+          },
+          {
+            "idea": "给 effect 加第二个参数 options.scheduler",
+            "flaw": "这就是最终形状。但 trigger 得知道「这次该不该直接跑」—— 所以 scheduler 要挂在 runner 上（第 2 阶段），trigger 才会按它分流。"
+          }
+        ],
+        "landing": "这一关给 effect 装一个中间人：触发时不执行，把「要执行谁」交给 scheduler，由队列决定何时统一刷新。"
+      },
       "emoji": "⏱️",
       "xp": 60,
       "goal": "给 effect 加上 scheduler 选项：依赖变化时不直接执行，而是把「要执行谁」交给调用方；再配一个去重队列，把同一轮的多次触发合并成一次。",
@@ -1060,13 +1410,52 @@
           "md": "被调度的 effect 不会立刻执行，所以这一轮同步代码里读到的还是旧值。这不是 bug，而是用「延迟」换「合并」的代价。理解这一点，就不会在 nextTick 之前去读 DOM。"
         }
       ],
-      "skeleton": "/**\n * 第 8 关 · 调度器：什么时候执行，交给调用方\n *\n * 现在 trigger 一发现依赖就立刻执行 effect。同一轮改 10 个属性 = 跑 10 次。\n * 这一关把「什么时候跑」变成可选项：effect 传了 scheduler，就交给它决定。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\nconst effectStack = []\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  if (!dep.has(activeEffect)) {\n    dep.add(activeEffect)\n    if (!activeEffect.deps) activeEffect.deps = []\n    activeEffect.deps.push(dep)\n  }\n}\n\nfunction cleanupEffect(eff) {\n  for (const dep of eff.deps ?? []) dep.delete(eff)\n  eff.deps.length = 0\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) {\n    // 不管有没有调度器，都直接执行了：时机没有交给调用方\n    eff()\n  }\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn, options = {}) {\n  const runner = () => {\n    cleanupEffect(runner)\n    effectStack.push(runner)\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      effectStack.pop()\n      activeEffect = effectStack[effectStack.length - 1] ?? null\n    }\n  }\n  runner.deps = []\n  // 还没有把 options.scheduler 挂到 runner 上\n  runner()\n  return runner\n}\n",
+      "skeleton": "/**\n * 第 8 关 · 调度器：什么时候执行，交给调用方\n *\n * 现在 trigger 一发现依赖就立刻执行 effect。同一轮改 10 个属性 = 跑 10 次。\n * 这一关把「什么时候跑」变成可选项：effect 传了 scheduler，就交给它决定。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\nconst effectStack = []\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  if (!dep.has(activeEffect)) {\n    dep.add(activeEffect)\n    if (!activeEffect.deps) activeEffect.deps = []\n    activeEffect.deps.push(dep)\n  }\n}\n\nfunction cleanupEffect(eff) {\n  for (const dep of eff.deps ?? []) dep.delete(eff)\n  eff.deps.length = 0\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) {\n    // 输入 → 预期（挂上调度器之后，什么时候执行由调用方决定）\n    //   effect(fn, { scheduler }) 之后改依赖：\n    //     fn 不立刻跑，scheduler 收到的就是这个 effect 本身\n    //   scheduler 里再执行它 → 这时 fn 才真正更新\n    eff()\n  }\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn, options = {}) {\n  const runner = () => {\n    cleanupEffect(runner)\n    effectStack.push(runner)\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      effectStack.pop()\n      activeEffect = effectStack[effectStack.length - 1] ?? null\n    }\n  }\n  runner.deps = []\n  runner()\n  return runner\n}\n",
       "solution": "/**\n * 第 8 关 · 调度器：什么时候执行，交给调用方（完整实现）\n *\n * trigger 发现 eff.scheduler 就把 effect 交出去；\n * effect 负责把 options.scheduler 挂到 runner 上；\n * queueJob / flushJobs 是调用方那一侧的最小去重队列。\n */\nconst targetMap = new WeakMap()\nlet activeEffect = null\nconst effectStack = []\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  if (!dep.has(activeEffect)) {\n    dep.add(activeEffect)\n    if (!activeEffect.deps) activeEffect.deps = []\n    activeEffect.deps.push(dep)\n  }\n}\n\nfunction cleanupEffect(eff) {\n  for (const dep of eff.deps ?? []) dep.delete(eff)\n  eff.deps.length = 0\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) {\n    if (eff.scheduler) eff.scheduler(eff)\n    else eff()\n  }\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn, options = {}) {\n  const runner = () => {\n    cleanupEffect(runner)\n    effectStack.push(runner)\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      effectStack.pop()\n      activeEffect = effectStack[effectStack.length - 1] ?? null\n    }\n  }\n  runner.deps = []\n  runner.scheduler = options.scheduler\n  runner()\n  return runner\n}\n\nconst jobQueue = new Set()\n\nfunction queueJob(job) {\n  jobQueue.add(job)\n}\n\nfunction flushJobs() {\n  const jobs = [...jobQueue]\n  jobQueue.clear()\n  for (const job of jobs) job()\n}\n",
       "tests": "const state = reactive({ n: 1 })\nlet runs = 0\nconst jobs = []\n\neffect(() => { runs++; state.n }, { scheduler: (eff) => jobs.push(eff) })\n\ncheck('注册时仍然立刻执行一次', () => same(runs, 1))\ncheck('有 scheduler 时，依赖变化不直接执行', () => { state.n = 2; same(runs, 1); same(jobs.length, 1) })\ncheck('scheduler 拿到的是 effect 本身（可以直接调用）', () => same(typeof jobs[0], 'function'))\ncheck('手动执行 scheduler 交出来的 effect，才真正更新', () => { jobs[0](); same(runs, 2); same(state.n, 2) })\ncheck('没有 scheduler 的 effect 仍然同步执行', () => {\n  const s2 = reactive({ v: 0 })\n  let r = 0\n  effect(() => { r++; s2.v })\n  s2.v = 1\n  same(r, 2)\n})\ncheck('批量修改时，调用方可以把同一个 effect 去重成一条', () => {\n  const s3 = reactive({ v: 0 })\n  let r = 0\n  const q = []\n  effect(() => { r++; s3.v }, { scheduler: (eff) => { if (!q.includes(eff)) q.push(eff) } })\n  s3.v = 1\n  s3.v = 2\n  s3.v = 3\n  same(q.length, 1)\n  same(r, 1)\n  q[0]()\n  same(r, 2)\n})\n{\n  const s = reactive({ n: 1 })\n  let n = 0\n  const list = []\n  const runner = effect(() => { n++; s.n })\n  runner.scheduler = (eff) => list.push(eff)\n\n  check('第 1 步：运行时挂上 scheduler 后，依赖变化不再直接执行', () => {\n    s.n = 2\n    same(n, 1)\n    same(list.length, 1)\n  })\n  check('第 1 步：交给 scheduler 的是 effect 本身', () => {\n    same(typeof list[0], 'function')\n  })\n  check('第 1 步：手动执行交出来的 effect，才真正更新', () => {\n    list[0]()\n    same(n, 2)\n    same(s.n, 2)\n  })\n}\n{\n  const s = reactive({ n: 1 })\n  let n = 0\n  const list = []\n  effect(() => { n++; s.n }, { scheduler: (eff) => list.push(eff) })\n\n  check('第 2 步：注册时仍然立刻执行一次', () => same(n, 1))\n  check('第 2 步：有 scheduler 时，依赖变化不直接执行，而是交给 scheduler', () => {\n    s.n = 2\n    same(n, 1)\n    same(list.length, 1)\n  })\n  check('第 2 步：scheduler 收到的是 effect 本身，可以直接调用', () => {\n    same(typeof list[0], 'function')\n    list[0]()\n    same(n, 2)\n    same(s.n, 2)\n  })\n  check('第 2 步：没传 scheduler 的 effect 仍然同步执行，只传 fn 也不报错', () => {\n    const s2 = reactive({ v: 0 })\n    let r = 0\n    effect(() => { r++; s2.v })\n    s2.v = 1\n    same(r, 2)\n  })\n}\n{\n  const s = reactive({ v: 0 })\n  let n = 0\n  effect(() => { n++; s.v }, { scheduler: queueJob })\n\n  check('第 3 步：同一轮改三次，只会入队一次', () => {\n    s.v = 1\n    s.v = 2\n    s.v = 3\n    same(n, 1)\n    same(jobQueue.size, 1)\n  })\n  check('第 3 步：flush 之后，effect 才真正执行一次', () => {\n    flushJobs()\n    same(n, 2)\n    same(s.v, 3)\n  })\n  check('第 3 步：flush 会清空队列，下一次变化重新入队', () => {\n    same(jobQueue.size, 0)\n    s.v = 4\n    same(jobQueue.size, 1)\n    flushJobs()\n    same(n, 3)\n  })\n  check('第 3 步：两个 effect 各自入队一次，flush 后都执行', () => {\n    const s2 = reactive({ x: 0 })\n    let a = 0\n    let b = 0\n    effect(() => { a++; s2.x }, { scheduler: queueJob })\n    effect(() => { b++; s2.x }, { scheduler: queueJob })\n    s2.x = 1\n    same(jobQueue.size, 2)\n    flushJobs()\n    same(a, 2)\n    same(b, 2)\n  })\n}"
     },
     {
       "id": "lv9",
       "title": "computed：懒计算、缓存、还能被依赖",
+      "prelude": {
+        "question": "每次读都重算，那它和直接调函数有什么区别？",
+        "route": "这条路怎么一步步逼到「总装」",
+        "scene": {
+          "code": "const state = reactive({ a: 1, b: 2 })\nconst sum = computed(() => state.a + state.b)\n\nlog(sum.value)   // 3   —— 算了一次\nlog(sum.value)   // 3   —— 又算了一次，缓存没起作用\n\nstate.a = 10     // 依赖变了，但没人告诉 sum「你脏了」",
+          "view": [
+            {
+              "label": "第二次读 sum.value",
+              "value": "又算了一遍",
+              "stale": true
+            },
+            {
+              "label": "依赖变化后的标记",
+              "value": "没有",
+              "stale": true
+            }
+          ],
+          "note": "没有缓存，它只是函数换了层皮；没有失效标记，它又不知道什么时候该重算。"
+        },
+        "ask": [
+          "「没人读就不算」和「依赖没变就复用」，这两条分别需要记什么？",
+          "computed 自己也会被别的 effect 读 —— 它该不该被登记进账本？"
+        ],
+        "approach": [
+          {
+            "idea": "读的时候先查缓存，有就直接返回",
+            "flaw": "缓存什么时候失效？没有失效判断就会永远返回第一次的值 —— 比不缓存更糟，因为它开始给出错的数据。"
+          },
+          {
+            "idea": "依赖一变就重算，把结果存起来",
+            "flaw": "那是 eager，等于把「懒」丢掉：没人读也算，比直接调函数还慢。computed 的价值是不读不算、读了才可能算。"
+          },
+          {
+            "idea": "dirty 标记 + 懒执行，再把自己变成别人的依赖",
+            "flaw": "方向对，但要两层：依赖变了先把自己标脏，再叫醒读过它的 effect。这需要这一季前面所有零件一起上场：track、trigger、scheduler、cleanup。"
+          }
+        ],
+        "landing": "这一关是总装：懒计算、缓存、失效标记、二级依赖，一样都不能少 —— 少一样它就不比普通函数强。"
+      },
       "emoji": "💎",
       "xp": 80,
       "goal": "实现 computed(getter)：第一次读取才算，结果缓存；依赖变了下次读才重算；并且能被 effect 当成依赖。",
@@ -1185,7 +1574,7 @@
           "md": "ref 是「可写的响应式格子」，读写直接落到 dep 上；computed 是「由别的数据算出来的格子」，它自己不可写，值由 getter 决定。所以 computed 必须同时管两件事：自己依赖谁、谁依赖它。理解了这两层，再看 Vue 源码里的 ComputedRefImpl 就不会觉得它绕。"
         }
       ],
-      "skeleton": "/**\n * 第 9 关 · computed：懒计算、缓存、还能被依赖\n *\n * computed 要同时做到三件事：\n * 1) 创建时不计算（可能根本没人读）\n * 2) 读过一次就把结果缓存住\n * 3) 依赖变了，下一次读才重算；并且读过它的 effect 要被通知\n *\n * 它要用到前面所有零件：lazy effect、scheduler、track、trigger。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\nconst effectStack = []\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  if (!dep.has(activeEffect)) {\n    dep.add(activeEffect)\n    if (!activeEffect.deps) activeEffect.deps = []\n    activeEffect.deps.push(dep)\n  }\n}\n\nfunction cleanupEffect(eff) {\n  for (const dep of eff.deps ?? []) dep.delete(eff)\n  eff.deps.length = 0\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) {\n    if (eff.scheduler) eff.scheduler(eff)\n    else eff()\n  }\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn, options = {}) {\n  const runner = () => {\n    cleanupEffect(runner)\n    effectStack.push(runner)\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      effectStack.pop()\n      activeEffect = effectStack[effectStack.length - 1] ?? null\n    }\n  }\n  runner.deps = []\n  runner.scheduler = options.scheduler\n  // effect 还不认识 lazy：getter 在这里就会被执行一次\n  runner()\n  return runner\n}\n\nconst jobQueue = new Set()\n\nfunction queueJob(job) {\n  jobQueue.add(job)\n}\n\nfunction flushJobs() {\n  const jobs = [...jobQueue]\n  jobQueue.clear()\n  for (const job of jobs) job()\n}\n\n/**\n * computed 的实现体，目前只搭好了壳：\n * 有 dirty 标记、有 lazy effect，但取值还没实现。\n */\nclass ComputedRefImpl {\n  constructor(getter) {\n    this._dirty = true\n    this._value = undefined\n    this.effect = effect(getter, { lazy: true })\n  }\n\n  get value() {\n    // 还没实现：脏了要重算、要缓存、要登记「谁读了我」\n    throw new Error('computed 的取值还没实现')\n  }\n}\n\nfunction computed(getter) {\n  return new ComputedRefImpl(getter)\n}\n",
+      "skeleton": "/**\n * 第 9 关 · computed：懒计算、缓存、还能被依赖\n *\n * computed 要同时做到三件事：\n * 1) 创建时不计算（可能根本没人读）\n * 2) 读过一次就把结果缓存住\n * 3) 依赖变了，下一次读才重算；并且读过它的 effect 要被通知\n *\n * 它要用到前面所有零件：lazy effect、scheduler、track、trigger。\n */\n\nconst targetMap = new WeakMap()\nlet activeEffect = null\nconst effectStack = []\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  if (!dep.has(activeEffect)) {\n    dep.add(activeEffect)\n    if (!activeEffect.deps) activeEffect.deps = []\n    activeEffect.deps.push(dep)\n  }\n}\n\nfunction cleanupEffect(eff) {\n  for (const dep of eff.deps ?? []) dep.delete(eff)\n  eff.deps.length = 0\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) {\n    if (eff.scheduler) eff.scheduler(eff)\n    else eff()\n  }\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn, options = {}) {\n  const runner = () => {\n    cleanupEffect(runner)\n    effectStack.push(runner)\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      effectStack.pop()\n      activeEffect = effectStack[effectStack.length - 1] ?? null\n    }\n  }\n  runner.deps = []\n  runner.scheduler = options.scheduler\n  // 输入 → 预期\n  //   effect(fn, { lazy: true }) → 注册时不执行 fn\n  //                                把返回的 runner 调一次才执行\n  //   effect(fn)                 → 注册时立刻执行一次（保持前面几关的行为）\n  runner()\n  return runner\n}\n\nconst jobQueue = new Set()\n\nfunction queueJob(job) {\n  jobQueue.add(job)\n}\n\nfunction flushJobs() {\n  const jobs = [...jobQueue]\n  jobQueue.clear()\n  for (const job of jobs) job()\n}\n\n/**\n * computed 的实现体，目前只搭好了壳：\n * 有 dirty 标记、有 lazy effect，但取值还没实现。\n */\nclass ComputedRefImpl {\n  constructor(getter) {\n    this._dirty = true\n    this._value = undefined\n    this.effect = effect(getter, { lazy: true })\n  }\n\n  get value() {\n    // 输入 → 预期（这一步只要求「不读就不算、第一次读要算对」）\n    //   const c = computed(() => state.count * 2) → 这一行不执行 getter\n    //   c.value                                   → 这时才算，得到 2\n  }\n}\n\nfunction computed(getter) {\n  return new ComputedRefImpl(getter)\n}\n",
       "solution": "/**\n * 第 9 关 · computed：懒计算、缓存、还能被依赖（完整实现）\n *\n * 1) getter 包成 lazy effect：创建时不算\n * 2) _dirty + _value：脏了才重算，不脏给缓存\n * 3) 两层依赖：lazy effect 负责「我读了谁」，track(this, value) 负责「谁读了我」\n */\nconst targetMap = new WeakMap()\nlet activeEffect = null\nconst effectStack = []\n\nfunction track(target, key) {\n  if (!activeEffect) return\n  let depsMap = targetMap.get(target)\n  if (!depsMap) targetMap.set(target, (depsMap = new Map()))\n  let dep = depsMap.get(key)\n  if (!dep) depsMap.set(key, (dep = new Set()))\n  if (!dep.has(activeEffect)) {\n    dep.add(activeEffect)\n    if (!activeEffect.deps) activeEffect.deps = []\n    activeEffect.deps.push(dep)\n  }\n}\n\nfunction cleanupEffect(eff) {\n  for (const dep of eff.deps ?? []) dep.delete(eff)\n  eff.deps.length = 0\n}\n\nfunction trigger(target, key) {\n  const depsMap = targetMap.get(target)\n  if (!depsMap) return\n  const dep = depsMap.get(key)\n  if (!dep) return\n  for (const eff of [...dep]) {\n    if (eff.scheduler) eff.scheduler(eff)\n    else eff()\n  }\n}\n\nfunction reactive(target) {\n  return new Proxy(target, {\n    get(t, key, receiver) {\n      track(t, key)\n      return Reflect.get(t, key, receiver)\n    },\n    set(t, key, value, receiver) {\n      const old = t[key]\n      const ok = Reflect.set(t, key, value, receiver)\n      if (ok && !Object.is(old, value)) trigger(t, key)\n      return ok\n    }\n  })\n}\n\nfunction effect(fn, options = {}) {\n  const runner = () => {\n    cleanupEffect(runner)\n    effectStack.push(runner)\n    activeEffect = runner\n    try {\n      return fn()\n    } finally {\n      effectStack.pop()\n      activeEffect = effectStack[effectStack.length - 1] ?? null\n    }\n  }\n  runner.deps = []\n  runner.scheduler = options.scheduler\n  if (!options.lazy) runner()\n  return runner\n}\n\nconst jobQueue = new Set()\n\nfunction queueJob(job) {\n  jobQueue.add(job)\n}\n\nfunction flushJobs() {\n  const jobs = [...jobQueue]\n  jobQueue.clear()\n  for (const job of jobs) job()\n}\n\nclass ComputedRefImpl {\n  constructor(getter) {\n    this._dirty = true\n    this._value = undefined\n    this.effect = effect(getter, {\n      lazy: true,\n      scheduler: () => {\n        if (!this._dirty) {\n          this._dirty = true\n          trigger(this, 'value')\n        }\n      }\n    })\n  }\n\n  get value() {\n    if (this._dirty) {\n      this._dirty = false\n      this._value = this.effect()\n    }\n    track(this, 'value')\n    return this._value\n  }\n}\n\nfunction computed(getter) {\n  return new ComputedRefImpl(getter)\n}\n",
       "tests": "const state = reactive({ a: 1, b: 2 })\nlet computes = 0\nconst sum = computed(() => { computes++; return state.a + state.b })\n\ncheck('创建 computed 时并不计算', () => same(computes, 0))\ncheck('第一次读才计算', () => { same(sum.value, 3); same(computes, 1) })\ncheck('第二次读用缓存，不重算', () => { same(sum.value, 3); same(computes, 1) })\ncheck('依赖变了，不会立刻重算；下次读才重算', () => {\n  state.a = 10\n  same(computes, 1)\n  same(sum.value, 12)\n  same(computes, 2)\n})\ncheck('computed 能被 effect 依赖，跟着更新', () => {\n  let seen = 0\n  effect(() => { seen = sum.value })\n  same(seen, 12)\n  state.b = 20\n  same(seen, 30)\n})\ncheck('computed 可以依赖 computed', () => {\n  const double = computed(() => sum.value * 2)\n  same(double.value, 60)\n  state.a = 0\n  same(double.value, 40)\n})\n{\n  const s = reactive({ a: 1, b: 2 })\n  let c = 0\n  const v = computed(() => { c++; return s.a + s.b })\n\n  check('第 1 步：创建 computed 时不执行 getter', () => same(c, 0))\n  check('第 1 步：第一次读才算，值也对', () => {\n    same(v.value, 3)\n    same(c, 1)\n  })\n  check('第 1 步：lazy 的 effect 不立刻执行，交回来的 runner 调用才执行', () => {\n    let n = 0\n    const runner = effect(() => { n++ }, { lazy: true })\n    same(n, 0)\n    runner()\n    same(n, 1)\n  })\n  check('第 1 步：不传 lazy 的 effect 仍然在注册时立刻执行', () => {\n    let n = 0\n    effect(() => { n++ })\n    same(n, 1)\n  })\n}\n{\n  const s = reactive({ a: 1, b: 2 })\n  let c = 0\n  const v = computed(() => { c++; return s.a + s.b })\n\n  check('第 2 步：第一次读才计算', () => {\n    same(v.value, 3)\n    same(c, 1)\n  })\n  check('第 2 步：再读一次用缓存，不重算', () => {\n    same(v.value, 3)\n    same(v.value, 3)\n    same(c, 1)\n  })\n  check('第 2 步：依赖没变时，读多少次都只算一次', () => {\n    same(v.value, 3)\n    same(c, 1)\n  })\n}\n{\n  const s = reactive({ a: 1, b: 2 })\n  let c = 0\n  const v = computed(() => { c++; return s.a + s.b })\n\n  check('第 3 步：依赖变了不会立刻重算，下次读才重算', () => {\n    same(v.value, 3)\n    s.a = 10\n    same(c, 1)\n    same(v.value, 12)\n    same(c, 2)\n  })\n  check('第 3 步：computed 能被 effect 依赖，依赖一变 effect 自动重跑', () => {\n    let seen = 0\n    effect(() => { seen = v.value })\n    same(seen, 12)\n    s.b = 20\n    same(seen, 30)\n  })\n  check('第 3 步：computed 可以依赖 computed', () => {\n    const double = computed(() => v.value * 2)\n    same(double.value, 60)\n    s.a = 0\n    same(double.value, 40)\n  })\n  check('第 3 步：没人读的时候，依赖变化不会触发重算', () => {\n    const s2 = reactive({ n: 1 })\n    let n = 0\n    const v2 = computed(() => { n++; return s2.n })\n    same(v2.value, 1)\n    s2.n = 2\n    same(n, 1)\n  })\n}"
     }

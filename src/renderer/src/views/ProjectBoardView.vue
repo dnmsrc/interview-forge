@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import { dialog, toast } from '../lib/ui'
@@ -7,19 +7,18 @@ import { ipc } from '../lib/ipc'
 import type { ProjectDetail, ProjectLevelCard } from '@shared/api'
 
 /**
- * 关卡地图：按「章节」分组的关卡网格。
+ * 关卡世界地图：一条蜿蜒的路把这一项目的所有关卡串起来，一屏看完，不出现页面滚动条。
  *
- * 为什么不再是纵向一关一张大卡片：
- * 关卡数量是按「覆盖知识图谱全部知识点」的目标长的——9 项目已经 33 关，
- * 补齐后还会明显变多。纵向路径在 33 关时要滚十几屏，找某一关只能靠拖滚动条，
- * 这正是用户说的「太反人类」。
+ * 为什么不是网格／长列表：
+ * 关卡天然有先后顺序（后一关要前一关通关才解锁），网格把「顺序」表达成了「阅读顺序」，
+ * 一眼看不出我走到哪、下一站是哪、还有多少路。地图把这三件事画成同一条线：
+ *   走过的路是实线，正在走的那段是虚线，没解锁的是更淡的虚线。
+ * 一屏放得下是因为这是「单个项目」的地图：现在最长 9 关（mini-vue），3 行 3 列足够。
+ * 项目再多也不会撑破一屏——行数按 ceil(关数/3) 长，节点尺寸随之收小，纵轴固定 0~100%。
  *
- * 现在一关一张小方格：一屏能看到一章的全部关卡，章与章之间靠标题分隔；
- * 顶部工具条粘住，可以按「未通关 / 已通关」筛、按标题或知识点搜。
- * 关卡顺序、解锁状态、当前关高亮全部保留，只是把「一条长路」折成了「一面墙」。
- *
- * 章节从哪来：每关在 nodes 里声明的第一个知识点所属的 topic（服务端已按图谱标题转成中文）。
- * 没写 nodes 的老关卡归入「主线」。
+ * 点节点不进工作台，而是先进「关卡情报」（/guide）：
+ * 打游戏不会在没看 boss 机制、没备好装备时就直接开打。情报页能看这一关要什么前置知识、
+ * 几个检查点、攻略怎么写；锁定关也允许看——查攻略本来就不该被锁。
  */
 const route = useRoute()
 const router = useRouter()
@@ -32,23 +31,17 @@ const loaded = ref(false)
 const resetting = ref(false)
 
 const levels = computed(() => detail.value?.levels ?? [])
-const nextId = computed(() => detail.value?.nextLevelId ?? null)
 const doneCount = computed(() => detail.value?.doneCount ?? 0)
 const todoCount = computed(() => Math.max(0, levels.value.length - doneCount.value))
-/**
- * 「有没有进度可清」不能只看 doneCount：用户可能第 2 步写了一半就退出了，
- * 没通关但库里有草稿和尝试次数。只看通关数会把重做按钮置灰，
- * 于是「我想从第 1 关重来」的人又被挡一次——正是这次要修的那个问题。
- */
+/** 有草稿也算「开始过」：只看通关数会让「写了一半就退出」的人点不到重做 */
 const hasAnyProgress = computed(() => levels.value.some((l) => l.done || l.attempts > 0))
 const pct = computed(() => {
   const d = detail.value
   return d && d.levelCount ? Math.round((d.doneCount / d.levelCount) * 100) : 0
 })
 
-/** silent=true 用于从工作台返回时刷新，不闪骨架屏 */
 async function load(silent = false) {
-  // 离开地图页（回列表/首页）时 projectId 会变空：那不是加载失败，直接跳过
+  // 离开地图（回列表/首页）时 projectId 变空：那不是加载失败
   if (!projectId.value) {
     loading.value = false
     return
@@ -72,26 +65,13 @@ function back() {
   void router.push('/projects')
 }
 
-/**
- * 「整个 App 从头开始」不在这页做（那是设置页的事），但要在这页能摸到：
- * 带 focus=reset 跳到设置页，设置页会把危险区滚进视野，不让用户自己找。
- */
-function goGlobalReset() {
-  void router.push({ path: '/settings', query: { focus: 'reset' } })
-}
-
-/** 模板里不能直接绑 load：可选的 silent 参数会和 PointerEvent 冲突 */
 function retryLoad() {
   void load()
 }
 
-function openLevel(lv: ProjectLevelCard) {
-  if (!lv.unlocked) return
-  void router.push(`/projects/${projectId.value}/${lv.id}`)
-}
-
-function isCurrent(lv: ProjectLevelCard) {
-  return lv.unlocked && !lv.done && nextId.value === lv.id
+/** 点节点 → 情报页。锁定关也进得去：情报页会说明「先过第 N 关」，但攻略照看不误。 */
+function openGuid(lv: ProjectLevelCard) {
+  void router.push(`/projects/${projectId.value}/${lv.id}/guide`)
 }
 
 /** 从零重做是不可逆的（草稿也会清），必须先二次确认并说清保留了哪些东西 */
@@ -118,98 +98,118 @@ function resetAll() {
   })
 }
 
-/** 筛选：全部 / 未通关 / 已通关。几十关时「只看没做的」比按顺序翻快得多。 */
-type Filter = 'all' | 'todo' | 'done'
-const filter = ref<Filter>('all')
-const query = ref('')
+/* ---------------- 地图布局 ---------------- */
 
-const chapters = computed(() => {
-  const out: { key: string; title: string; rows: ProjectLevelCard[] }[] = []
-  const map = new Map<string, { key: string; title: string; rows: ProjectLevelCard[] }>()
-  for (const lv of levels.value) {
-    const key = lv.chapter?.key ?? '_main'
-    const title = lv.chapter?.title ?? '主线'
-    let ch = map.get(key)
-    if (!ch) {
-      ch = { key, title, rows: [] }
-      map.set(key, ch)
-      out.push(ch)
-    }
-    ch.rows.push(lv)
+type NodeState = 'done' | 'current' | 'locked'
+interface Placed {
+  lv: ProjectLevelCard
+  x: number
+  y: number
+  state: NodeState
+}
+
+/**
+ * 蛇形路径：第 0 行从左往右，第 1 行从右往左，交替。
+ * 这种走法在视觉上把「换行」画成一条往回拐的路，人才知道顺着哪头走。
+ *
+ * 每行放 ceil(关数/行数) 个；末行不满时水平居中，避免「走到行尾突然没路」的错觉。
+ */
+const placed = computed<Placed[]>(() => {
+  const list = levels.value
+  const n = list.length
+  if (!n) return []
+  const rows = n <= 3 ? 1 : n <= 6 ? 2 : Math.ceil(n / 3)
+  const per = Math.ceil(n / rows)
+  const y0 = 18
+  const y1 = 76
+  // 轻微起伏：笔直的行列像表格，不像地图。幅度控制在 2.5% 内，路径仍然顺
+  const jitterY = [0, -2.4, 1.8, -1.4, 2.2, -0.8]
+  const jitterX = [0, 1.2, -1.4, 0.6, -0.6, 1.4]
+  const out: Placed[] = []
+  for (let r = 0; r < rows; r++) {
+    const row = list.slice(r * per, (r + 1) * per)
+    const k = row.length
+    if (!k) continue
+    const y = rows === 1 ? 50 : y0 + ((y1 - y0) * r) / (rows - 1)
+    // 不满的行整体居中，而不是贴着左边留一块空
+    const span = k / per
+    const start = (1 - span) / 2
+    row.forEach((lv, j) => {
+      const slot = start + (j + 0.5) / per
+      const x = r % 2 === 0 ? slot * 100 : (1 - slot) * 100
+      const i = r * per + j
+      out.push({
+        lv,
+        x: x + jitterX[i % jitterX.length],
+        y: y + jitterY[i % jitterY.length],
+        state: lv.done ? 'done' : lv.unlocked ? 'current' : 'locked'
+      })
+    })
   }
   return out
 })
 
-const shown = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  return chapters.value
-    .map((ch) => ({
-      ...ch,
-      rows: ch.rows.filter((lv) => {
-        if (filter.value === 'done' && !lv.done) return false
-        if (filter.value === 'todo' && lv.done) return false
-        if (!q) return true
-        return (
-          lv.title.toLowerCase().includes(q) ||
-          lv.goal.toLowerCase().includes(q) ||
-          lv.nodes.some((id) => id.toLowerCase().includes(q))
-        )
-      })
-    }))
-    .filter((ch) => ch.rows.length)
-})
-const shownCount = computed(() => shown.value.reduce((n, ch) => n + ch.rows.length, 0))
-const doneIn = (rows: ProjectLevelCard[]) => rows.filter((lv) => lv.done).length
+/** 地图坐标系：宽 1000 / 高 600 的虚拟画布，节点坐标按百分比换算。 */
+const W = 1000
+const H = 600
 
-/**
- * 章节里实际包含哪几关（如「1–7、9」）。
- *
- * 一关归哪个章，看的是它声明的知识点 topic，不是关卡序号：一个项目里章可能被
- * 后面的关「回头」再进一次（mini-vue 第 9 关 computed 又属于响应式）。
- * 直接写「第 1–9 关」会骗人，所以按实际编号压缩成区间列出来。
- */
-function rangeLabel(rows: ProjectLevelCard[]): string {
-  const nums = rows.map((r) => r.index + 1)
-  if (!nums.length) return ''
-  const out: string[] = []
-  let start = nums[0]
-  let prev = nums[0]
-  for (let i = 1; i < nums.length; i++) {
-    const n = nums[i]
-    if (n === prev + 1) { prev = n; continue }
-    out.push(start === prev ? `${start}` : `${start}–${prev}`)
-    start = prev = n
+function segD(a: Placed, b: Placed): string {
+  const ax = (a.x / 100) * W
+  const ay = (a.y / 100) * H
+  const bx = (b.x / 100) * W
+  const by = (b.y / 100) * H
+  const dx = bx - ax
+  const dy = by - ay
+  // 控制点只沿 x 方向拉，y 上给一点缓冲：同行时近似直线，换行时是平滑的 S 弯
+  return `M ${ax.toFixed(1)} ${ay.toFixed(1)} C ${(ax + dx * 0.42).toFixed(1)} ${(ay + dy * 0.12).toFixed(1)} ${(ax + dx * 0.58).toFixed(1)} ${(by - dy * 0.12).toFixed(1)} ${bx.toFixed(1)} ${by.toFixed(1)}`
+}
+
+/** 整条路：把所有分段首尾相接成一条 d，用来铺「路基」 */
+const roadD = computed(() => {
+  const p = placed.value
+  if (p.length < 2) return ''
+  let d = segD(p[0], p[1])
+  for (let i = 2; i < p.length; i++) {
+    d += ' ' + segD(p[i - 1], p[i]).replace(/^M [\d.]+ [\d.]+ /, '')
   }
-  out.push(start === prev ? `${start}` : `${start}–${prev}`)
-  return out.join('、')
-}
+  return d
+})
 
 /**
- * 进页面时把当前该做的那关滚进视野。
- * 关卡多了以后「我在第 24 关，打开却停在第 1 关」会让人先找一遍路。
- * 只在首次进页面做，返回时不抢滚动位置（用户可能正在回看前面的关）。
+ * 分段：一段路的状态看「它的起点」。
+ * 起点已通关 = 走过了；起点是我现在要打的 = 正在走的最后一段；其余还没解锁。
  */
-const firstScroll = ref(true)
-function scrollToCurrent() {
-  if (!firstScroll.value) return
-  firstScroll.value = false
-  void nextTick(() => {
-    const el = document.querySelector('.lv-tile.current')
-    el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  })
+const segs = computed(() => {
+  const p = placed.value
+  const out: { d: string; state: NodeState }[] = []
+  for (let i = 0; i < p.length - 1; i++) {
+    out.push({ d: segD(p[i], p[i + 1]), state: p[i].state })
+  }
+  return out
+})
+
+/* ---------------- 筛选（变暗而不是消失） ---------------- */
+
+type Filter = 'all' | 'todo' | 'done'
+const filter = ref<Filter>('all')
+
+function dimmed(state: NodeState): boolean {
+  if (filter.value === 'done') return state !== 'done'
+  if (filter.value === 'todo') return state === 'done'
+  return false
 }
 
-onMounted(() => { void load().then(scrollToCurrent) })
+onMounted(() => { void load() })
 // 从工作台通关后返回地图：KeepAlive 复用了旧实例，必须重新拉一次进度
 onActivated(() => { if (loaded.value) void load(true) })
 </script>
 
 <template>
-  <div class="page page-narrow board-page">
+  <div class="world-page">
     <div v-if="loading" class="card sk-card">
       <div class="skeleton sk-line" style="width:30%" />
       <div class="skeleton sk-line" style="width:64%;margin-top:10px" />
-      <div class="skeleton sk-block" style="margin-top:18px;height:150px" />
+      <div class="skeleton sk-block" style="margin-top:18px;height:180px" />
     </div>
 
     <div v-else-if="error || !detail" class="empty card error">
@@ -223,55 +223,30 @@ onActivated(() => { if (loaded.value) void load(true) })
     </div>
 
     <template v-else>
-      <header class="board-head">
-        <span class="board-emoji" aria-hidden="true">{{ detail.emoji }}</span>
-        <div class="grow col">
-          <div class="board-titlerow">
+      <!-- ===== 顶部 HUD：常驻，不随地图滚（地图本身也不滚） ===== -->
+      <header class="hud">
+        <button class="hud-back" type="button" title="回项目列表" @click="back">
+          <Icon name="arrowLeft" :size="15" />
+          <span>项目列表</span>
+        </button>
+        <span class="hud-emoji" aria-hidden="true">{{ detail.emoji }}</span>
+        <div class="hud-title">
+          <div class="hud-titlerow">
             <h1>{{ detail.title }}</h1>
-            <span v-if="detail.finished" class="pill ok"><Icon name="trophy" :size="12" /> 全部通关</span>
+            <span v-if="detail.finished" class="pill ok"><Icon name="trophy" :size="11" /> 全部通关</span>
           </div>
-          <p>{{ detail.tagline }}</p>
-          <div class="row board-meta">
-            <span v-for="s in detail.stack" :key="s" class="pill lock">{{ s }}</span>
-            <span class="pill purple"><Icon name="layers" :size="12" /> {{ detail.levelCount }} 关</span>
-            <span v-if="detail.nodeCount" class="pill purple" :title="`这个项目讲透了知识图谱里的 ${detail.nodeCount} 个知识点`">
-              <Icon name="brain" :size="12" /> {{ detail.nodeCount }} 个知识点
-            </span>
-          </div>
+          <p class="hud-tagline">{{ detail.tagline }}</p>
         </div>
-        <div class="board-prog">
-          <div class="board-prog-num">
+        <span v-for="s in detail.stack" :key="s" class="pill lock hud-stack">{{ s }}</span>
+
+        <div class="hud-progress">
+          <div class="hud-prog-num">
             <b class="num">{{ doneCount }}</b><span class="faint num">/ {{ detail.levelCount }} 关</span>
           </div>
           <div class="bar accent"><i :style="{ width: `${pct}%` }" /></div>
-          <span class="micro faint">{{ pct }}%</span>
         </div>
-        <!-- 从零重做原来只在地图页最底部，9 关时它在首屏之外，看起来就像「没有重来的入口」；
-             放到页头跟着进度一起出现，想重来的人第一眼就能找到 -->
-        <button
-          class="btn ghost board-reset" type="button"
-          :disabled="resetting || !hasAnyProgress"
-          :title="hasAnyProgress ? '清空这个项目全部关卡的通关状态与草稿，从第 1 关重新开始' : '这个项目还没开始，不用重做'"
-          @click="resetAll"
-        >
-          <Icon name="refresh" :size="13" /> {{ resetting ? '重置中…' : '从零重做' }}
-        </button>
-      </header>
 
-      <div v-if="detail.finished" class="finish-banner">
-        <span class="finish-ic"><Icon name="trophy" :size="28" /></span>
-        <div class="grow col">
-          <b>这个项目你已经全部做完</b>
-          <span class="tiny muted">每一关都通过过。可以点任意方格回去复盘，看看当时是怎么写的。</span>
-        </div>
-        <button v-if="levels.length" class="btn" @click="openLevel(levels[0])">
-          <Icon name="book" :size="14" /> 回顾第 1 关
-        </button>
-      </div>
-
-      <!-- 粘在顶上的工具条：筛状态 + 搜标题/知识点。33 关以上时它是唯一比滚动条快的入口 -->
-      <div class="board-bar">
-        <div class="seg" role="tablist" aria-label="筛选关卡">
+        <div class="seg hud-seg" role="tablist" aria-label="筛选关卡">
           <button type="button" :class="{ on: filter === 'all' }" @click="filter = 'all'">
             全部 <span class="n">{{ levels.length }}</span>
           </button>
@@ -282,243 +257,353 @@ onActivated(() => { if (loaded.value) void load(true) })
             已通关 <span class="n">{{ doneCount }}</span>
           </button>
         </div>
-        <label class="lv-search">
-          <Icon name="search" :size="14" class="faint" />
-          <input v-model="query" type="search" placeholder="搜关卡标题或知识点 id" aria-label="搜索关卡" />
-        </label>
-        <span class="grow" />
-        <span class="micro faint">{{ shownCount }} 关在显示</span>
-      </div>
 
-      <div v-if="shown.length" class="chapters">
-        <section v-for="ch in shown" :key="ch.key" class="chapter card">
-          <header class="chapter-head">
-            <h3>{{ ch.title }}</h3>
-            <span class="micro faint">关 {{ rangeLabel(ch.rows) }} · 已过 {{ doneIn(ch.rows) }}</span>
-          </header>
-
-          <div class="lv-grid">
-            <button
-              v-for="lv in ch.rows" :key="lv.id"
-              type="button"
-              class="lv-tile"
-              :class="{ done: lv.done, current: isCurrent(lv), locked: !lv.unlocked }"
-              :disabled="!lv.unlocked"
-              :aria-label="lv.done ? `复盘第 ${lv.index + 1} 关：${lv.title}` : lv.unlocked ? `进入第 ${lv.index + 1} 关：${lv.title}` : `第 ${lv.index + 1} 关尚未解锁`"
-              :title="`第 ${lv.index + 1} 关 · ${lv.title}`"
-              @click="openLevel(lv)"
-            >
-              <span class="lv-tile-top">
-                <span class="lv-tile-no num">{{ lv.index + 1 }}</span>
-                <span class="lv-tile-emoji" aria-hidden="true">{{ lv.emoji }}</span>
-                <span class="lv-tile-state">
-                  <Icon v-if="lv.done" name="check" :size="15" />
-                  <Icon v-else-if="isCurrent(lv)" name="play" :size="14" />
-                  <Icon v-else-if="!lv.unlocked" name="lock" :size="13" />
-                </span>
-              </span>
-              <span class="lv-tile-title">{{ lv.title }}</span>
-              <span class="lv-tile-meta">
-                <span class="num">{{ lv.xp }} XP</span>
-                <span class="dot" aria-hidden="true">·</span>
-                <span>{{ lv.caseCount }} 检查点</span>
-                <template v-if="lv.nodes.length">
-                  <span class="dot" aria-hidden="true">·</span>
-                  <span class="lv-tile-nodes num">{{ lv.nodes.length }} 知识点</span>
-                </template>
-              </span>
-              <span v-if="isCurrent(lv)" class="lv-tile-flag">现在做这关</span>
-              <span v-else-if="!lv.unlocked" class="lv-tile-flag muted">通关上一关后解锁</span>
-            </button>
-          </div>
-        </section>
-      </div>
-
-      <div v-else class="empty card">
-        <span class="ic"><Icon name="search" :size="24" /></span>
-        <span class="t">没有符合条件的关卡</span>
-        <span class="d">换个关键词，或把筛选切回「全部」。</span>
-        <span class="cta">
-          <button class="btn ghost" type="button" @click="filter = 'all'; query = ''">
-            <Icon name="refresh" :size="14" /> 清空筛选
-          </button>
-        </span>
-      </div>
-
-      <p v-if="detail.outcome" class="outcome">
-        <Icon name="flag" :size="14" class="outcome-ic" />
-        <span>{{ detail.outcome }}</span>
-      </p>
-
-      <footer class="board-foot">
-        <span class="micro faint">想从第 1 关重来：点页头右上角的「从零重做」，会清空全部关卡进度与草稿</span>
-        <span class="grow" />
-        <button class="btn ghost" type="button" @click="goGlobalReset">
-          <Icon name="refresh" :size="13" /> 整个 App 从头开始
+        <button
+          class="icon-btn hud-reset" type="button"
+          :disabled="resetting || !hasAnyProgress"
+          :title="hasAnyProgress ? '清空这个项目全部关卡的通关状态与草稿，从第 1 关重新开始' : '这个项目还没开始，不用重做'"
+          @click="resetAll"
+        >
+          <Icon name="refresh" :size="15" />
         </button>
-        <button class="btn ghost" @click="back"><Icon name="arrowLeft" :size="14" /> 返回项目列表</button>
+      </header>
+
+      <!-- ===== 地图 ===== -->
+      <main class="world">
+        <div class="world-sky" aria-hidden="true" />
+
+        <svg class="routes" :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="none" aria-hidden="true">
+          <path v-if="roadD" :d="roadD" class="road" />
+          <path
+            v-for="(s, i) in segs" :key="i" :d="s.d"
+            class="seg" :class="[s.state, { dim: dimmed(s.state) }]"
+          />
+        </svg>
+
+        <!-- 起点 / 终点地标：地图要有「从哪出发、到哪算完」 -->
+        <span
+          v-if="placed.length" class="landmark start" aria-hidden="true"
+          :style="{ left: Math.max(6, placed[0].x - 11) + '%', top: Math.max(5, placed[0].y - 12) + '%' }"
+        >
+          <Icon name="flag" :size="13" />
+          <em>起点</em>
+        </span>
+        <span
+          v-if="detail.finished && placed.length" class="landmark end done" aria-hidden="true"
+          :style="{ left: Math.min(90, placed[placed.length - 1].x + 11) + '%', top: Math.max(5, placed[placed.length - 1].y - 12) + '%' }"
+        >
+          <Icon name="trophy" :size="13" />
+          <em>通关</em>
+        </span>
+        <button
+          v-for="p in placed" :key="p.lv.id"
+          type="button"
+          class="node" :class="[p.state, { dim: dimmed(p.state) }]"
+          :style="{ left: p.x + '%', top: p.y + '%' }"
+          :aria-label="`${p.lv.title}：${p.state === 'done' ? '已通关，点开看情报' : p.state === 'current' ? '现在这一关，点开看情报' : '未解锁，也可以先看情报'}`"
+          @click="openGuid(p.lv)"
+        >
+          <span class="node-halo" aria-hidden="true" />
+          <span class="node-disc">
+            <span class="node-emoji" aria-hidden="true">{{ p.lv.emoji }}</span>
+            <span class="node-state" aria-hidden="true">
+              <Icon v-if="p.state === 'done'" name="check" :size="12" />
+              <Icon v-else-if="p.state === 'locked'" name="lock" :size="11" />
+              <Icon v-else name="play" :size="11" />
+            </span>
+          </span>
+          <span class="node-no num">{{ p.lv.index + 1 }}</span>
+          <span class="node-body">
+            <span class="node-label">{{ p.lv.title }}</span>
+            <span class="node-meta">
+              <span class="num">{{ p.lv.xp }} XP</span>
+              <span class="dot" aria-hidden="true">·</span>
+              <span class="num">{{ p.lv.caseCount }}</span> 检查点
+            </span>
+          </span>
+          <span v-if="p.state === 'current'" class="node-now">现在做这一关</span>
+        </button>
+
+        </main>
+
+      <!-- 图例与提示放在地图之外：地图里每一平方都要留给路和关卡 -->
+      <footer class="world-foot">
+        <div class="wl-legend" aria-hidden="true">
+          <span><i class="lg done" /> 已通关</span>
+          <span><i class="lg current" /> 现在</span>
+          <span><i class="lg locked" /> 未解锁</span>
+        </div>
+        <span class="grow" />
+        <span class="world-hint">点任意关卡看情报 · 锁定关也能先查攻略</span>
       </footer>
     </template>
   </div>
 </template>
 
 <style scoped>
-.board-page { align-content: start }
-.sk-card { display: block }
+/* 整页占满、内部不滚：地图要一屏看完，出现滚动条就等于「世界比窗口大」*/
+.world-page {
+  flex: 1; min-height: 0; overflow: hidden;
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: var(--sp-2);
+  padding: var(--sp-4) var(--sp-5) var(--sp-4);
+  background: var(--bg);
+}
+.sk-card { align-self: start; display: block; width: min(720px, 100%) }
+.world-page > .empty { align-self: center; justify-self: center }
 
-.board-head {
-  display: flex; align-items: center; gap: var(--sp-4);
-  padding: var(--sp-4) var(--sp-5);
+/* ---------------- HUD ---------------- */
+.hud {
+  display: flex; align-items: center; gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg);
   box-shadow: var(--sh-1);
+  min-height: 58px;
 }
-.board-emoji {
-  width: 58px; height: 58px; flex: 0 0 58px;
-  display: grid; place-content: center;
-  font-size: 29px; line-height: 1;
-  border-radius: var(--r-lg);
+.hud-back {
+  display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto;
+  padding: 6px 10px 6px 8px; border-radius: var(--r-md);
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-dim);
+  font: inherit; font-size: var(--fs-sm); cursor: pointer;
+  transition: color var(--dur-fast), border-color var(--dur-fast), background-color var(--dur-fast);
+}
+.hud-back:hover { color: var(--text); border-color: color-mix(in oklab, var(--accent) 35%, var(--border)); background: var(--surface) }
+.hud-emoji {
+  width: 40px; height: 40px; flex: 0 0 40px;
+  display: grid; place-content: center; font-size: 21px; line-height: 1;
+  border-radius: var(--r-md);
   background: color-mix(in oklab, var(--accent) 9%, var(--surface-2));
   border: 1px solid var(--border);
 }
-.board-titlerow { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap }
-.board-head h1 { margin: 0; font-size: var(--fs-xl); letter-spacing: -.02em }
-.board-head p { margin: 0; color: var(--text-dim); font-size: var(--fs-sm); line-height: 1.6 }
-.board-meta { margin-top: 2px }
-.board-prog { flex: 0 0 152px; display: grid; gap: 6px }
-.board-prog .bar { height: 7px }
-.board-prog-num { display: flex; align-items: baseline; gap: 5px; font-size: var(--fs-sm); color: var(--text-dim) }
-.board-prog-num b { font-size: var(--fs-lg); color: var(--text) }
-.board-prog .micro { text-align: right }
-
-.finish-banner {
-  display: flex; align-items: center; gap: var(--sp-4);
-  padding: var(--sp-4) var(--sp-5);
-  border: 1px solid color-mix(in oklab, var(--ok) 34%, var(--border));
-  border-left: 3px solid var(--ok);
-  border-radius: var(--r-lg);
-  background: color-mix(in oklab, var(--ok) 7%, var(--surface));
+.hud-title { min-width: 0; display: grid; gap: 1px; flex: 1 1 auto }
+.hud-titlerow { display: flex; align-items: center; gap: var(--sp-2); min-width: 0 }
+.hud-title h1 {
+  margin: 0; font-size: var(--fs-md); font-weight: 680; letter-spacing: -.015em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.finish-ic { color: var(--ok); flex: 0 0 auto }
-.finish-banner b { font-size: var(--fs-md) }
-.finish-banner .col { gap: 3px }
-
-/* ---------- 粘顶工具条 ---------- */
-.board-bar {
-  position: sticky; top: calc(var(--sp-5) * -1); z-index: 6;
-  display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap;
-  padding: var(--sp-2) 0;
-  background: color-mix(in oklab, var(--bg) 92%, transparent);
-  backdrop-filter: blur(10px) saturate(1.3);
-  border-bottom: 1px solid var(--border);
+.hud-tagline {
+  margin: 0; font-size: var(--fs-xs); color: var(--text-faint);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.hud-stack { flex: 0 0 auto }
+.hud-progress { flex: 0 0 116px; display: grid; gap: 4px; margin-left: var(--sp-2) }
+.hud-prog-num { display: flex; align-items: baseline; gap: 4px; font-size: var(--fs-xs); color: var(--text-dim) }
+.hud-prog-num b { font-size: var(--fs-md); color: var(--text) }
+.hud-progress .bar { height: 6px }
+.hud-seg { flex: 0 0 auto }
 .seg { display: inline-flex; gap: 2px; padding: 3px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-pill) }
 .seg button {
-  border: 0; background: transparent; font: inherit; font-size: var(--fs-sm); color: var(--text-dim);
-  padding: 4px 11px; border-radius: var(--r-pill); cursor: pointer;
-  display: inline-flex; align-items: center; gap: 5px;
+  border: 0; background: transparent; font: inherit; font-size: var(--fs-xs); color: var(--text-dim);
+  padding: 4px 9px; border-radius: var(--r-pill); cursor: pointer;
+  display: inline-flex; align-items: center; gap: 4px;
   transition: background-color var(--dur-fast), color var(--dur-fast);
 }
 .seg button:hover { color: var(--text) }
-.seg button.on { background: var(--surface); color: var(--text); box-shadow: var(--sh-1); font-weight: 600 }
-.seg .n { font-size: var(--fs-xs); color: var(--text-faint); font-variant-numeric: tabular-nums }
+.seg button.on { background: var(--surface); color: var(--text); box-shadow: var(--sh-1); font-weight: 620 }
+.seg .n { color: var(--text-faint); font-variant-numeric: tabular-nums }
 .seg button.on .n { color: var(--accent-2) }
-.lv-search {
-  display: flex; align-items: center; gap: 6px;
-  padding: 5px 11px; min-width: 190px;
-  border: 1px solid var(--border); border-radius: var(--r-pill); background: var(--surface);
-  transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
-}
-.lv-search:focus-within { border-color: var(--accent); box-shadow: var(--ring-soft) }
-.lv-search input { border: 0; outline: 0; background: transparent; font: inherit; font-size: var(--fs-sm); color: var(--text); width: 100%; min-width: 0 }
-.lv-search input::placeholder { color: var(--text-faint) }
+.hud-reset { flex: 0 0 auto; color: var(--bad); border-color: color-mix(in oklab, var(--bad) 26%, var(--border)) }
+.hud-reset:hover:not(:disabled) { background: color-mix(in oklab, var(--bad) 8%, transparent); border-color: var(--bad) }
+.hud-reset:disabled { color: var(--text-faint); border-color: var(--border) }
 
-/* ---------- 章节网格 ---------- */
-.chapters { display: grid; gap: var(--sp-4) }
-.chapter { padding: var(--sp-4); display: grid; gap: var(--sp-3) }
-.chapter-head { display: flex; align-items: baseline; gap: var(--sp-3); flex-wrap: wrap }
-.chapter-head h3 { margin: 0; font-size: var(--fs-md); font-weight: 650; letter-spacing: -.01em }
-.lv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--sp-2) }
-
-.lv-tile {
-  position: relative;
-  display: grid; gap: 6px; align-content: start;
-  min-height: 108px;
-  padding: var(--sp-3);
-  border: 1px solid var(--border); border-radius: var(--r-md);
-  background: var(--surface-2); color: var(--text);
-  font: inherit; text-align: left; cursor: pointer;
-  transition: border-color var(--dur-fast), box-shadow var(--dur-fast), transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast);
-}
-.lv-tile:hover:not(:disabled) {
-  border-color: color-mix(in oklab, var(--accent) 40%, var(--border));
-  background: var(--surface);
+/* ---------------- 地图画布 ---------------- */
+.world {
+  position: relative; min-height: 0; overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--r-xl);
+  background:
+    radial-gradient(circle at 14% 20%, color-mix(in oklab, var(--accent) 9%, transparent), transparent 46%),
+    radial-gradient(circle at 86% 76%, color-mix(in oklab, var(--purple) 10%, transparent), transparent 44%),
+    radial-gradient(circle at 58% 8%, color-mix(in oklab, var(--cyan) 7%, transparent), transparent 40%),
+    linear-gradient(180deg, var(--surface-2), var(--surface));
   box-shadow: var(--sh-1);
-  transform: translateY(-1px);
+  isolation: isolate;
 }
-.lv-tile:active:not(:disabled) { transform: scale(.995) }
-.lv-tile:focus-visible { box-shadow: var(--ring) }
-.lv-tile.done { border-color: color-mix(in oklab, var(--ok) 30%, var(--border)); background: color-mix(in oklab, var(--ok) 5%, var(--surface)) }
-.lv-tile.current {
-  border-color: var(--accent);
+/* 点阵网格 + 边缘淡出：给「地图纸」的质感，又不抢节点 */
+.world::before {
+  content: ''; position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background-image: radial-gradient(color-mix(in oklab, var(--border-2) 62%, transparent) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse at center, #000 30%, transparent 78%);
+  opacity: .5;
+}
+.world-sky {
+  position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(ellipse 60% 34% at 50% 108%, color-mix(in oklab, var(--accent) 7%, transparent), transparent 70%),
+    radial-gradient(ellipse 44% 26% at 50% -8%, var(--world-fog), transparent 72%);
+}
+
+/* 路线层：非等比拉伸时用 non-scaling-stroke 保住线宽 */
+.routes { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; overflow: visible }
+.road {
+  fill: none; stroke: color-mix(in oklab, var(--surface-3) 92%, transparent);
+  stroke-width: 26; stroke-linecap: round; stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.seg {
+  fill: none; stroke-width: 5; stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+  transition: opacity var(--dur-fast);
+}
+.seg.done { stroke: color-mix(in oklab, var(--ok) 62%, transparent); stroke-width: 6; filter: drop-shadow(0 0 4px color-mix(in oklab, var(--ok) 35%, transparent)) }
+.seg.current { stroke: var(--accent); stroke-dasharray: 2 11; stroke-width: 6 }
+.seg.locked { stroke: color-mix(in oklab, var(--text-faint) 40%, transparent); stroke-dasharray: 2 13; stroke-width: 4 }
+.seg.dim { opacity: .12 }
+
+/* ---------------- 关卡节点 ---------------- */
+.node {
+  --node: 66px;
+  position: absolute; z-index: 3;
+  /* 定位锚点是「圆盘中心」：left 落在 x%，translate 拉回半宽，margin-top 抵掉圆盘半径。
+     这样路径线正好穿过圆盘中心，标签挂在下面，不参与对齐计算。 */
+  width: 176px; translate: -50% 0;
+  margin-top: calc(var(--node) / -2);
+  display: grid; justify-items: center; gap: 5px;
+  padding: 0; border: 0; background: transparent;
+  font: inherit; color: var(--text); cursor: pointer;
+  transition: opacity var(--dur), filter var(--dur);
+}
+.node.dim { opacity: .26; filter: saturate(.35) }
+.node-disc {
+  position: relative;
+  width: var(--node); height: var(--node);
+  display: grid; place-content: center;
+  border-radius: 50%;
   background: var(--surface);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 15%, transparent), var(--sh-1);
+  border: 2px solid var(--border-2);
+  box-shadow: var(--sh-2);
+  transition: transform var(--dur) var(--ease-out), border-color var(--dur-fast), box-shadow var(--dur-fast);
 }
-.lv-tile.locked {
-  cursor: not-allowed; color: var(--text-faint);
-  background: repeating-linear-gradient(135deg, var(--surface-2) 0 8px, var(--surface-3) 8px 16px);
+.node-emoji { font-size: calc(var(--node) * .42); line-height: 1 }
+.node-state {
+  position: absolute; right: -3px; bottom: -3px;
+  width: 22px; height: 22px; display: grid; place-content: center;
+  border-radius: 50%;
+  background: var(--surface); color: var(--text-faint);
+  border: 1px solid var(--border-2);
+  box-shadow: var(--sh-1);
+}
+
+.node.done .node-disc {
+  border-color: color-mix(in oklab, var(--ok) 55%, var(--border));
+  background: color-mix(in oklab, var(--ok) 8%, var(--surface));
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--ok) 10%, transparent), var(--sh-2);
+}
+.node.done .node-state { color: var(--ok); border-color: color-mix(in oklab, var(--ok) 40%, var(--border)); background: color-mix(in oklab, var(--ok) 12%, var(--surface)) }
+
+.node.current .node-disc {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 12%, var(--surface));
+  box-shadow: 0 0 0 5px color-mix(in oklab, var(--accent) 14%, transparent), var(--sh-3);
+}
+.node.current .node-state { color: var(--accent-2); border-color: var(--accent); background: color-mix(in oklab, var(--accent) 14%, var(--surface)) }
+
+.node.locked .node-disc {
+  border-color: var(--border-2); border-style: dashed;
+  background: color-mix(in oklab, var(--surface-3) 55%, var(--surface));
   box-shadow: none;
 }
+.node.locked .node-emoji { opacity: .5; filter: grayscale(1) }
+.node.locked .node-state { color: var(--text-faint) }
 
-.lv-tile-top { display: flex; align-items: center; gap: 6px }
-.lv-tile-no {
-  width: 21px; height: 21px; flex: 0 0 21px;
-  display: grid; place-content: center;
+/* 现在这一关：一圈呼吸的光环，是全图唯一的动效焦点 */
+.node-halo {
+  position: absolute; top: 0; left: 50%; translate: -50% 0;
+  width: calc(var(--node) + 26px); height: calc(var(--node) + 26px);
+  margin-top: -13px;
+  border-radius: 50%;
+  pointer-events: none;
+  border: 1.5px solid transparent;
+}
+.node.current .node-halo {
+  border-color: color-mix(in oklab, var(--accent) 45%, transparent);
+  animation: halo 2.6s var(--ease-in-out) infinite;
+}
+@keyframes halo {
+  0%, 100% { opacity: .5; scale: .96 }
+  50% { opacity: 0; scale: 1.12 }
+}
+@media (prefers-reduced-motion: reduce) {
+  .node.current .node-halo { animation: none; opacity: .5 }
+}
+
+.node:hover:not(.dim) .node-disc {
+  transform: translateY(-2px) scale(1.06);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 5px color-mix(in oklab, var(--accent) 13%, transparent), var(--sh-3);
+}
+.node:active:not(.dim) .node-disc { transform: scale(.98) }
+.node:focus-visible { outline: 0 }
+.node:focus-visible .node-disc { box-shadow: var(--ring), var(--sh-2) }
+
+.node-no {
+  position: absolute; top: -7px; left: calc(50% - var(--node) / 2 - 2px);
+  width: 20px; height: 20px; display: grid; place-content: center;
   border-radius: 50%; background: var(--surface-3);
   font-size: var(--fs-xs); font-weight: 700; color: var(--text-dim);
+  border: 1px solid var(--border);
 }
-.lv-tile.done .lv-tile-no { background: color-mix(in oklab, var(--ok) 15%, var(--surface)); color: var(--ok) }
-.lv-tile.current .lv-tile-no { background: color-mix(in oklab, var(--accent) 16%, var(--surface)); color: var(--accent-2) }
-.lv-tile-emoji { font-size: 14px; line-height: 1 }
-.lv-tile-state { margin-left: auto; color: var(--ok); display: inline-flex }
-.lv-tile.current .lv-tile-state { color: var(--accent-2) }
-.lv-tile.locked .lv-tile-state { color: var(--text-faint) }
+.node.done .node-no { background: var(--ok); color: #fff; border-color: transparent }
+.node.current .node-no { background: var(--accent); color: var(--on-accent); border-color: transparent }
 
-.lv-tile-title {
-  font-size: var(--fs-sm); font-weight: 620; line-height: 1.45;
+.node-body { display: grid; gap: 1px; justify-items: center; max-width: 176px }
+.node-label {
+  font-size: var(--fs-sm); font-weight: 620; line-height: 1.32; text-align: center;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-  min-height: calc(1.45em * 2);
+  padding: 0 2px;
 }
-.lv-tile-meta {
-  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
-  font-size: var(--fs-xs); color: var(--text-faint);
-}
-.lv-tile-meta .dot { opacity: .5 }
-.lv-tile-nodes { color: color-mix(in oklab, var(--purple) 80%, var(--text-faint)) }
-.lv-tile-flag {
-  font-size: var(--fs-xs); font-weight: 650; color: var(--accent-2);
-  display: inline-flex; align-items: center; gap: 4px;
-}
-.lv-tile-flag.muted { color: var(--text-faint); font-weight: 500 }
+.node.done .node-label { color: var(--text) }
+.node.locked .node-label { color: var(--text-faint); font-weight: 500 }
+.node-meta { font-size: 10.5px; color: var(--text-faint); white-space: nowrap }
+.node-meta .dot { opacity: .5; margin: 0 1px }
+.node.current .node-meta { color: var(--accent-2) }
 
-.outcome {
-  display: flex; align-items: flex-start; gap: 7px;
-  margin: 0; padding: var(--sp-3) var(--sp-4);
-  color: var(--text-dim); font-size: var(--fs-sm); line-height: 1.65;
-  border: 1px dashed var(--border-2); border-radius: var(--r-md);
+.node-now {
+  font-size: 10.5px; font-weight: 650; color: var(--on-accent);
+  padding: 1px 7px; border-radius: var(--r-pill);
+  background: var(--accent);
+  white-space: nowrap;
 }
-.outcome-ic { color: var(--purple); margin-top: 2px; flex: 0 0 auto }
 
-.board-foot { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding-top: var(--sp-2) }
-/* 页头右侧的「从零重做」：常驻可见，用危险色描边区分于普通操作，但不用实心红抢标题的视觉重量 */
-.board-reset { flex: 0 0 auto; color: var(--bad); border-color: color-mix(in oklab, var(--bad) 30%, var(--border)) }
-.board-reset:hover:not(:disabled) { background: color-mix(in oklab, var(--bad) 8%, transparent); border-color: var(--bad) }
-.board-reset:disabled { color: var(--text-faint); border-color: var(--border) }
+/* ---------------- 起终点地标 & 图例 ---------------- */
+.landmark {
+  position: absolute; z-index: 2; display: inline-flex; align-items: center; gap: 4px;
+  translate: -50% -50%; white-space: nowrap;
+  font-size: var(--fs-xs); font-weight: 650; letter-spacing: .04em;
+  color: var(--text-faint); pointer-events: none;
+}
+.landmark em { font-style: normal }
+.landmark.end.done { color: var(--ok) }
 
+/* 页脚：图例 + 一句提示。地图里不再叠浮层，节点不会被挡住 */
+.world-foot { display: flex; align-items: center; gap: var(--sp-3); padding: 0 var(--sp-2); min-height: 22px }
+.wl-legend { display: inline-flex; align-items: center; gap: var(--sp-3); font-size: 10.5px; color: var(--text-faint) }
+.wl-legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap }
+.wl-legend .lg { width: 8px; height: 8px; border-radius: 50%; display: inline-block }
+.wl-legend .lg.done { background: color-mix(in oklab, var(--ok) 70%, transparent) }
+.wl-legend .lg.current { background: var(--accent) }
+.wl-legend .lg.locked { background: var(--border-2) }
+.world-hint { font-size: 10.5px; color: var(--text-faint); white-space: nowrap }
+
+/* ---------------- 响应式：窗口矮/窄时收节点，不产生滚动条 ---------------- */
+@media (max-width: 980px) {
+  .hud-stack { display: none }
+  .hud-tagline { display: none }
+}
 @media (max-width: 760px) {
-  .board-head { flex-wrap: wrap }
-  .board-prog { flex: 1 1 100% }
-  .board-prog .micro { text-align: left }
-  .lv-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)) }
-  .lv-search { flex: 1 1 100%; min-width: 0 }
+  .world-page { padding: var(--sp-3) }
+  .hud { flex-wrap: wrap; min-height: 0 }
+  .hud-progress { flex: 1 1 100%; margin-left: 0 }
+  .hud-seg { order: 3 }
+  .node { --node: 54px; width: 138px }
+  .node-label { font-size: var(--fs-xs) }
+  .node-meta { display: none }
+  .world-hint { display: none }
+  .landmark { display: none }
+}
+@media (max-height: 620px) {
+  .node { --node: 52px; width: 130px }
+  .node-meta { display: none }
+  .node-label { font-size: var(--fs-xs) }
 }
 </style>

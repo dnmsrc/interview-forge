@@ -32,6 +32,7 @@ const nodesErr = ref('')
 
 const NAV = [
   { to: '/', title: '今日', icon: 'flame' },
+  { to: '/handwrite', title: '手写代码', icon: 'code' },
   { to: '/projects', title: '项目闯关', icon: 'zap' },
   { to: '/practice', title: '练习模式', icon: 'pen' },
   { to: '/exam', title: '闭卷考试', icon: 'timer' },

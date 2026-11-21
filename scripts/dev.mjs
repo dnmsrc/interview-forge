@@ -40,6 +40,10 @@ for (const a of argv) {
   if (a === '--own-data') { ownData = true; continue }
   if (a === '--preview') continue
   if (a.toLowerCase() === '--nosandbox') continue
+  // 窗口显示策略，避免启动时把全屏游戏顶出去（详见 src/main/index.ts 顶部注释）
+  if (a === '--hidden') { process.env.FORGE_WINDOW = 'hidden'; continue }
+  if (a === '--no-focus') { process.env.FORGE_NO_FOCUS = '1'; continue }
+  if (a === '--focus') { delete process.env.FORGE_NO_FOCUS; delete process.env.FORGE_WINDOW; continue }
   passthrough.push(a)
 }
 

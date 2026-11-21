@@ -11,7 +11,7 @@
  * 不引入 monaco / codemirror：关卡代码只有几十行，而重型编辑器会带来 worker、
  * 主题同步和首屏成本；教学场景里「一个页面立刻能打开」比自动补全更值钱。
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { highlightCode } from '../lib/highlight'
 
 const props = withDefaults(defineProps<{
@@ -19,20 +19,35 @@ const props = withDefaults(defineProps<{
   readonly?: boolean
   minHeight?: number
   /**
-   * 需要标红的行（运行时错误实际抛在哪一行）。
-   * 只有行号、没有文案：编辑器的叠层只负责「指出位置」，解释放在右侧结果面板里，
+   * 需要标出来的行。
+   *
+   * kind 区分「谁说的」：
+   * - `err`（默认）运行时报错真正抛在哪一行 —— 由判题内核的 V8 栈给出，确定；
+   * - `warn` 私教推断「这一行可能有问题」 —— 模型的说法，可能不准，所以配色和红不一样，
+   *   不能让用户以为编辑器在断言这里一定错了。
+   *
+   * 只有行号、没有文案：编辑器的叠层只负责「指出位置」，解释放在右下角的浮现层里，
    * 这样不会把气泡塞进代码中间挡住人改。
    */
-  marks?: { line: number }[]
+  marks?: { line: number; kind?: 'err' | 'warn' }[]
+  /**
+   * 整块框选：判据失败但报错位置在用户代码里没抛帧时（断言类的失败都是这样），
+   * 精确到行是猜的，精确到「块」是确定的——这一块就是这一步要写的东西。
+   * 于是整块描边 + 极淡底，配合右下角那条气泡说话。
+   */
+  block?: { from: number; to: number } | null
 }>(), {
   readonly: false,
   minHeight: 320,
-  marks: () => []
+  marks: () => [],
+  block: null
 })
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
   (e: 'run'): void
+  /** 鼠标进/出「被标出来的那块地方」——收起后的解释靠它重新浮上来 */
+  (e: 'hoverFlag', inside: boolean): void
 }>()
 
 const ta = ref<HTMLTextAreaElement | null>(null)
@@ -58,6 +73,35 @@ const lineCount = computed(() => Math.max(1, text.value.split('\n').length))
 const lineNumbers = computed(() => Array.from({ length: lineCount.value }, (_, i) => i + 1))
 /** 错误行集合：叠层与行号槽共用，Set 比每行 indexOf 快，也防止重复行号叠两层 */
 const errLines = computed(() => new Set((props.marks ?? []).map((m) => m.line)))
+/**
+ * 块级框选的归一化结果。
+ * 起止行都要夹到当前行数内：代码被删短之后，上一次的块不能画到墙外去。
+ */
+const blockRange = computed(() => {
+  const b = props.block
+  if (!b) return null
+  const max = lineCount.value
+  const from = Math.max(1, Math.min(b.from, max))
+  const to = Math.max(from, Math.min(b.to, max))
+  return { from, to, count: to - from + 1, whole: from === 1 && to === max }
+})
+
+/**
+ * 浮现层该贴在哪一行。
+ *
+ * 判据说「这里不对」时，说话的气泡最好就在那一行旁边——固定在右下角会让
+ * 人还要拿行号去对屏幕。所以把「第一处问题」的行位置算出来交给 slot：
+ * 优先精确行（运行时给的），退一步用整块框选的顶行。
+ */
+const editEl = ref<HTMLElement | null>(null)
+const boxH = ref(0)
+const asideTop = computed<number | null>(() => {
+  const marked = (props.marks ?? []).map((m) => m.line)
+  const line = marked.length ? Math.min(...marked) : blockRange.value?.from
+  if (!line) return null
+  const y = padTop.value + (line - 1) * lineH.value - scrollTop.value + lineH.value
+  return Math.max(6, Math.min(y, (boxH.value || 360) - 170))
+})
 /** 末尾补一个换行：让「最后一行为空」也占住一行高度，否则叠层比 textarea 少一行 */
 const highlighted = computed(() => `${highlightCode(text.value, 'js')}\n`)
 
@@ -307,7 +351,49 @@ onMounted(() => {
     syncScroll()
   }
   syncCaret()
+  // 浮现层要按容器高度把位置夹在编辑器里面，窗口/布局一变就得重算
+  if (editEl.value) {
+    boxH.value = editEl.value.clientHeight
+    ro = new ResizeObserver(() => { boxH.value = editEl.value?.clientHeight ?? 0 })
+    ro.observe(editEl.value)
+  }
 })
+
+let ro: ResizeObserver | null = null
+onBeforeUnmount(() => { ro?.disconnect() })
+
+/**
+ * 鼠标划过时，看它是不是落在「被标出来的那几行」上。
+ *
+ * 泡泡关掉之后，人可能只是想先把代码看清楚；等他回头想看，多半是把鼠标移到红框上。
+ * 所以这里只报「进/出」两种状态，不在每次移动时抛事件。
+ *
+ * 判断不靠「行号换算」而靠实测叠层矩形：叠层本来就在屏幕上、位置由滚动同步维护，
+ * 拿它的 getBoundingClientRect 去比是最不容易差一行的做法（换算要同时踩准
+ * 内边距、行高、滚动和边框，任何一处差半像素就会漏掉一行）。
+ */
+let hoverInside = false
+function onPointerMove(e: PointerEvent) {
+  const box = editEl.value
+  let inside = false
+  if (box) {
+    const hit = (el: Element) => {
+      const r = el.getBoundingClientRect()
+      return e.clientY >= r.top && e.clientY <= r.bottom
+    }
+    const blk = box.querySelector('.ce-block')
+    if (blk && hit(blk)) inside = true
+    if (!inside) {
+      for (const band of box.querySelectorAll('.ce-band.err')) {
+        if (hit(band)) { inside = true; break }
+      }
+    }
+  }
+  if (inside !== hoverInside) {
+    hoverInside = inside
+    emit('hoverFlag', inside)
+  }
+}
 </script>
 
 <template>
@@ -322,12 +408,18 @@ onMounted(() => {
       </div>
     </div>
 
-    <div class="ce-edit" @click="focusEditor">
+    <div ref="editEl" class="ce-edit" @click="focusEditor" @pointermove="onPointerMove">
       <!-- 行高亮叠层 + 语法高亮叠层：都在 textarea 下面，纯视觉、不接管鼠标事件 -->
       <div class="ce-overlay" aria-hidden="true">
         <div class="ce-bands" :style="{ transform: `translateY(${-scrollTop}px)` }">
           <span v-if="selRange" class="ce-band sel" :style="bandStyle(selRange[0], selRange[1] - selRange[0] + 1)" />
-          <span v-for="m in marks" :key="'err' + m.line" class="ce-band err" :style="bandStyle(m.line)" />
+          <!-- 整块框选画在行标记下面：它说的是「这一块还没接通」，比单行的红轻一档 -->
+          <span
+            v-if="blockRange"
+            class="ce-block" :class="{ whole: blockRange.whole }"
+            :style="bandStyle(blockRange.from, blockRange.count)"
+          />
+          <span v-for="m in marks" :key="'mk' + m.line + (m.kind ?? 'err')" class="ce-band" :class="m.kind === 'warn' ? 'warn' : 'err'" :style="bandStyle(m.line)" />
           <span class="ce-band cur" :style="bandStyle(caretLine)" />
         </div>
         <pre
@@ -355,6 +447,8 @@ onMounted(() => {
         @select="syncCaret"
         @focus="syncCaret"
       />
+      <!-- 浮现层：脱离布局流，浮在编辑器右下角。判据的结论从这里说话，不挤占代码的宽度 -->
+      <div class="ce-aside"><slot name="aside" :top="asideTop" /></div>
     </div>
   </div>
 </template>
@@ -407,8 +501,48 @@ onMounted(() => {
 /* 出错行：淡红底 + 左缘实条。用 --bad 的半透明混合而不是纯色，
    叠在语法高亮上不盖住 token 颜色（叠层在 textarea 下面，文字仍是高亮层的） */
 .ce-band.err {
-  background: color-mix(in oklab, var(--bad) 13%, transparent);
+  background: color-mix(in oklab, var(--bad) 12%, transparent);
   box-shadow: inset 2px 0 0 var(--bad);
+  /* 行底一道红波浪：IDE 里「这里有错」最省字的说法。SVG 平铺成波浪线，
+     贴在行底部 4px，不压住文字（svg 里的 stroke 只占这条带） */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4'%3E%3Cpath d='M0 3 Q2 0.6 4 2 T8 2' fill='none' stroke='%23e5484d' stroke-width='1.2' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-position: left bottom -1px;
+  background-size: 8px 4px;
+}
+/* 整块框选：这一步要写的那一整块。线条比单行细一档、底色更淡，
+   因为它说的是「范围」而不是「这里一定有错」 */
+.ce-block {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: block;
+  border-radius: 3px;
+  background: color-mix(in oklab, var(--bad) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--bad) 22%, transparent);
+  pointer-events: none;
+}
+/* 整份代码都要重写时（比如整个函数就一行），框里外没区别，只留左缘一条 */
+.ce-block.whole {
+  background: color-mix(in oklab, var(--bad) 3%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in oklab, var(--bad) 45%, transparent);
+}
+
+.ce-aside {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  /* 这一层只是「浮起来」的坐标系，本身不能挡住输入；里面的气泡自己收鼠标事件 */
+  pointer-events: none;
+}
+.ce-aside:empty { display: none }
+/* 私教推断的行：琥珀色 + 虚线左缘。故意和上面那条红分开——
+   「内核说这里抛错了」和「模型觉得这行可能有问题」不是同一句话，
+   用同一种红色等于把猜测包装成了事实。 */
+.ce-band.warn {
+  background: color-mix(in oklab, var(--warn, #d08700) 11%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in oklab, var(--warn, #d08700) 65%, transparent);
+  border-left: 1px dashed color-mix(in oklab, var(--warn, #d08700) 70%, transparent);
 }
 
 /* 高亮层：与 textarea 的字号/行高/内边距/空白完全一致，否则会错行 */

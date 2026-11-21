@@ -115,6 +115,103 @@ export interface DraftOutcome {
   repaired?: string[]          // 自动补写过的内容（tail-sections / ai-complete:xxx）
 }
 
+/**
+ * 手写代码卡片上的标签。只有两个维度，且都是受控枚举，直接对齐知识图谱。
+ *
+ * stack 用知识图谱节点的 stack 字面量（vue / js / mysql …），回答「这是哪个技术的题」；
+ * topic 用节点的 topic 字面量（reactivity / scheduler …），回答「考这个技术的哪个主题」。
+ *
+ * 为什么不允许作者自由写标签：这套标签是要拿来做筛选的。一旦允许随手写
+ * 「Proxy 拦截与懒代理」这种句子，就既筛选不了、也没人看得懂。
+ * 只接受枚举，新增标签 = 在设计表里登记一行，不是每道题现编一个词。
+ */
+export interface HandWriteTag {
+  /** 受控枚举值，与知识图谱节点上 stack / topic 字段同一个字面量 */
+  id: string
+  /** 人话标签：Vue / JavaScript / 响应式 / 调度 */
+  label: string
+  /** 维度。stack 是「哪个技术」，topic 是「考哪个主题」，决定卡片上的颜色 */
+  kind: 'stack' | 'topic'
+}
+
+/**
+ * 手写代码（content/handwrite/*.json 的运行时视图）。
+ *
+ * 和项目闯关刻意分开：项目是「搭一个能跑的东西」，手写题是「一段代码从空白写到能讲清」，
+ * 所以卡片上要的不是关卡清单，而是「这道题一共几关、我到第几关了」。
+ * 目前只有第一道题，关卡层还没落地（doneCount 恒为 0）。
+ */
+export interface HandWriteCard {
+  id: string
+  /** 大类 fe/be/cs/ai/eng，与知识图谱 domain 同一套；筛选页按它分栏 */
+  domain: string
+  title: string
+  /** 这道题的实现出自哪个系统，如「Vue 3 响应式系统」。卡片上以「出自 …」打头 */
+  source: string
+  /** 一句话说清要手写什么。不写步骤流水账——步骤是关卡的事 */
+  tagline: string
+  /** 难度 1-5，对应前端的 DIFF_LABEL */
+  difficulty: number
+  levelCount: number
+  doneCount: number
+  tags: HandWriteTag[]
+  started: boolean; finished: boolean
+}
+
+/**
+ * 一道手写题里的一关。
+ *
+ * 字段刻意和 HandWriteCard 对齐：卡片上有的三样东西——「写什么」「挂到图谱哪一节」「到哪了」，
+ * 关卡上也必须有。level 不是只有标题的目录项，否则地图上九个点全是空壳。
+ */
+/** 关卡挂到的知识图谱节点：地图上点一下就能跳到图谱里那一节，标签才算真的有用 */
+export interface HandWriteNodeRef {
+  /** 图谱节点 id（如 fe.vue.reactivity.proxify）；图鉴里能直接定位到它 */
+  id: string
+  /** 节点标题，长，放在情报面板里；地图上不放，免得九张站牌糊成一片 */
+  title: string
+}
+
+export interface HandWriteLevel {
+  id: string
+  title: string
+  /**
+   * 两个字的动作名（拦截 / 记账 / 唤醒 …）。
+   *
+   * 九关合起来是一条链路，每一关只负责链路上一个动作——地图的站牌和关卡页的
+   * 轨道都用这个词定位「我现在站在链路的哪一段」。它不是分类标签：标签可以随便贴，
+   * 动作名必须能对上这一关真正写的那件事，所以内容里逐关手写，不自动截标题。
+   */
+  short: string
+  /** 这关要写什么、在整条链路里起什么作用 */
+  summary: string
+  /** 这关对着图谱里的哪几节课。可以是 0 个（还没接上图谱），也可以几关共用一个节点——那是事实 */
+  nodes: HandWriteNodeRef[]
+  /** 这关要动手做的几步。steps.length 就是「这关几步」 */
+  steps: string[]
+  /** 在整道题里的序号，从 1 开始；地图用它标注路径顺序 */
+  index: number
+  /** 这一关是否已经写完。判题跑在项目闯关里（详情里的 projectId），完成状态由那边给 */
+  done: boolean
+  /** 这关一共几步。接了项目闯关时取那边的校验阶段数，否则取内容里的 steps 条数 */
+  stepCount: number
+  /** 已通过几步（项目那边通过过的阶段数）。没跑过测试就是 0 */
+  doneSteps: number
+  /** 前置关是否都过了。项目那边的同一套判定，确保「能不能进」只有一个说法 */
+  unlocked: boolean
+}
+
+/** 手写题详情页：整题信息 + 关卡清单。地图用 levels 铺路径 */
+export interface HandWriteDetail extends HandWriteCard {
+  levels: HandWriteLevel[]
+  /**
+   * 这道题的关卡实际跑在哪个项目闯关里（content/projects 的 id）。
+   * 有它，点「进入这一关」就是进那个项目的同一关，判题、阶段进度、草稿全部共用一份；
+   * 没有它（内容里没写 project），这题只有一张地图，进不了关——不假装能进。
+   */
+  projectId: string | null
+}
+
 /** 项目闯关（content/projects/*.json 的运行时视图）。关卡代码与测试都在主进程，前端只拿结果。 */
 export interface ProjectCard {
   id: string
@@ -165,12 +262,56 @@ export interface ProjectThinking { title: string; md: string }
 /** 单词卡：本关会碰到的陌生 API（Proxy / Reflect / WeakMap…），讲到能用为止 */
 export interface ProjectVocab { term: string; md: string }
 /**
+ * 进关第一屏：先让人撞见「没有响应式」的麻烦，再给工具。
+ *
+ * 手写关卡原本一进去就是编辑器 + 第 1 步，等于「直接开写 Proxy」。
+ * 但人并不知道自己为什么要写它——那个坏掉的页面从没出现在他眼前，
+ * 于是「拦截」只是为了通过测试，不是为了解决他见过的麻烦。
+ *
+ * 这一屏只干三件事，顺序不能换：
+ *   1) 摆一个坏掉的场景（数据改了，视图没变，两边就摆在同一个屏上）；
+ *   2) 先问他「你会怎么修」，答案不立刻给；
+ *   3) 把最朴素的办法一层层逼死，最后逼到「需要一层替身」——Proxy 是被问题选中的。
+ */
+export interface ProjectPrelude {
+  /** 一屏只回答一个问题。这句话就是这一屏的标题 */
+  question: string
+  /** 坏掉的场景：一段代码 + 它跑出来的现象（数据和视图对不上） */
+  scene: {
+    /**
+     * 右侧对照区的抬头。默认「同一时刻，两个地方」—— 那是响应式那九关的说法
+     * （数据在变量里、页面在视图里）。换成「两种写法」「两层」的关卡得自己说清楚，
+     * 不然抬头和下面两行对不上。
+     */
+    title?: string
+    code: string
+    /** 右侧「页面」上的值：stale=true 标红，tag 写它到底怎么了（默认「没跟上」） */
+    view: { label: string; value: string; stale?: boolean; tag?: string }[]
+    /** 一句话点破，别写成段落 */
+    note?: string
+  }
+  /** 先问，不急着答。一两条就够，多了变成测验 */
+  ask: string[]
+  /**
+   * 折叠标题：「这条路怎么一步步逼到 ___」。
+   * 每关的落点不一样（第 1 关是 Proxy，第 6 关是清旧账），写死一句就会在别的关上说错话；
+   * 内容侧不填时用一个中性说法，不假装通用。
+   */
+  route?: string
+  /** 一层层逼近：每条是「一个办法」+「它死在哪」。最后一条才通向本关的做法 */
+  approach: { idea: string; flaw: string }[]
+  /** 落点：所以这一关从哪开始 */
+  landing: string
+}
+/**
  * 一个可独立跑测试的阶段。整关由若干阶段递进组成：
  * 每写完一步就能跑一次，绿了再进下一步；不是等到最后才知道对错。
  */
 export interface ProjectStage {
   n: number
   title: string
+  /** 一句话：这一步要回答的问题。摆在标题下面，不用点开抽屉就知道现在在解决什么 */
+  aim?: string
   /** 这一步我怎么想（为什么要现在做它） */
   think: string
   /** 步骤提示：说清要做什么，不给完整代码 */
@@ -180,6 +321,29 @@ export interface ProjectStage {
   code: string | null
   /** 这一步有几个检查点（只给个数，测试源码留在主进程） */
   caseCount: number
+  /**
+   * 这一步的验收条件：每个检查点的一句名字，如「对象是副本：改副本不影响原对象」。
+   *
+   * 只给名字不给断言源码——名字本来就是这一步的规格（输入 → 预期），它让还没动笔的人
+   * 知道自己要满足什么；断言那几行是答案的一部分，留在主进程。
+   */
+  cases: string[]
+}
+/**
+ * 这一关讲透的知识点（详情页与知识抽屉的联结点）。
+ *
+ * 只带三样：id 给抽屉/图谱用，stackLabel/topicLabel 是「Vue / 响应式」这类大类标签，
+ * title 是图谱里的细标题。详情页把大类摆在前面——细标题（「Proxy 拦截与懒代理」）
+ * 单独拿出来当标签没人看得懂，但作为点进知识点的入口是准确的。
+ */
+export interface ProjectNodeRef {
+  id: string
+  /** 技术栈大类的中文名（Vue / JavaScript …），来自 shared/tag-labels 的受控表 */
+  stackLabel: string
+  /** 主题大类的中文名（响应式 / 调度 …） */
+  topicLabel: string
+  /** 知识图谱里的节点标题 */
+  title: string
 }
 export interface ProjectLevelCard {
   id: string; title: string; emoji: string; index: number
@@ -188,11 +352,15 @@ export interface ProjectLevelCard {
   hints: string[]; concepts: ProjectConcept[]; xp: number
   /** 思维链（v3 关卡才有；旧的 TODO 填空式关卡为空数组） */
   thinking: ProjectThinking[]
+  /** 进关第一屏：先看它怎么坏，再动笔。没有就是老关卡，直接进编辑器 */
+  prelude: ProjectPrelude | null
   /**
    * 这一关讲透、并在检查点里验证的知识点 id（知识图谱节点）。
    * 不是标签：覆盖统计与章节分组都靠它；构建时校验 id 必须存在于图谱。
    */
   nodes: string[]
+  /** 同 nodes，但每条带上大类标签与中文标题：详情页「前置准备」直接用它，不再查一遍图谱 */
+  nodeCards: ProjectNodeRef[]
   /**
    * 关卡所属章节（由 nodes 的首个知识点 topic 推出）：同一 topic 的关卡排在同一个网格里。
    * 没有映射的老关卡为 null，前端归入「主线」。
@@ -225,6 +393,46 @@ export interface ProjectDetail extends ProjectCard {
   /** 这个项目收编的知识点 / 全书目标知识点总数，给页头「覆盖」一个进度 */
   coverage: { covered: number; total: number; ratio: number }
 }
+/**
+ * 用户代码的诊断：由 shared/code-diagnose.mjs 生成，主进程判题时挂在 error 上。
+ *
+ * 它只回答「代码本身出了什么问题」，不回答「题目要求哪条没满足」——后者是判据的事。
+ * 分开的理由：人看到「你写的这不是函数」和「这一条要求还没做到」时，下一步动作完全不同。
+ */
+export interface CodeDiag {
+  /** code = 用户代码的问题；tests = 关卡内容自己写坏了（要让作者修，不是用户改） */
+  source: 'code' | 'tests'
+  /** syntax = 编译不过；runtime = 能跑但抛错 */
+  kind: 'syntax' | 'runtime'
+  /** 一句话结论，如「第 2 行第 12 列是中文标点「，」，JS 不认」 */
+  title: string
+  /** 为什么引擎会这么理解（把 V8 的原话翻成人话） */
+  reason?: string
+  /** 怎么改：具体到「把 A 换成 B」，不能是「检查语法」这种空话 */
+  fix?: string
+  /** 用户代码里的行号（1-based） */
+  line?: number
+  /** 列号（1-based）；只有自己扫描出来的位置才有，V8 的语法错误不带列 */
+  col?: number
+  /** 出错那一行的原文，气泡里直接展示，不用人去数行 */
+  snippet?: string
+}
+
+/**
+ * 「语法没错，但写法不是你想的」。
+ *
+ * 这类问题编译能过、V8 永远不会报，只在判据跑红时作为嫌疑提出来，
+ * 所以措辞是「最可能是这里」，不是「这里一定错了」。
+ */
+export interface CodeTrap {
+  kind: string
+  /** 用户代码里的行号：能直接标到编辑器那一行 */
+  line: number
+  title: string
+  reason: string
+  fix: string
+}
+
 export interface ProjectRunCase { name: string; ok: boolean; message: string
   /**
    * 这条检查点失败时，用户代码里的行号（执行内核从 V8 错误栈的 level-code.js:N 取出）。
@@ -239,6 +447,14 @@ export interface ProjectRunCase { name: string; ok: boolean; message: string
    * 内容里逐条写，避免把「期望/实际」留成用户看不懂的原始值。
    */
   diag?: string
+  /**
+   * `message` 是运行时错误原文时（用户代码在断言里自己抛了错），它的中文诊断。
+   *
+   * 和 diag 并存、各说一半：diag 是内容作者的判断（「你可能漏了数组分支」），
+   * codeDiag 是引擎事实的翻译（「你在 undefined 上读了属性 b」）。
+   * 没有 diag 时它是唯一的线索；有 diag 时它负责把英文原文换成能读的话。
+   */
+  codeDiag?: { kind: 'syntax' | 'runtime'; title: string; reason?: string; fix?: string }
 }
 /** 某个阶段的执行结果：前端据此点亮阶段进度条、「这一步已通过」标记 */
 export interface ProjectStageRun {
@@ -270,7 +486,16 @@ export interface ProjectRunResult {
    */
   answerReady: boolean
   logs: { level: string; text: string }[]
-  error: { message: string; stack: string; line?: number } | null
+  /**
+   * 代码整体没跑起来时的那一个异常（语法错误、顶层抛错、超时）。
+   * diag 是它的中文诊断；为空说明这类错没被规则覆盖，前端只能显示原话。
+   */
+  error: { name?: string; message: string; stack: string; line?: number; diag?: CodeDiag | null } | null
+  /**
+   * 「语法没错、但写法不是你想的」的嫌疑，只在判据跑红且代码本身能跑时给出。
+   * 和 error 互斥：代码都没跑起来，说写法是噪音。
+   */
+  traps?: CodeTrap[]
   ms: number
   attempts: number
   /** 本次实际发放的 XP；重做已通关的关卡为 0（不重复给奖） */
@@ -320,6 +545,7 @@ export const API_METHODS: Record<string, string[]> = {
   settings: ['all', 'get', 'set'],
   game: ['overview', 'badges', 'events', 'drainEvents', 'bosses', 'chapters', 'reportExplorer'],
   project: ['list', 'detail', 'run', 'saveDraft', 'resetLevel', 'revertLevel', 'stepAnswer', 'diagnose', 'resetAll', 'coverage'],
+  handwrite: ['list', 'detail'],
   progress: ['summary', 'resetAll']
 }
 
@@ -533,6 +759,12 @@ export interface ForgeApi {
      * 口径与 scripts/project-coverage.mjs 共用 src/shared/project-coverage.mjs。
      */
     coverage(): Promise<ProjectCoverage>
+  }
+  /** 手写代码：筛选页的卡片墙 + 点进去的关卡地图（详情页） */
+  handwrite: {
+    list(): Promise<HandWriteCard[]>
+    /** 一道题的详情：整题信息 + 关卡清单。题不存在时返回 null，不抛异常 */
+    detail(id: string): Promise<HandWriteDetail | null>
   }
   /** 学习进度总账：设置页「从零开始」用它列清单、清空后回报清掉了什么 */
   progress: {

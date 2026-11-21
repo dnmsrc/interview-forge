@@ -4,10 +4,14 @@ import { useRoute, useRouter } from 'vue-router'
 import type { ProjectDetail, ProjectDiag, ProjectLevelCard, ProjectRunResult, ProjectStage, ProjectStageRun } from '@shared/api'
 import CodeEditor from '../components/CodeEditor.vue'
 import CelebrationModal from '../components/CelebrationModal.vue'
+import DiffModal from '../components/DiffModal.vue'
+import StuckCoach from '../components/StuckCoach.vue'
 import Icon from '../components/Icon.vue'
 import { dialog, renderMd, toast } from '../lib/ui'
+import { diffLines } from '../lib/diff'
 import { highlightCode } from '../lib/highlight'
 import { ipc } from '../lib/ipc'
+import { levelStart } from '../lib/start-code'
 import { useGameStore } from '../game-store'
 
 /**
@@ -56,6 +60,12 @@ const editorRef = ref<{ focusTodo: (todo: string) => void; focusLine: (line: num
 const level = computed<ProjectLevelCard | null>(
   () => detail.value?.levels.find((l) => l.id === levelId.value) ?? null
 )
+/**
+ * 这一关编辑器该从哪份代码开始：自己草稿优先，没有就可能是上一关通过时写的那份。
+ * 以前这里处处直接用 level.draft，于是「接着上一关写」的关卡（深拷贝第 2 关）
+ * 一进来就是内容里抄的那份参考解，人自己刚通过的实现反而看不见。
+ */
+const levelSt = computed(() => (level.value ? levelStart(detail.value, level.value) : null))
 const levelCount = computed(() => detail.value?.levelCount ?? 0)
 const isDone = computed(() => !!level.value?.done || passedNow.value)
 const solution = computed(() => result.value?.solution ?? level.value?.solution ?? null)
@@ -264,7 +274,7 @@ const viewRan = computed(() => snapOf(viewN.value)?.ran === true)
 /** 代码和「这一步开始时的样子」逐字相同 → 还没动笔 */
 const viewUntouched = computed(() => {
   const s = snapOf(viewN.value)
-  const base = s ? s.start : (loadedStageSeed.value || level.value?.skeleton || '')
+  const base = s ? s.start : (loadedStageSeed.value || levelSt.value?.code || level.value?.skeleton || '')
   return squashWs(code.value) === squashWs(base)
 })
 /** 跑测试时交给主进程的基线：这一步从哪份代码开始的 */
@@ -297,7 +307,7 @@ function stashCurrent(): void {
  * 给他骨架等于把前面的实现吞掉；给他参考代码等于直接抄。
  */
 function seedFor(idx: number): string {
-  if (idx === progressStage.value && level.value?.draft) return level.value.draft
+  if (idx === progressStage.value && level.value?.draft) return levelSt.value?.code ?? level.value.draft
   return startSeedFor(idx)
 }
 
@@ -314,7 +324,8 @@ function startSeedFor(idx: number): string {
     const s = snapOf(stages.value[k].n)
     if (s?.code) return s.code
   }
-  return level.value?.skeleton ?? ''
+  // 第 1 步的起点：可能是上一关通过时写的那份代码（深拷贝第 2 关就是），不一定是本关骨架
+  return levelSt.value?.code ?? level.value?.skeleton ?? ''
 }
 
 /**
@@ -400,8 +411,13 @@ const ANSWER_AFTER = 3
 const stuckStep = computed<number | null>(() => {
   if (result.value) {
     if (result.value.passed) return null
-    const sg = (result.value.stages ?? []).find((s) => s.n === viewN.value && !s.ok && !s.skipped)
-    return sg?.n ?? null
+    const stages = result.value.stages ?? []
+    const onView = stages.find((s) => s.n === viewN.value && !s.ok && !s.skipped)
+    if (onView) return onView.n
+    // 串行判定下，当前步可能因「前面某步红了」而 skipped —— 真正卡住的是那一步。
+    // 早先这里只认「当前步自己的红」，于是站第 2 步、第 1 步红了时 stuckStep 是 null，
+    // 失败计数读出来永远是 0，看答案按钮永远不亮：人只会一遍遍点「下一步」。
+    return stages.find((s) => !s.ok && !s.skipped)?.n ?? null
   }
   if (!staged.value || !level.value?.unlocked) return null
   return stages.value[currentStage.value]?.n ?? null
@@ -416,6 +432,21 @@ function failsOf(n: number): number {
 }
 
 const stuckFails = computed(() => (stuckStep.value == null ? 0 : failsOf(stuckStep.value)))
+
+/**
+ * 三档递进：1 次给红字 / 2 次让私教指到行 / 3 次给这一段的正确写法与 diff。
+ *
+ * 门槛写在这里而不是散在模板里，因为「几档对应哪些按钮」是这个页面唯一的进度约定，
+ * 之前它散在四五个 v-if 里，结果两处用不同的 step 取值（stuckStep vs viewN），
+ * 于是红的是前面一步时，答案按钮永远不亮 —— 人只能一遍遍点「下一步」。
+ */
+const COACH_AFTER = 2
+const hintMode = computed<'text' | 'ai' | 'diff'>(() => {
+  const n = redFails.value
+  if (n >= ANSWER_AFTER) return 'diff'
+  if (n >= COACH_AFTER) return 'ai'
+  return 'text'
+})
 /**
  * 本次真正红的那一步。
  *
@@ -447,12 +478,20 @@ const stuckAnswered = computed(() => stuckStep.value != null && (level.value?.an
  * 少掉「自己找出来」的那一下；同一步红满 3 次，才说明确实卡在这个坑里。
  * 记账挂在「红的那一步」上，所以「把前面的步改坏了」也能攒够 3 次。
  */
+/**
+ * 代码整体没跑起来时，该标/该跳的那一行。
+ *
+ * 优先用诊断给的行：语法错误时 V8 报的是「它发现问题的地方」（常是文件末尾），
+ * 诊断层自己扫出来的位置才是真正漏写括号/引号的那一行。
+ */
+const errLineOf = computed<number | null>(() => result.value?.error?.diag?.line ?? result.value?.error?.line ?? null)
+
 const errLines = computed<number[]>(() => {
   const run = redRun.value
   if (!run || redFails.value < ANSWER_AFTER) return []
   const lines = new Set<number>()
   for (const c of run.cases) if (!c.ok && typeof c.line === 'number') lines.add(c.line)
-  if (typeof result.value?.error?.line === 'number') lines.add(result.value.error.line)
+  if (typeof errLineOf.value === 'number') lines.add(errLineOf.value)
   return [...lines].sort((a, b) => a - b)
 })
 
@@ -467,6 +506,22 @@ const errMarks = computed(() => {
   if (viewingPast.value) return []
   return errLines.value.map((line) => ({ line }))
 })
+
+/**
+ * 私教指出的行：琥珀色虚线，和内核的真红分开。
+ *
+ * 为什么不干脆用同一种红：内核的红是「运行时真的在这一行抛了错」，模型的红是「我猜这行有问题」。
+ * 两者用同一种颜色，等于把猜测包装成事实——小模型实测会把对的写说成错的。
+ * 所以它只是「可点跳转的参考」，敢标出来是因为它旁边写着「私教推断」。
+ */
+const aiMarks = computed(() => {
+  const d = diag.value
+  if (!d || viewingPast.value) return []
+  return d.hints.map((h) => ({ line: h.line, kind: 'warn' as const }))
+})
+
+/** 交给编辑器的一组标记：内核真红在前，私教推断在后 */
+const editorMarks = computed(() => [...errMarks.value, ...aiMarks.value])
 
 /**
  * 标红之后把视野带到那几行：错误常常在屏幕外（第 18 行、编辑器只显示到第 17 行），
@@ -496,9 +551,10 @@ const diag = ref<ProjectDiag | null>(null)
 const diagBusy = ref(false)
 const diagErr = ref('')
 async function askAiDiagnose(role?: 'strong'): Promise<void> {
-  // 交给服务端的是「代码属于哪一步」，不是「红在第几步」：AI 看的是整份代码，
-  // 用当前这一步的要求描述它更贴；红在哪一步已经由失败检查点的名字说清楚了。
-  const n = viewN.value || stuckStep.value
+  // 交给服务端的是「哪一步的失败」，优先用真正红的那一步：
+  // 站在第 2 步、第 1 步红了时，第 2 步的 cases 是空的（skipped），
+  // 拿它去问会得到一句「没有失败信息」的回答。
+  const n = redStepN.value ?? viewN.value ?? stuckStep.value
   if (n == null || diagBusy.value) return
   diagBusy.value = true
   diagErr.value = ''
@@ -516,9 +572,37 @@ async function askAiDiagnose(role?: 'strong'): Promise<void> {
   }
 }
 
+/**
+ * 第二次失败就自动请私教看一次。
+ *
+ * 用户的原话：「第二次错误时，你应该直接在编辑器中提示缺少什么，或者哪儿的语法错误」——
+ * 重点是**自动**。还要他自己找到按钮再点，那就不叫「直接提示」。
+ *
+ * 只在「档位刚跨过 2」且还没拿到结论时发一次：同一次失败反复跑测试不重复烧模型，
+ * 拿到结论后换一档（3 次）也不会再自动发（那时该看 diff，不是再问一遍）。
+ */
+const autoDiagKey = ref('')
+watch([hintMode, redStepN, redFails], () => {
+  if (hintMode.value === 'text') return
+  if (diag.value || diagBusy.value || diagErr.value) return
+  if (!level.value?.unlocked || viewingPast.value || !result.value) return
+  const key = `${redStepN.value}:${redFails.value}`
+  if (autoDiagKey.value === key) return
+  autoDiagKey.value = key
+  void askAiDiagnose()
+})
+
 const answer = ref<{ step: number; code: string } | null>(null)
 const answerOpen = ref(false)
 const answerLoading = ref(false)
+
+/**
+ * 左「我的代码」／右「这一步写完之后」的逐行对齐。
+ *
+ * 用「这一刻编辑器里的代码」而不是「推进时的快照」：用户改到一半点开对比，
+ * 想看的就是现在这份和自己目标的差距，拿旧快照等于给他看一份不是他的手稿。
+ */
+const answerDiff = computed(() => (answer.value ? diffLines(code.value, answer.value.code) : []))
 
 async function revealAnswer(): Promise<void> {
   const n = stuckStep.value
@@ -545,9 +629,35 @@ function fillAnswer(): void {
   toast.ok('已填入编辑器。点「下一步」——绿了你也就知道这几行为什么对了')
 }
 
+/** 弹窗里的「整段填入」：填完顺手把弹窗收起来，不然它挡着编辑器 */
+function applyAnswerAndClose(): void {
+  fillAnswer()
+  closeAnswer()
+}
+
+/** 点 diff 里的某一行：跳到编辑器对应位置，边看边改 */
+function onDiffJump(line: number): void {
+  closeAnswer()
+  void nextTick(() => jumpToLine(line))
+}
+
 function closeAnswer(): void {
   answerOpen.value = false
 }
+
+/**
+ * 第三次失败：直接把对比弹窗打开，不再要人去找按钮。
+ *
+ * 用户的诉求是「第三次就该给答案，还要能看见我到底哪一步错了」——
+ * 兜底藏在「再点一个按钮」后面，等于把「我放弃了」这个动作又推给他一次。
+ * 放行仍然在服务端（它自己重新数一遍失败次数），这里只是把入口提前。
+ */
+watch([hintMode, redStepN], () => {
+  if (hintMode.value !== 'diff') return
+  if (answer.value || answerOpen.value || answerLoading.value) return
+  if (!level.value?.unlocked || viewingPast.value || !result.value) return
+  void revealAnswer()
+})
 
 /** 结果的阶段分组：staged 关卡按阶段展示，老关卡退化成一条 */
 const resultStages = computed(() => {
@@ -571,6 +681,17 @@ const nowRun = computed(() => (result.value?.stages ?? []).find((s) => s.n === v
 const resultStagesNow = computed(() => resultStages.value.filter((sg) => sg.n === viewN.value))
 /** 这一步自己的失败检查点个数（不是整关的） */
 const viewFailCount = computed(() => (nowRun.value?.cases ?? []).filter((c) => !c.ok).length)
+/**
+ * 当前这一步每条验收的落点：true 过 / false 没过 / undefined 还没跑。
+ *
+ * 数据只来自「这次跑测试」，和下面的结果面板同一个来源，没跑过就不猜。
+ * 这一步还没动笔时整排不标——铺一排红叉会让人以为自己做错了，而不是「还没开始」。
+ */
+const nowCaseMarks = computed<(boolean | undefined)[]>(() => {
+  const sg = resultStagesNow.value[0]
+  if (!sg || sg.skipped || isPendingStage(sg)) return []
+  return sg.cases.map((c) => c.ok)
+})
 
 /**
  * 本次跑测试时这一步实际跑了但没过。
@@ -768,6 +889,25 @@ async function load() {
        * （草稿本来就是上一次写这一关时的内容）。
        */
       stepSnaps.value = readSnaps()
+      /**
+       * 起点从「本关骨架」换成了「上一关通过时写的那份」：旧的骨架快照作废。
+       *
+       * 每步快照是上一次来做时的本地内容。上一版这一关的起点是骨架，
+       * 快照里那份「原样没动的骨架」只代表「我上次打开过」——留着它会把起点顶回骨架，
+       * 于是人又看见一份不是自己写的参考解。改过代码的快照（不等于骨架）照旧保留。
+       */
+      const startCode = levelSt.value?.code ?? ''
+      const skel = lv.skeleton ?? ''
+      if (startCode && skel && startCode !== skel) {
+        let dropped = false
+        for (const k of Object.keys(stepSnaps.value)) {
+          if (stepSnaps.value[k].code === skel) {
+            delete stepSnaps.value[k]
+            dropped = true
+          }
+        }
+        if (dropped) writeSnaps()
+      }
       const pIdx = progressStage.value
       const pN = stages.value[pIdx]?.n ?? 0
       if (pN && !snapOf(pN)) {
@@ -776,12 +916,12 @@ async function load() {
          * 以前这里把 start 也设成草稿，于是「动没动笔」永远判成没动——
          * 人写了一半小时，界面还在说「这一步还没开始写」，红字被绿条盖住。
          */
-        stepSnaps.value[String(pN)] = { code: lv.draft, start: startSeedFor(pIdx), ran: false, at: Date.now() }
+        stepSnaps.value[String(pN)] = { code: levelSt.value?.code ?? lv.draft, start: startSeedFor(pIdx), ran: false, at: Date.now() }
         writeSnaps()
       }
       viewStage.value = pIdx
       const cur = snapOf(pN)
-      code.value = cur?.code ?? lv.draft
+      code.value = cur?.code ?? levelSt.value?.code ?? lv.draft
       loadedStageSeed.value = cur?.start ?? startSeedFor(pIdx)
       loadedDraft.value = code.value
     }
@@ -819,12 +959,13 @@ async function refresh() {
     }
     // 在别处点了「从零重做」或重置了这一关：服务端草稿已经是新的，本地也没动过 → 跟着换。
     // 每步快照一并作废：那些快照属于「上一次来做」的这关，继续留着会把旧实现带回来。
-    if (lv?.unlocked && code.value === loadedDraft.value && lv.draft !== loadedDraft.value) {
+    const st = lv ? levelStart(d, lv) : null
+    if (lv?.unlocked && st && code.value === loadedDraft.value && st.code !== loadedDraft.value) {
       clearSnaps()
       viewStage.value = 0
-      code.value = lv.draft
-      loadedDraft.value = lv.draft
-      loadedStageSeed.value = lv.draft
+      code.value = st.code
+      loadedDraft.value = st.code
+      loadedStageSeed.value = st.code
       result.value = null
     }
   } catch {
@@ -989,10 +1130,37 @@ async function runTests() {
 
 /* ---------- 其它操作 ---------- */
 
+/**
+ * 从手写题的地图进来的：返回要回那张地图，而不是项目面板。
+ * 关卡本身和项目闯关共用同一套（判题、阶段、草稿），只是入口不同。
+ */
+const fromHandwrite = computed(
+  () => route.query.from === 'handwrite' && typeof route.query.for === 'string' && route.query.for.length > 0
+)
+const backLabel = computed(() => (fromHandwrite.value ? '关卡地图' : '关卡情报'))
+
 function backToBoard() {
+  if (fromHandwrite.value) {
+    void router.push(`/handwrite/${String(route.query.for)}`)
+    return
+  }
   void router.push(`/projects/${projectId.value}`)
 }
+function backToGuide() {
+  if (fromHandwrite.value) {
+    void router.push(`/handwrite/${String(route.query.for)}`)
+    return
+  }
+  void router.push(`/projects/${projectId.value}/${levelId.value}/guide`)
+}
 
+/**
+ * 回上一级：关卡情报。
+ *
+ * 层级是「地图 → 情报 → 关卡」：返回键回到把我带进来的那张情报页，
+ * 再点一次才回地图。直接跳地图会让「刚看完 boss 机制、想回去对照前置知识」
+ * 变成绕一圈重新点关卡。底部仍留一条直达地图的快捷入口。
+ */
 function goNext() {
   if (!nextLevelId.value) return
   void router.push(`/projects/${projectId.value}/${nextLevelId.value}`)
@@ -1064,8 +1232,8 @@ function redoLevel() {
   dialog.warning({
     title: isStaged ? '从第 1 步重做这一关？' : '重做这一关？',
     content: isStaged
-      ? '编辑器换回起始骨架，四个步骤全部退回「待开始」，通关标记撤掉（下一关会重新上锁），尝试次数归零。已经发的 XP 不回收。'
-      : '编辑器换回起始骨架，通关标记撤掉（下一关会重新上锁），尝试次数归零。已经发的 XP 不回收。',
+      ? '编辑器换回这一关的起点代码，四个步骤全部退回「待开始」，通关标记撤掉（下一关会重新上锁），尝试次数归零。已经发的 XP 不回收。'
+      : '编辑器换回这一关的起点代码，通关标记撤掉（下一关会重新上锁），尝试次数归零。已经发的 XP 不回收。',
     positiveText: '从零重做',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -1078,7 +1246,8 @@ function redoLevel() {
           window.clearTimeout(saveTimer)
           saveTimer = null
         }
-        const skeleton = level.value?.skeleton ?? ''
+        // 「起点」不一定是骨架：接着上一关写的关卡，重置后回到那份上一关的代码
+        const skeleton = levelSt.value?.code ?? level.value?.skeleton ?? ''
         loadedDraft.value = skeleton
         code.value = skeleton
         // 每步快照属于「上一次来做」的那一关：从零重做就该连它们一起清，
@@ -1090,7 +1259,7 @@ function redoLevel() {
         result.value = null
         passedNow.value = false
         await load()
-        toast.ok(isStaged ? '已回到第 1 步' : '已重置为起始骨架')
+        toast.ok(isStaged ? '已回到第 1 步' : '已重置为这一关的起点')
         void game.syncAfterSettle()
       } catch (e: unknown) {
         toast.err(e instanceof Error ? e.message : String(e))
@@ -1172,8 +1341,8 @@ onActivated(() => {
     <template v-else>
       <!-- ================= 左栏：先读，再写 ================= -->
       <aside class="task-pane">
-        <button class="back-link" @click="backToBoard">
-          <Icon name="arrowLeft" :size="14" /> 关卡地图
+        <button class="back-link" @click="backToGuide">
+          <Icon name="arrowLeft" :size="14" /> {{ backLabel }}
         </button>
 
         <header class="lv-head">
@@ -1215,6 +1384,25 @@ onActivated(() => {
             </button>
           </p>
           <p class="now-hint" :class="{ flash: hintFlash }" ref="nowHintEl"><Icon name="arrowRight" :size="13" /> {{ nowStage.hint }}</p>
+          <!-- 这一步的验收条件：把检查点的名字摆出来，而不是只留「4 个检查点」这个数字。
+               以前人得先瞎写一版、跑一遍才知道自己要满足什么；名字本身就是
+               「输入 → 预期」的一句话，它是规格，不是答案。 -->
+          <section v-if="(nowStage.cases ?? []).length" class="now-check">
+            <div class="now-check-cap">
+              <Icon name="target" :size="12" /> 这一步的验收 · {{ nowStage.cases.length }} 条
+            </div>
+            <ol class="now-check-list">
+              <li
+                v-for="(c, i) in (nowStage.cases ?? [])" :key="i"
+                :class="nowCaseMarks[i] === true ? 'ok' : nowCaseMarks[i] === false ? 'bad' : ''"
+              >
+                <span class="now-check-n">{{ i + 1 }}</span>
+                <span class="now-check-text">{{ c }}</span>
+                <Icon v-if="nowCaseMarks[i] === true" name="check" :size="12" class="now-check-mark" />
+                <Icon v-else-if="nowCaseMarks[i] === false" name="close" :size="12" class="now-check-mark" />
+              </li>
+            </ol>
+          </section>
           <!-- hint 里常写「看左栏那条知识卡」——那些卡现在收在折叠区里，得给个直达口，
                否则「一步一步引导」会断在「可是东西在哪」。 -->
           <button v-if="level.prereq.length" type="button" class="now-jump" @click="openPrereq">
@@ -1423,7 +1611,7 @@ onActivated(() => {
 
         <CodeEditor
           ref="editorRef" v-model="code" :min-height="380"
-          :marks="errMarks"
+          :marks="editorMarks"
           :readonly="!canEditCode" @run="runTests"
         />
 
@@ -1484,38 +1672,21 @@ onActivated(() => {
             </div>
             <!-- 私教读代码：卡住时的「有人陪你一起看」。和答案分工不同——
                  答案直接给这一段怎么写，私教只说哪一行有问题、为什么。 -->
-            <!-- 门槛没到：先告诉人「再错几次会有什么」，不然兜底藏在那儿没人知道 -->
-            <div v-if="redFails < ANSWER_AFTER" class="tiny faint ai-soon">
-              同一处再错 {{ ANSWER_AFTER - redFails }} 次，编辑器里会标红真正抛错的行，还能让私教读这段代码。
-            </div>
-            <div v-if="redFails >= ANSWER_AFTER" class="ai-diag">
-              <button v-if="!diag" type="button" class="ai-diag-btn" :disabled="diagBusy" @click="askAiDiagnose()">
-                <Icon name="sparkles" :size="13" />
-                {{ diagBusy ? '私教正在看这段代码…' : '让私教看这段代码错在哪一行' }}
-              </button>
-              <div v-if="diagErr" class="ai-diag-err">
-                <Icon name="alert" :size="12" /><span>{{ diagErr }}</span>
-              </div>
-              <div v-if="diag" class="ai-diag-body">
-                <div class="ai-diag-head">
-                  <Icon name="sparkles" :size="12" /> 私教读这段代码
-                  <span class="grow" />
-                  <span class="micro faint">{{ diag.model }} · {{ (diag.ms / 1000).toFixed(1) }}s</span>
-                </div>
-                <div class="micro faint ai-diag-note">行号是私教的推断，可能不准；编辑器里标红的那一行才是运行时真正抛错的位置。</div>
-                <p v-if="diag.summary" class="ai-diag-sum">{{ diag.summary }}</p>
-                <div v-for="(h, i) in diag.hints" :key="i" class="ai-hint">
-                  <button type="button" class="case-line" @click="jumpToLine(h.line)">第 {{ h.line }} 行</button>
-                  <span class="ai-hint-txt">{{ h.text }}</span>
-                </div>
-                <div v-if="!diag.hints.length" class="micro faint">它没给出具体行号——这条结论对着红字看，别当成定位。</div>
-                <div class="ai-diag-acts">
-                  <button type="button" class="btn ghost ai-strong-btn" :disabled="diagBusy" @click="askAiDiagnose('strong')">
-                    换云端重答
-                  </button>
-                </div>
-              </div>
-            </div>
+            <!-- 三档引导：1 次只给红字 / 2 次私教把可能出错的行标到编辑器上 / 3 次打开左右对比。
+                 三档的判定（hintMode）只有一个来源，不在模板里各写一遍 v-if。 -->
+            <StuckCoach
+              :mode="hintMode"
+              :fails="redFails"
+              :coach-after="COACH_AFTER"
+              :answer-after="ANSWER_AFTER"
+              :busy="diagBusy"
+              :diag="diag"
+              :err="diagErr"
+              @request="askAiDiagnose()"
+              @strong="askAiDiagnose('strong')"
+              @jump="jumpToLine"
+              @open-diff="revealAnswer"
+            />
             <div class="tiny muted">
               先补回第 {{ earlierFail.step.n }} 步那几行（左栏切到第 {{ earlierFail.step.n }} 步能看到当时的要求），
               再点「下一步」。
@@ -1586,72 +1757,57 @@ onActivated(() => {
             </div>
             <!-- 私教读代码：连续卡住后的「有人陪你一起看」。
                  和 answer-foot 的分工：答案直接给这一段怎么写；私教只说出哪一行有问题、为什么。 -->
-            <div v-if="failedStage && redFails < ANSWER_AFTER" class="tiny faint ai-soon">
-              这一步再错 {{ ANSWER_AFTER - redFails }} 次，编辑器里会标红真正抛错的行，还能让私教读这段代码。
-            </div>
-            <div v-if="failedStage && redFails >= ANSWER_AFTER" class="ai-diag">
-              <button v-if="!diag" type="button" class="ai-diag-btn" :disabled="diagBusy" @click="askAiDiagnose()">
-                <Icon name="sparkles" :size="13" />
-                {{ diagBusy ? '私教正在看这段代码…' : '让私教看这段代码错在哪一行' }}
-              </button>
-              <div v-if="diagErr" class="ai-diag-err">
-                <Icon name="alert" :size="12" /><span>{{ diagErr }}</span>
-              </div>
-              <div v-if="diag" class="ai-diag-body">
-                <div class="ai-diag-head">
-                  <Icon name="sparkles" :size="12" /> 私教读这段代码
-                  <span class="grow" />
-                  <span class="micro faint">{{ diag.model }} · {{ (diag.ms / 1000).toFixed(1) }}s</span>
-                </div>
-                <div class="micro faint ai-diag-note">行号是私教的推断，可能不准；编辑器里标红的那一行才是运行时真正抛错的位置。</div>
-                <p v-if="diag.summary" class="ai-diag-sum">{{ diag.summary }}</p>
-                <div v-for="(h, i) in diag.hints" :key="i" class="ai-hint">
-                  <button type="button" class="case-line" @click="jumpToLine(h.line)">第 {{ h.line }} 行</button>
-                  <span class="ai-hint-txt">{{ h.text }}</span>
-                </div>
-                <div v-if="!diag.hints.length" class="micro faint">它没给出具体行号——这条结论对着红字看，别当成定位。</div>
-                <div class="ai-diag-acts">
-                  <button type="button" class="btn ghost ai-strong-btn" :disabled="diagBusy" @click="askAiDiagnose('strong')">
-                    换云端重答
-                  </button>
-                </div>
-              </div>
-            </div>
+            <!-- 三档引导：1 次只给红字 / 2 次私教把可能出错的行标到编辑器上 / 3 次打开左右对比。
+                 三档的判定（hintMode）只有一个来源，不在模板里各写一遍 v-if。 -->
+            <StuckCoach
+              :mode="hintMode"
+              :fails="redFails"
+              :coach-after="COACH_AFTER"
+              :answer-after="ANSWER_AFTER"
+              :busy="diagBusy"
+              :diag="diag"
+              :err="diagErr"
+              @request="askAiDiagnose()"
+              @strong="askAiDiagnose('strong')"
+              @jump="jumpToLine"
+              @open-diff="revealAnswer"
+            />
             <!-- 连错三次的兜底：不再是「提示」，而是这一步的正确写法。
                  只放这一步的代码，后面几步一行都不在里面（构建期有自检）。 -->
-            <div v-if="failedStage" class="answer-foot">
+            <!-- 兜底的门槛写在「红步」上，不是「当前步」：站在第 2 步、第 1 步被改红时，
+                 failedStage 是 null（当前步 skipped），以前这里整个不渲染——
+                 连「看答案」的入口都不存在，人只能一遍遍点「下一步」。 -->
+            <div v-if="redStepN != null" class="answer-foot">
               <button
                 v-if="stuckFails >= ANSWER_AFTER || stuckAnswered"
                 type="button" class="answer-btn" :disabled="answerLoading" @click="revealAnswer"
               >
                 <Icon name="sparkles" :size="13" />
-                {{ stuckAnswered ? '再看一次这一步的答案' : '卡了 3 次了，直接看这一步的答案' }}
+                {{ stuckAnswered ? '再看一次这一步的答案' : '卡了 3 次了，看这一步和我的差在哪' }}
               </button>
               <span v-else class="tiny faint">
-                同一步连续错满 {{ ANSWER_AFTER }} 次，就会直接给出这一步的正确写法（只给这一步，后面几步不给）。
+                同一步连续错满 {{ ANSWER_AFTER }} 次，就会左右并排给出这一步写完之后的样子（只给这一步，后面几步不给）。
                 现在已错 {{ stuckFails }}/{{ ANSWER_AFTER }} 次。
               </span>
               <span v-if="stuckAnswered" class="tiny faint">· 已参考过答案（不扣 XP，只是记下来）</span>
             </div>
           </div>
 
-          <!-- 答案面板：只对「当前这一步」出现。
-               三个条件缺一不可：面板是开着的、这一步确实有答案、并且答案就是这一步的——
-               少了最后一条，第 3 步的答案会跟着人漂到第 4 步去（用户截图里的那个 bug）。 -->
-          <div v-if="answerOpen && answer && answer.step === viewN && failVisible" class="fb answer-panel">
-            <h4>
-              <Icon name="code" :size="16" /> 第 {{ answer.step }} 步的正确写法
-            </h4>
-            <div class="tiny muted">
-              这是一份「到这一步为止」的完整代码：前面几步的代码都在里面，后面几步一行都没有。
-              填进编辑器之后，检查点还是得自己跑通才算通过。
-            </div>
-            <pre class="snippet answer-code"><code v-html="codeHtml(answer.code)" /></pre>
-            <div class="row answer-acts">
-              <button type="button" class="btn" @click="fillAnswer"><Icon name="pen" :size="12" /> 填进编辑器</button>
-              <button type="button" class="btn ghost" @click="closeAnswer">先不看，我再改改</button>
-            </div>
-          </div>
+          <!-- 答案面板：只对「真正红的那一步」出现。
+                条件不再要求「答案步 == 当前视图步」：站第 2 步、第 1 步被改红时，
+                要对比的就是第 1 步 —— 拿 viewN 去卡，弹窗永远不会出现（旧版就是这个坑）。
+                展示形态从「贴一段代码」换成左右对比：只给答案人得自己找不同，
+                并排摆出来，他能直接看见「原来这行我写成了 set(target, key), 'count'」。 -->
+          <DiffModal
+            v-if="answer && answer.step === redStepN"
+            :open="answerOpen"
+            :step-title="`第 ${answer.step} 步 · ${stages.find((s) => s.n === answer!.step)?.title ?? ''}`"
+            :rows="answerDiff"
+            :reviewed="stuckAnswered"
+            @close="closeAnswer"
+            @apply="applyAnswerAndClose"
+            @jump="onDiffJump"
+          />
 
           <!-- 这次跑的结果：只展示「当前这一步」，别的步不铺开。
                要回看别步的检查点，点上面的步骤条切过去。 -->
@@ -1723,13 +1879,25 @@ onActivated(() => {
 
           <div v-if="result.error" class="err-block">
             <div class="err-head">
-              <Icon name="alert" :size="15" /> 代码运行出错
+              <Icon name="alert" :size="15" /> {{ result.error.diag?.title ?? '代码运行出错' }}
               <span class="grow" />
-              <button v-if="result.error.line" type="button" class="case-line" @click="jumpToLine(result.error.line)">
-                第 {{ result.error.line }} 行
+              <button
+                v-if="errLineOf != null"
+                type="button" class="case-line"
+                @click="jumpToLine(errLineOf)"
+              >
+                第 {{ errLineOf }} 行
               </button>
             </div>
-            <pre class="err-msg">{{ result.error.message }}</pre>
+            <!-- 有中文诊断时先说「为什么、怎么改」，原文收进下面那行等宽小字；
+                 没有诊断（这类错还没被规则覆盖）就照旧显示 V8 原话 -->
+            <p v-if="result.error.diag?.reason" class="err-reason">{{ result.error.diag.reason }}</p>
+            <div v-if="result.error.diag?.fix" class="err-fix">
+              <b>怎么改</b>
+              <span>{{ result.error.diag.fix }}</span>
+            </div>
+            <pre v-if="result.error.diag?.snippet" class="err-snippet">{{ result.error.diag.snippet }}</pre>
+            <pre class="err-msg" :class="{ raw: result.error.diag }">{{ result.error.message }}</pre>
             <details v-if="result.error.stack" class="err-stack">
               <summary class="micro">查看调用栈</summary>
               <pre>{{ result.error.stack }}</pre>
@@ -1825,24 +1993,30 @@ onActivated(() => {
 /* ---------- 左栏 ---------- */
 .task-pane {
   overflow-y: auto;
-  padding: var(--sp-5) var(--sp-5) var(--sp-10);
+  /* 顶部不留 padding：返回条要能从容器最上沿开始粘，否则滚起来内容会从它上方穿过去 */
+  padding: 0 var(--sp-5) var(--sp-10);
   border-right: 1px solid var(--border);
   background: var(--surface);
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
 }
+/* 返回条粘在左栏顶部：左栏内容很长（前置知识、思维链、API），
+   滚到第 3 步时返回入口不该跟着滚走——那是唯一一条「回地图」的路。 */
 .back-link {
-  align-self: flex-start;
+  position: sticky; top: 0; z-index: 8;
+  align-self: stretch;
   display: inline-flex; align-items: center; gap: 5px;
-  padding: 4px 8px; margin-left: -8px;
-  border: 1px solid transparent; border-radius: var(--r-sm);
-  background: transparent; color: var(--text-dim);
+  margin: 0 calc(var(--sp-5) * -1);
+  padding: 12px var(--sp-5);
+  border: 0; border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-dim);
   font: inherit; font-size: var(--fs-sm); cursor: pointer;
   transition: color var(--dur-fast), background-color var(--dur-fast);
 }
-.back-link:hover { color: var(--accent-2); background: var(--surface-2) }
-.back-link:focus-visible { box-shadow: var(--ring) }
+.back-link:hover { color: var(--accent-2); background: color-mix(in oklab, var(--surface-2) 92%, transparent) }
+.back-link:focus-visible { box-shadow: var(--ring); outline: 0 }
 
 .lv-head { display: grid; gap: 8px }
 .lv-tags { gap: 6px }
@@ -2390,6 +2564,41 @@ onActivated(() => {
   background: color-mix(in oklab, var(--bad) 5%, var(--surface));
 }
 .err-head { display: flex; align-items: center; gap: 6px; color: var(--bad); font-size: var(--fs-sm); font-weight: 650; margin-bottom: 6px }
+/* 「为什么」：诊断层把 V8 原话翻成的人话，正文色，比原话更好读 */
+.err-reason { margin: 0 0 6px; font-size: var(--fs-sm); line-height: 1.75; color: var(--text-dim) }
+/* 「怎么改」：左侧一道竖线，和「描述」分开 */
+.err-fix {
+  display: flex;
+  gap: 7px;
+  align-items: baseline;
+  margin: 7px 0 0;
+  padding: 6px 0 6px 9px;
+  border-left: 2px solid color-mix(in oklab, var(--accent) 55%, transparent);
+  font-size: var(--fs-sm);
+  line-height: 1.75;
+  color: var(--text);
+}
+.err-fix b { flex: none; font-size: 10.5px; letter-spacing: .04em; color: var(--accent) }
+/* 出错那一行的原文：等宽，和编辑器里那一行逐字对得上 */
+.err-snippet {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+/* 有中文诊断时，V8 原话退成副行：它是证据，但不该抢解释的位置 */
+.err-msg.raw {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
+  background: color-mix(in oklab, var(--bad) 5%, var(--surface-2));
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
 .err-msg {
   margin: 0;
   font-family: var(--mono);
@@ -2464,6 +2673,38 @@ onActivated(() => {
   margin: -4px -7px;
   transition: background-color var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out);
 }
+/* 这一步的验收条件：把「要满足什么」摆成清单。
+   以前这里只有一个数字（「4 个检查点」），人得先写一版、跑一遍才知道标准。 */
+.now-check {
+  display: grid; gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in oklab, var(--ok) 24%, var(--border));
+  border-radius: var(--r-sm);
+  background: color-mix(in oklab, var(--ok) 6%, transparent);
+}
+.now-check-cap {
+  display: flex; align-items: center; gap: 5px;
+  font-size: var(--fs-xs); font-weight: 600; color: var(--text-dim);
+}
+.now-check-cap svg { color: var(--ok) }
+.now-check-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px }
+.now-check-list li {
+  display: flex; align-items: baseline; gap: 6px;
+  font-size: var(--fs-sm); line-height: 1.7; color: var(--text);
+}
+.now-check-n {
+  flex: 0 0 auto;
+  min-width: 15px; height: 15px; line-height: 15px;
+  text-align: center; border-radius: 4px;
+  background: color-mix(in oklab, var(--ok) 14%, transparent);
+  font-size: 10px; font-weight: 700; color: var(--ok);
+}
+.now-check-text { flex: 1 1 auto; min-width: 0 }
+.now-check-mark { flex: 0 0 auto; color: var(--ok) }
+.now-check-list li.ok { color: var(--text-dim) }
+.now-check-list li.ok .now-check-n { background: color-mix(in oklab, var(--ok) 26%, transparent) }
+.now-check-list li.bad .now-check-n { background: color-mix(in oklab, var(--bad) 18%, transparent); color: var(--bad) }
+.now-check-list li.bad .now-check-mark { color: var(--bad) }
 .now-jump {
   display: inline-flex; align-items: center; gap: 5px;
   justify-self: start;

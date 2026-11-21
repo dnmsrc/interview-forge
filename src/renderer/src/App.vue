@@ -13,6 +13,8 @@ const theme = useNaiveTheme()
 
 const items = [
   { to: '/', title: '今日', icon: 'flame', desc: '按复习进度排好的今日任务' },
+  // 手写代码：从空白文件开始写一段能讲清的代码，一题拆成几关
+  { to: '/handwrite', title: '手写代码', icon: 'code' },
   // 项目闯关与做题体系并行：一个从「做出来」入手，一个从「说得清」入手
   { to: '/projects', title: '项目闯关', icon: 'zap', desc: '真敲代码 · 逐关解锁 · 边做边学' },
   { to: '/placement', title: '入门摸底', icon: 'brain', desc: '按先后顺序，找出你卡在哪' },
@@ -85,9 +87,11 @@ watch(
           </span>
         </div>
         <nav class="nav" aria-label="主导航">
+          <!-- 两组菜单按索引切：7 = 「训练」组长度。增删菜单项时这两个数必须同步，
+               否则会出现同一项在两组里各渲染一次（插入「手写代码」时就踩过）。 -->
           <div class="nav-label">训练</div>
           <RouterLink
-            v-for="i in items.slice(0, 6)" :key="i.to" :to="i.to" custom v-slot="{ navigate, isExactActive }"
+            v-for="i in items.slice(0, 7)" :key="i.to" :to="i.to" custom v-slot="{ navigate, isExactActive }"
           >
             <a :href="i.to" class="nav-item" :class="{ on: isExactActive }" @click="navigate" :title="rail ? i.title : ''">
               <span class="ic"><Icon :name="i.icon" :size="17" /></span>
@@ -96,7 +100,7 @@ watch(
             </a>
           </RouterLink>
           <div class="nav-label">洞察</div>
-          <RouterLink v-for="i in items.slice(6)" :key="i.to" :to="i.to" custom v-slot="{ navigate, isExactActive }">
+          <RouterLink v-for="i in items.slice(7)" :key="i.to" :to="i.to" custom v-slot="{ navigate, isExactActive }">
             <a :href="i.to" class="nav-item" :class="{ on: isExactActive }" @click="navigate" :title="rail ? i.title : ''">
               <span class="ic"><Icon :name="i.icon" :size="17" /></span>
               <span class="lbl">{{ i.title }}</span>
@@ -214,6 +218,10 @@ watch(
 .omni .omni-t { flex: 1; text-align: left }
 @media (max-width: 1180px) { .omni { min-width: 0; width: 32px; padding: 0; justify-content: center } .omni .omni-t, .omni kbd { display: none } }
 
-.view-host { flex: 1; min-height: 0; display: flex; flex-direction: column; animation: view-in var(--dur) var(--ease-enter) both }
-@keyframes view-in { from { opacity: 0; transform: translateY(6px) } }
+.view-host { flex: 1; min-height: 0; display: flex; flex-direction: column; animation: view-in var(--dur) var(--ease-enter) backwards }
+/* 进入动画只动 transform，不动 opacity：这层包着整页，一旦它的合成层带上 alpha，
+   而页内又有无限动画（地图上流动的虚线、当前站的呼吸光）在持续重绘，
+   Chromium 会把整页内容按动画中间值合成——表现为整页文字突然变浅（实测最暗像素 25 → 200+），
+   而 DOM 里量到的 color / opacity 全是 1，排查时极具误导性。上浮 6px 已经够表达「页面换了」。 */
+@keyframes view-in { from { transform: translateY(6px) } }
 </style>

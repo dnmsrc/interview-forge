@@ -33,6 +33,13 @@ const dry = args.includes('--dry')
 let failed = 0
 const fail = (msg) => { failed++; console.error(`   ✗ ${msg}`) }
 const ok = (msg) => console.log(`   ✓ ${msg}`)
+/**
+ * 警告：内容能构建、能写出，但有一类问题会让用户卡死，只是修它属于内容整改、不属于「构建失败」。
+ * 典型就是分步死锁（第 k 步的代码把第 j 步的测试弄红，串行判定下用户永远过不去）。
+ * 不挡构建，但每次构建都念一遍，免得它沉到清单里没人看见。
+ */
+const warned = []
+const warn = (msg) => { warned.push(msg); console.warn(`   ! ${msg}`) }
 
 if (!existsSync(srcDir)) {
   console.error(`✗ 内容源目录不存在：${srcDir}`)
@@ -163,6 +170,17 @@ for (const file of files) {
     if (fin && !fin.ok) {
       fail(`${lv.id} finalCode 未通过整关测试（${fin.passed}/${fin.total}）${fin.failed?.length ? `：${fin.failed.join('、')}` : ''}${fin.error ? `（${fin.error}）` : ''}`)
     } else if (fin) ok(`${lv.id} finalCode 整关测试全绿（${fin.passed}/${fin.total}）`)
+
+    /**
+     * 分步死锁：第 k 步的代码把更靠前某一步的测试弄红了。
+     *
+     * 判题是串行的（一步红了后面全 skipped），所以这不是瑕疵，是**用户过不去的墙**：
+     * 他写完第 k 步，卡在第 j 步的红上，而第 j 步是他上一步已经通过过的代码，改无可改。
+     * 实测事故：lv2 第 1 步要求「不许记账」、第 2 步要求「必须记账」，官方第 2 步参考解跑第 1 步就是红的。
+     */
+    for (const b of lv.backward ?? []) {
+      warn(`${lv.id} 分步死锁：第 ${b.code} 步的代码卡在第 ${b.on} 步的测试上（${b.failed?.join('、') || b.error}）`)
+    }
   }
 
   // 骨架自检
@@ -175,6 +193,18 @@ for (const file of files) {
     const own = await runLevel(lv.skeleton, lv.tests)
     if (own.ok) fail(`${lv.id} 骨架直接就能跑通，这一关等于白送`)
     else ok(`${lv.id} 骨架如期未通过（${own.cases.filter((c) => c.ok).length}/${own.cases.length} 绿）`)
+
+    /**
+     * 骨架里残留的 TODO：v3 用 stages 取代了「骨架里塞 TODO」，留着不只是多余，是会骗人。
+     *
+     * 第 1 步的人看到「TODO 2：只拷对象自己的可枚举键」，会以为现在这两件事都要做，
+     * 而那一步的设计恰好是先别那么写（先用 for...in 把递归走通）。
+     *
+     * 不挡构建（全站还有 80 多关是这种写法，一刀切会让构建永远红），但每次构建都念一遍：
+     * 骨架该回答的是「吃进什么、吐出什么」，每一步做什么由 stages 的卡片给。
+     */
+    const left = (String(lv.skeleton ?? '').match(/TODO/g) ?? []).length
+    if (left) warn(`${lv.id} 骨架里还有 ${left} 处 TODO：分阶段关卡该改成「输入 → 预期」+ 函数签名`)
   }
 
   if (failed > failedBefore) continue

@@ -1,0 +1,148 @@
+{
+  "id": "fe-reactivity-from-scratch",
+  "version": 3,
+  "domain": "fe",
+  "title": "从零写一个响应式",
+  "source": "Vue 3 响应式系统",
+  "tagline": "手写代理拦截、依赖收集与更新调度，做出「改数据就自动更新视图」的最小内核。",
+  "difficulty": 4,
+  "project": "mini-vue-reactivity",
+  "stacks": [
+    "vue",
+    "js"
+  ],
+  "topics": [
+    "reactivity",
+    "scheduler"
+  ],
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "让读写经过你的代码",
+      "short": "拦截",
+      "summary": "用 Proxy 包住对象：读走 get、写走 set，先让每一次访问都能被你看见。",
+      "nodes": [
+        "fe.vue.reactivity.proxify"
+      ],
+      "steps": [
+        "用 Proxy 把目标对象包一层",
+        "get 里打出被读的 key",
+        "set 里打出被写的 key 和新值"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "把「谁在读」记下来",
+      "short": "记账",
+      "summary": "建一张依赖表：读的时候把当前正在执行的 effect 记进集合，先只记录、不触发。",
+      "nodes": [
+        "fe.vue.reactivity.effect-dep"
+      ],
+      "steps": [
+        "建 Map<target, Map<key, Set<effect>>> 当依赖表",
+        "准备一个全局的 activeEffect",
+        "读的时候把 activeEffect 塞进对应集合"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "写完之后，把该醒的人叫醒",
+      "short": "唤醒",
+      "summary": "set 之后按依赖表找回去，把登记过的 effect 挨个执行一遍，视图这才真的跟着变。",
+      "nodes": [
+        "fe.vue.reactivity.effect-dep",
+        "fe.vue.runtime.update-flow"
+      ],
+      "steps": [
+        "set 里按 target 和 key 找到那个集合",
+        "遍历集合，逐个执行登记过的 effect",
+        "跑一次：改数据，输出跟着变"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "让登记这件事自动化",
+      "short": "自动",
+      "summary": "把记录的活交回 effect 自己：开跑前登记、跑完摘掉，不再手写 dep.depend()。",
+      "nodes": [
+        "fe.vue.reactivity.effect-dep"
+      ],
+      "steps": [
+        "写 effect(fn) 包一层执行",
+        "跑之前把 fn 挂到 activeEffect，跑完还原",
+        "删掉所有手写的 dep.depend() 调用"
+      ]
+    },
+    {
+      "id": "lv5",
+      "title": "写相同的值不算变化",
+      "short": "去重",
+      "summary": "存一份旧值，新值等于旧值就直接返回，免得一次无意义的赋值把所有 effect 重跑一遍。",
+      "nodes": [
+        "fe.vue.reactivity.effect-dep"
+      ],
+      "steps": [
+        "在 set 里取到旧值 oldVal",
+        "新旧相等就直接 return",
+        "验证同一个值赋两次只触发一次"
+      ]
+    },
+    {
+      "id": "lv6",
+      "title": "分支换道，旧依赖清账",
+      "short": "清账",
+      "summary": "分支切换前先把上一轮登记清空，再按新分支读到的重建，防止旧依赖残留、白白触发。",
+      "nodes": [
+        "fe.vue.reactivity.effect-dep"
+      ],
+      "steps": [
+        "在 effect 里维护自己登记过的 dep 数组",
+        "每次重跑前按数组反向清理残留登记",
+        "跑一次分支切换：旧分支的 key 不再触发"
+      ]
+    },
+    {
+      "id": "lv7",
+      "title": "effect 套 effect",
+      "short": "嵌套",
+      "summary": "用栈记住嵌套的层级，内层跑完弹回外层，收集才不会串到另一层去。",
+      "nodes": [
+        "fe.vue.reactivity.effect-dep"
+      ],
+      "steps": [
+        "用 effectStack 记录嵌套层级",
+        "内层跑完弹出，activeEffect 还原成外层",
+        "验证内外层各自只收到自己的依赖"
+      ]
+    },
+    {
+      "id": "lv8",
+      "title": "调度器：什么时候执行交给调用方",
+      "short": "调度",
+      "summary": "把「立刻跑」换成「交给 scheduler 决定」：同步、微批还是下一帧，由调用方说了算。",
+      "nodes": [
+        "fe.vue.scheduler.flush-jobs",
+        "fe.vue.scheduler.nexttick"
+      ],
+      "steps": [
+        "effect 第二参数接一个 scheduler",
+        "触发时不直接跑，改成调 scheduler",
+        "给一个队列，让调用方决定何时 flush"
+      ]
+    },
+    {
+      "id": "lv9",
+      "title": "computed：懒计算、带缓存、还能被别人依赖",
+      "short": "缓存",
+      "summary": "用 dirty 标记做懒计算：没人读就不算，依赖没变就复用缓存，同时自己也能被别的 effect 收集。",
+      "nodes": [
+        "fe.vue.reactivity.computed-watch"
+      ],
+      "steps": [
+        "computed 里用 dirty 标记控制求值",
+        "没人读就不算，依赖改脏才重算",
+        "让 computed 自己也能被别的 effect 收集"
+      ]
+    }
+  ]
+}

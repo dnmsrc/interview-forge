@@ -45,15 +45,23 @@ export class Cdp {
           ws.onerror = () => { clearTimeout(timer); reject(new Error('WS error')) }
         })
         await cdp.init()
-        await cdp.ensureVisible()
-        /**
-         * 把窗口带到前台再开始点击。
-         *
-         * 窗口被别的窗口压住（或最小化后恢复）时，CDP 注入的鼠标事件会静默失效：
-         * Input.dispatchMouseEvent 不报错、elementFromPoint 也正确，但 Vue 的 @click 不触发。
-         * 表现是「点了没反应」，QA 里就变成「等结果面板超时」。
-         */
-        try { await cdp.cmd('Page.bringToFront') } catch { /* 老版本 Electron 不支持就算了 */ }
+        // 静默模式（窗口本来就不该出现）：不 bringToFront、不改窗口状态。
+        // 真把它拉到前台就等于把用户的全屏游戏顶出去——这正是我们要避免的事。
+        // 隐藏窗口的截图靠主进程的 paintWhenInitiallyHidden + backgroundThrottling=false 保证。
+        const quiet = process.env.QA_QUIET === '1' || process.env.FORGE_WINDOW === 'hidden'
+        if (quiet) {
+          await cdp.cmd('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {})
+        } else {
+          await cdp.ensureVisible()
+          /**
+           * 把窗口带到前台再开始点击。
+           *
+           * 窗口被别的窗口压住（或最小化后恢复）时，CDP 注入的鼠标事件会静默失效：
+           * Input.dispatchMouseEvent 不报错、elementFromPoint 也正确，但 Vue 的 @click 不触发。
+           * 表现是「点了没反应」，QA 里就变成「等结果面板超时」。
+           */
+          try { await cdp.cmd('Page.bringToFront') } catch { /* 老版本 Electron 不支持就算了 */ }
+        }
         return cdp
       } catch (e) {
         if (i === retries - 1) throw e

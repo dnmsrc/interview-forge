@@ -1,0 +1,47 @@
+{
+  "id": "fe-deep-clone",
+  "version": 1,
+  "domain": "fe",
+  "title": "手写深拷贝",
+  "source": "JS 对象拷贝（面试手写题）",
+  "tagline": "改副本不能影响原对象：从递归拷贝写到循环引用与 Date。",
+  "difficulty": 2,
+  "project": "mini-deep-clone",
+  "stacks": [
+    "js"
+  ],
+  "topics": [
+    "basics"
+  ],
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先把对象和数组分开处理",
+      "short": "递归",
+      "summary": "写的副本要和原对象不共享任何一层：原始值直接返回，数组开 []，对象开 {}，每一层都递归下去。",
+      "nodes": [
+        "fe.js.basics.types"
+      ],
+      "steps": [
+        "先挡 null 与非 object（typeof null 是 object）",
+        "用 Array.isArray 决定开 [] 还是 {}",
+        "只拷对象自己的可枚举键，逐层递归"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "循环引用与「自己人」",
+      "short": "记账",
+      "summary": "用 WeakMap 记住「这个对象拷过了、副本是谁」，让环有终点、共享引用不被拆成两份；再让 Date / RegExp 保持类型。",
+      "nodes": [
+        "fe.js.basics.types",
+        "fe.js.es6.modern"
+      ],
+      "steps": [
+        "递归前先查 memo，查到了直接返回副本",
+        "登记要发生在填内容之前，否则自引用又进递归",
+        "Date / RegExp 用各自构造函数重建，别当普通对象拆"
+      ]
+    }
+  ]
+}

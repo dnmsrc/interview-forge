@@ -1,0 +1,47 @@
+{
+  "id": "fe-this-bind",
+  "version": 1,
+  "domain": "fe",
+  "title": "手写 this 绑定",
+  "source": "JS this 绑定规则（面试手写题）",
+  "tagline": "让 call/apply 把 this 换对，让 bind 在 new 调用时主动让位。",
+  "difficulty": 2,
+  "project": "mini-this-bind",
+  "stacks": [
+    "js"
+  ],
+  "topics": [
+    "oop"
+  ],
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "call / apply：把 this 借过来",
+      "short": "换 this",
+      "summary": "把函数临时挂到目标对象上、以方法形式调用、再删掉——这就是 call；apply 只多做一件事：把数组摊开。",
+      "nodes": [
+        "fe.js.oop.this"
+      ],
+      "steps": [
+        "thisArg 为 null/undefined 时退到全局对象，原始值要 Object() 装箱",
+        "用随机临时键挂载函数，调用后 finally 里删掉",
+        "myApply 把数组 Array.from 摊开，交给 myCall"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "bind：把 this 钉死，还留一条 new 的后门",
+      "short": "钉死",
+      "summary": "返回一个闭包，记住 fn 与 thisArg，预设参数拼在前面；被 new 调用时用 new.target 分流，让绑定的 this 让位。",
+      "nodes": [
+        "fe.js.oop.this",
+        "fe.js.oop.prototype"
+      ],
+      "steps": [
+        "返回 function(...later)，用 myCall 把 thisArg 和预设参数拼上",
+        "new.target 有值时改用新实例当 this",
+        "bound.prototype = Object.create(fn.prototype)，让 instanceof 成立"
+      ]
+    }
+  ]
+}
