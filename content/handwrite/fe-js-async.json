@@ -1,0 +1,80 @@
+{
+  "id": "fe-js-async",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写微任务调度",
+  "source": "JavaScript 事件循环与 Promise 微任务",
+  "tagline": "把 then 的回调排进微任务队列，再让宏任务与微任务按确定顺序跑完。",
+  "difficulty": 4,
+  "stacks": [
+    "js"
+  ],
+  "topics": [
+    "async"
+  ],
+  "coach": {
+    "entry": "myPromise",
+    "signature": "myPromise(executor) · runLoop(jobs)",
+    "brief": "手写 Promise 的 then 链和事件循环的调度器：谁先跑、谁等谁，都由队列决定。",
+    "goal": "myPromise(executor)：executor 立即执行并收到 (resolve, reject)，返回 { then, catch }。then(onFulfilled, onRejected) 返回新 promise：回调异步执行、顺序与注册一致；回调返回值传给下一个 then；接住回调 throw：把下一个 then 送进 onRejected；resolve 一个 thenable（含 myPromise）要等它落定后再落定，值穿透；重复 resolve 只认第一次；onFulfilled/onRejected 不是函数时值或错误原样往后传，catch 等价于 then(undefined, onRejected)，异常会沿链一路传到最近的 onRejected。\nrunLoop(jobs)：jobs 为 [{ type: 'macro' | 'micro', name, schedule? }]，返回 name 的执行顺序。先把已排队的 micro 全跑完（新 schedule 的 micro 同一轮内跑掉），再跑一个 macro；每个 macro 后同样清空 micro；新任务排对应队尾；空数组返回 []。样例：[{type:'macro',name:'A'},{type:'micro',name:'m1'},{type:'macro',name:'B'},{type:'micro',name:'m2'}] → ['m1','m2','A','B']；同一个脚本重复跑，顺序必须一致。",
+    "start": "function myPromise(executor) {\n  // 先定状态只能变一次；再想 then 的回调凭什么晚于同步代码跑。\n  // 回调返回值、回调抛错、resolve 到一个 thenable，分别把下一个 promise 带到哪。\n  return {\n    then(onFulfilled, onRejected) {\n\n    },\n    catch(onRejected) {\n\n    }\n  }\n}\n\nfunction runLoop(jobs) {\n  // 两种队列各管什么；micro 什么时候算清空。\n  // 任务自己又排了新任务，排到哪一队的哪里。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先让回调排上队",
+      "short": "排队",
+      "summary": "先立骨架：executor 立即执行、状态只变一次、then 回调排进微任务队列，等当前同步代码走完才轮到。",
+      "nodes": [
+        "fe.js.async.promise"
+      ],
+      "steps": [
+        "先把 resolve/reject 与 pending/fulfilled/rejected 三态定下来",
+        "把 then 的回调放进一个队列，当前同步代码跑完再逐个清空",
+        "验证：先 then 再同步 log，日志顺序必须是同步在前"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "把链子和异常接住",
+      "short": "链接",
+      "summary": "then 返回新 promise：回调返回值往下传、抛错转进 onRejected、resolve 到 thenable 要等它落定。",
+      "nodes": [
+        "fe.js.async.promise"
+      ],
+      "steps": [
+        "让 then 返回新 promise，把回调结果接到下一个 then",
+        "接住回调 throw，把新 promise 置为 rejected",
+        "先等 thenable 落定，再把落定值穿透下去"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "微任务先清空",
+      "short": "清空",
+      "summary": "runLoop 把 micro 和 macro 分成两队：每一轮先清空所有 micro，再去取下一个 macro。",
+      "nodes": [
+        "fe.js.async.event-loop"
+      ],
+      "steps": [
+        "按 type 把任务分进两个队列",
+        "先清空 micro 队列，再取一个 macro 执行",
+        "验证：初始 micro 全部先于第一个 macro"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "嵌套任务排哪一队",
+      "short": "嵌套",
+      "summary": "任务执行时新排的 micro 要留在本轮清空，新排的 macro 要等当前 macro 结束后才轮到。",
+      "nodes": [
+        "fe.js.async.event-loop"
+      ],
+      "steps": [
+        "给任务加 schedule，执行时把新任务按 type 入队",
+        "把新 micro 留在本轮清空，不能拖到下一个 macro",
+        "验证：A 里排的 micro 出现在 A 与 B 之间"
+      ]
+    }
+  ]
+}

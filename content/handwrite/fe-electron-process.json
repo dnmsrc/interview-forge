@@ -1,0 +1,56 @@
+{
+  "id": "fe-electron-process",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写窗口生命周期",
+  "source": "Electron 主进程与 BrowserWindow 生命周期",
+  "tagline": "从开窗、就绪到崩溃与退出，把应用生命周期里的状态和时机算清楚。",
+  "difficulty": 4,
+  "stacks": ["electron"],
+  "topics": ["process"],
+  "coach": {
+    "entry": "createApp",
+    "signature": "createApp(env)",
+    "brief": "写一个应用生命周期模拟器：窗口状态怎么变、崩溃怎么观测、全关之后退不退出。",
+    "goal": "createApp({ platform, singleInstance }) 返回 ready / openWindow / windowEvent / closeWindow / state / stats / quitAction / secondInstance 八个方法，窗口状态按 created→shown→loaded 走，另有 crashed 与 destroyed。\nready()：第一次返回 true，之后返回 false，不重复初始化；没 ready 就 openWindow 抛 app-not-ready。\nopenWindow({ id, show = true, recover = 'none' })：重复 id 抛 window-exists；show 为 true 建完就是 'shown'，show 为 false 先停在 'created'，等 windowEvent(id,'ready-to-show') 才变 'shown'（避免白屏）。\nwindowEvent(id, event)：id 不存在抛 window-not-found，已 destroyed 抛 window-destroyed。did-finish-load 置 'loaded'；render-process-gone 让 stats().crashes 加一，recover 为 'reload' 时立刻回到 'created' 等下一次 ready-to-show、否则置 'crashed'；unresponsive 只让 stats().unresponsive 加一、状态不动。返回事件后的状态字符串。\ncloseWindow(id)：第一次返回 true 并置 'destroyed'，再调返回 false；state(未知 id) 得 null；stats().windows 只数没 destroyed 的。\nquitAction()：还有存活窗口返回 null；全关后 darwin 返回 'keep-running'，其他平台返回 'quit'。\nsecondInstance(argv)：把 argv 交给最近创建且存活的窗口，返回 { focused: 窗口 id, argv }；一个存活窗口都没有时 focused 为 null。样例：ready 后 openWindow({id:'main', show:false}) 得 state 'created'，windowEvent('main','ready-to-show') 返回 'shown'；closeWindow('main') 得 true 后 state('main') 为 'destroyed'，第二次 closeWindow 得 false。",
+    "start": "function createApp(env) {\n  // 先想：app 没 ready 之前来开窗请求算哪种错。\n  // 再想：show 传 false 不是不显示，是等哪个事件才显示。\n  return {\n    ready() {\n    },\n    openWindow(cfg) {\n    },\n    windowEvent(id, event) {\n    },\n    closeWindow(id) {\n    },\n    state(id) {\n    },\n    stats() {\n    },\n    quitAction() {\n    },\n    secondInstance(argv) {\n    }\n  }\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先就绪再开窗",
+      "short": "就绪",
+      "summary": "app 初始化只跑一次，窗口在 ready 之前不许建；show 为 false 的窗口要等 ready-to-show 才真正显示。",
+      "nodes": ["fe.electron.process.model"],
+      "steps": [
+        "ready 用标志位挡住重复初始化，返回这次是不是第一次",
+        "openWindow 先查 ready，再查 id 有没有重复",
+        "show 为 false 的窗口把状态停在 created，等 ready-to-show 改 shown"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "崩溃与彻底释放",
+      "short": "崩溃",
+      "summary": "渲染进程挂了要记次数、按配置决定重载还是留在崩溃态；关窗之后这个 id 不能再收事件。",
+      "nodes": ["fe.electron.process.model"],
+      "steps": [
+        "先接 render-process-gone，把崩溃计数加上去",
+        "recover 为 reload 时回到 created，其余停在 crashed",
+        "closeWindow 幂等：第一次 true，之后 false；销毁后再送事件抛错"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "全关与二次启动",
+      "short": "退出",
+      "summary": "窗口全关后 macOS 留着应用、其他平台退出；第二次启动只把参数交代给已有窗口并聚焦。",
+      "nodes": ["fe.electron.process.model"],
+      "steps": [
+        "quitAction 先看还有没有存活窗口，再按 platform 分流",
+        "secondInstance 取最近创建的那个存活窗口当目标",
+        "没有存活窗口时 focused 给 null，别硬编一个 id"
+      ]
+    }
+  ]
+}

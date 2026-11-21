@@ -1,0 +1,56 @@
+{
+  "id": "be-mysql-jdbc-type-mapping",
+  "version": 3,
+  "domain": "be",
+  "title": "手写类型映射",
+  "source": "JDBC 类型映射与 RowMapper 手写映射",
+  "tagline": "把 SQL 类型对到 Java 类型，金额按分算清，再把结果行转成驼峰实体。",
+  "difficulty": 3,
+  "stacks": ["mysql"],
+  "topics": ["jdbc-type-mapping"],
+  "coach": {
+    "entry": "mapType",
+    "signature": "mapType(sqlType, nullable) · sumAmounts(list) · mapRow(columns, row)",
+    "brief": "写三件映射活：SQL 类型对 Java 类型、金额用分做精确累加、把结果行转成驼峰实体。",
+    "goal": "mapType(sqlType, nullable)：返回 Java 类型名。BIGINT 可空返回 'Long'、非空返回 'long'；INT 为 'Integer'/'int'；TINYINT 为 'Integer'/'int'；VARCHAR 与 TEXT 一律 'String'；DATETIME 为 'LocalDateTime'；DATE 为 'LocalDate'；DECIMAL 一律 'BigDecimal'；DOUBLE 为 'Double'/'double'。未知类型抛错。\nsumAmounts(list)：list 是金额字符串数组，把每项换成整数分相加，返回两位小数的字符串。['0.1','0.2'] 得 '0.3'，['19.99','0.01'] 得 '20.00'，['-1.50','1.50'] 得 '0.00'，空数组得 '0.00'；超过两位小数先四舍五入到分，'1.005' 按 '1.01' 处理。\nmapRow(columns, row)：columns 为 [{name,sqlType}]，row 为对应的值数组，返回蛇形转驼峰后的对象。created_at 变 createdAt、user_id 变 userId；DATETIME 的值把空格换成 'T'，DECIMAL 保留原字符串，BIGINT 转 Number，null 保持 null。columns 为 [{name:'user_id',sqlType:'BIGINT'},{name:'created_at',sqlType:'DATETIME'},{name:'amount',sqlType:'DECIMAL'}]、row 为 [7,'2024-01-02 03:04:05','12.30'] 时得 {userId:7,createdAt:'2024-01-02T03:04:05',amount:'12.30'}。",
+    "start": "function mapType(sqlType, nullable) {\n  // 先列一遍：哪些类型有基本类型，哪些只能给引用类型。\n  // 可空这一位到底影响哪几个返回值。\n}\n\nfunction sumAmounts(list) {\n  // 金额不能直接浮点相加。先想清楚用什么整数单位存。\n}\n\nfunction mapRow(columns, row) {\n  // 列名怎么改，值按什么转换，空值怎么处理。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "类型对应关系",
+      "short": "类型对应",
+      "summary": "把列类型和可空性一起看：什么时候给引用类型，什么时候给基本类型，DECIMAL 这种怎么落。",
+      "nodes": ["be.mysql.jdbc-type-mapping.type-mapping"],
+      "steps": [
+        "先列出每种 SQL 类型的默认 Java 类型",
+        "可空列用包装类型，非空数值用基本类型",
+        "把未知类型挡成异常"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "金额按分来算",
+      "short": "金额精度",
+      "summary": "金额字符串转成整数分做加法，再还原成两位小数，避开浮点数的尾差。",
+      "nodes": ["be.mysql.jdbc-type-mapping.bigdecimal-precision"],
+      "steps": [
+        "把 '19.99' 这类字符串拆成整数分",
+        "整数相加后再拼回两位小数字符串",
+        "处理负数、空数组和多余小数位"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "一行装进实体",
+      "short": "行映射",
+      "summary": "按列名把蛇形字段转成驼峰，再按类型逐个转换值，装成一行实体。",
+      "nodes": ["be.mysql.jdbc-type-mapping.rowmapper-naming"],
+      "steps": [
+        "先把 created_at 这类列名改成驼峰",
+        "逐个值按 sqlType 转换，null 原样保留",
+        "核对时间里的空格已经换成 T"
+      ]
+    }
+  ]
+}

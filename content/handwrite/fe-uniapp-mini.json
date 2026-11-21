@@ -1,0 +1,56 @@
+{
+  "id": "fe-uniapp-mini",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写小程序内核",
+  "source": "小程序双线程：setData 差量、帧合并与冷启动排程",
+  "tagline": "把状态变化压成最少的 setData 路径、按帧合并，再排分包与页面生命周期。",
+  "difficulty": 4,
+  "stacks": ["uniapp"],
+  "topics": ["mini"],
+  "coach": {
+    "entry": "diffSetData",
+    "signature": "diffSetData(prev, next) · flushPlan(updates, limit) · bootPlan(cfg)",
+    "brief": "写一个小程序内核：算 setData 差量路径、把多次更新按帧合并、排出冷启动的下载与生命周期顺序。",
+    "goal": "diffSetData(prev, next) 返回补丁对象（路径到新值），只描述 next 里存在的键，prev 独有键忽略（删除约定用 null 赋值表示）。原始值用 === 判等，对象与数组递归深比较，相等就跳过；next 多出的键整块放入补丁；两边都是普通对象时递归，路径用 '.' 连接（顶层键不加前缀）；任一边是数组且不深相等时整个数组放当前路径，不逐元素。样例：{ count:1, user:{ name:'a', tags:['x'] } } 到 { count:2, user:{ name:'a', tags:['x','y'] } } → { count:2, 'user.tags':['x','y'] }；深相等 → {}；prev { a:1 } 到 next { a:null } → { a:null }。\\nflushPlan(updates, limit) 返回 [{ at, patch }]，updates 是 [{ at, patch }]，at 单调不减。同 at 的补丁合并，同路径后出现覆盖、不同路径保留并按首次出现顺序；合并后为空则该帧不输出；合并后路径数超过 limit 时按键首次出现顺序切成多条，每条最多 limit 个键，at 相同；输出按 at 升序，同 at 的切块紧挨。limit 非正整数抛 Error('limit must be a positive integer')。样例：[{ at:1, patch:{ a:1 } }, { at:1, patch:{ a:2, b:3 } }, { at:2, patch:{} }, { at:3, patch:{ c:4, d:5, e:6 } }]，limit 2 → [{ at:1, patch:{ a:2, b:3 } }, { at:3, patch:{ c:4, d:5 } }, { at:3, patch:{ e:6 } }]。\\nbootPlan(cfg) 返回 { steps, requests }，cfg 是 { entry, packages, preloadRules, hasPrivacyPopup, prefetchApi }，packages 为 [{ root, pages }]（pages 是完整路径），preloadRules 是页面路径到 root 数组。steps 顺序：hasPrivacyPopup 为 true 先 'check-privacy'；然后 'download:main'；entry 落在某分包 root 的 pages 里就加 'download:'+root（取 packages 顺序第一个命中的）；'app.onLaunch'；preloadRules[entry] 里每个 root 按给定顺序去重、已在阻塞下载里的跳过，加 'preload:'+root；最后 'page.onLoad'、'page.onShow'、'page.onReady'。requests 为 prefetchApi 每项 { at:'onLaunch', url }，按顺序。样例：{ entry:'pages/index/index', packages:[{ root:'pkgA', pages:['pkgA/list/index'] }], preloadRules:{ 'pages/index/index':['pkgA','pkgB'] }, hasPrivacyPopup:true, prefetchApi:['/api/me'] } → steps ['check-privacy','download:main','app.onLaunch','preload:pkgA','preload:pkgB','page.onLoad','page.onShow','page.onReady']、requests [{ at:'onLaunch', url:'/api/me' }]；把 entry 换成 'pkgA/list/index'、preloadRules[entry] 为 ['pkgA']、hasPrivacyPopup 为 false → steps ['download:main','download:pkgA','app.onLaunch','page.onLoad','page.onShow','page.onReady']。",
+    "start": "function diffSetData(prev, next) {\n  // 先想：什么算「没变」，对象、数组、null 各自怎么判。\n  // 路径怎么拼；数组为什么整块替换而不是逐下标发。\n}\n\nfunction flushPlan(updates, limit) {\n  // 先想：帧内合并和帧间顺序哪个先做，合并空了要不要占一个位置。\n  // 超过条数上限时怎么切，切块顺序按什么。\n}\n\nfunction bootPlan(cfg) {\n  // 先想：启动步骤里哪些是阻塞、哪些只是预热。\n  // 分包已因页面入口下载过时，预下载还要不要重复。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "只发变更路径",
+      "short": "差量",
+      "summary": "递归比较新旧状态，值变了才发路径，数组整块替换，新增键整块带上，深相等就空补丁。",
+      "nodes": ["fe.uniapp.mini.runtime"],
+      "steps": [
+        "先写深比较，把相等分支挡在最前面",
+        "对象变化递归拆路径，数组变化整块替换",
+        "把新增键整块写入补丁，核对深相等时返回空对象"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "按帧合并补丁",
+      "short": "合并",
+      "summary": "同一帧的多次更新合成一份补丁，后写覆盖先写，路径数超上限就切成几条发。",
+      "nodes": ["fe.uniapp.mini.runtime"],
+      "steps": [
+        "按 at 分组，同路径保留后出现的那条",
+        "空补丁直接丢掉，别输出空对象",
+        "按 limit 切块并保持同帧顺序"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "冷启动排程",
+      "short": "启动",
+      "summary": "先隐私检查再下主包，入口在分包里就等分包就位，预下载不重复，最后按生命周期出页面。",
+      "nodes": ["fe.uniapp.mini.lifecycle"],
+      "steps": [
+        "列启动步骤：隐私、主包、入口分包、App 钩子、预下载、页面钩子",
+        "判断 entry 属于哪个分包，已阻塞下载的 root 不再预下载",
+        "把预取请求挂到 onLaunch 之后并保持给定顺序"
+      ]
+    }
+  ]
+}

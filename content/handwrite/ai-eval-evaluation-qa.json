@@ -1,0 +1,56 @@
+{
+  "id": "ai-eval-evaluation-qa",
+  "version": 3,
+  "domain": "ai",
+  "title": "手写评测门禁",
+  "source": "大模型评测体系：离线评估集、LLM-as-judge 与上线回归门禁",
+  "tagline": "跑一批离线用例打出指标，校准判官偏差，再决定这次上线放不放。",
+  "difficulty": 4,
+  "stacks": ["eval"],
+  "topics": ["evaluation-qa"],
+  "coach": {
+    "entry": "evaluate",
+    "signature": "evaluate(cases, predict) · judgeAgreement(votes) · shipGate(candidate, baseline, cfg)",
+    "brief": "写三个入口：离线评测、判官校准、上线门禁。",
+    "goal": "evaluate(cases, predict)：每条用例带标准答案 expected 与可选的参考步骤 expectedSteps，predict 返回预测标签 label 和轨迹 steps。要交出 total、accuracy、macroF1、stepMatches、stepTotal、confusion：accuracy 是标签命中的占比，macroF1 是各标准答案标签 F1 的均值，分母为 0 时两者都取 0，均保留三位小数；confusion 按「标准答案到预测」计数。轨迹逐项相等才算匹配，stepTotal 只数带参考步骤的用例，一条都没有时两个轨迹数都是 0。三条只对两条时 accuracy 为 0.667；cases 为空时各项为 0、confusion 为 {}。\n\njudgeAgreement(votes)：每张票带 golden、label、position，返回 agreeRate、positionBias、flag。agreeRate 是标签命中 golden 的票占比；positionBias 是答案排在第二位时的同意率减排在第一位时的同意率，某一侧没票按 0 算；两者保留三位小数。偏差绝对值达到 0.3 时 flag 为 position，否则为 null。\n\nshipGate(candidate, baseline, cfg)：两侧都带 accuracy、p95LatencyMs、costPer1k、samples 四个指标，阈值取 accuracyDrop 0.01、latencyFactor 1.2、costFactor 1.15、minSamples 500。四项依次判：准确率不低于基线减容差；延迟与成本都不超基线乘以倍数；样本量不低于下限。不过的项按 accuracy、latency、cost、samples 顺序进 failures。返回 pass、failures、lift，lift 是两侧准确率之差，保留三位小数。基线 0.80、候选 0.79 且其余达标时 pass 为 true。",
+    "start": "function evaluate(cases, predict) {\n  // 用例里带标准答案和参考步骤，先定清楚要产出哪几个数。\n  // 分母可能是 0 的那种用例怎么算。\n}\n\nfunction judgeAgreement(votes) {\n  // 判官投票带位置，位置会不会影响它的判断。\n  // 两侧票数不一样时，差值按什么口径算。\n}\n\nfunction shipGate(candidate, baseline, cfg) {\n  // 候选和基线各有四个指标，逐项比，谁先不过。\n  // 不过的项按什么顺序交出去，前端才好展示。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先把指标口径定死",
+      "short": "指标",
+      "summary": "用一批带标准答案的用例算出准确率与宏平均 F1，把打分口径固定下来，后续回归才有可比性。",
+      "nodes": ["ai.eval.evaluation-qa.metrics-dataset"],
+      "steps": [
+        "按 expected 去重列出标签，先把混淆矩阵填出来",
+        "给每个标签算 precision、recall 与 F1，注意分母为 0 的分支",
+        "验证：3 条用例只对 2 条时 accuracy 必须是 0.667"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "判官准不准",
+      "short": "校准",
+      "summary": "统计判官与标准答案的一致率，再按答案排在第一位还是第二位分别算同意率，得出位置偏差。",
+      "nodes": ["ai.eval.evaluation-qa.llm-as-judge"],
+      "steps": [
+        "按 position 把票分成两组，各自算同意率",
+        "两组相减得位置偏差，某一侧没票按 0 处理",
+        "偏差超过 0.3 给判官打上 position 标记，表示需要重新校准"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "上线门禁",
+      "short": "门禁",
+      "summary": "候选版本的准确率、延迟、成本与样本量逐项跟基线比，任何一项不达标就不放行。",
+      "nodes": ["ai.eval.evaluation-qa.online-regression"],
+      "steps": [
+        "把四项阈值判定各写成一个布尔，不要提前短路",
+        "不过的项按固定顺序塞进 failures，方便直接展示",
+        "lift 单独算，pass 为 true 时提升也可能是负的"
+      ]
+    }
+  ]
+}

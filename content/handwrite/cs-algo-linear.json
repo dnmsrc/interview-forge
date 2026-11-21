@@ -1,0 +1,57 @@
+{
+  "id": "cs-algo-linear",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写线性结构",
+  "source": "线性结构内核：数组/链表选型、单调队列与哈希表",
+  "tagline": "同一串操作分别记在数组与链表上，再用单调队列与可扩容哈希表各解一题。",
+  "difficulty": 3,
+  "stacks": ["algo"],
+  "topics": ["linear"],
+  "coach": {
+    "entry": "costRace",
+    "signature": "costRace(n, ops) · windowMax(nums, k) · createHash(capacity)",
+    "brief": "写三个线性结构内核：数组链表代价对照、窗口最大值、可扩容哈希表。",
+    "goal": "一、costRace(n, ops)：数组和链表都先有 n 个元素，ops 是 [{ type: 'insert'|'remove'|'get', index }]，index 保证合法（insert 允许等于当前长度）。按代价累加：数组 insert 到 index 记 len-index 次移动、remove 记 len-index-1 次、get 记 1 次；链表三种操作都记从头走到 index 的步数（index 为 0 记 0 步）。返回 { array, list }。示例 n=5、ops=[{ type:'insert', index:0 }, { type:'get', index:4 }, { type:'remove', index:0 }] → { array: 11, list: 4 }；ops 为空 → { array: 0, list: 0 }。\n二、windowMax(nums, k)：返回从左到右每个长度为 k 的窗口的最大值数组；k 小于 1 或大于 nums.length、nums 为空都返回 []。示例 [1,3,-1,-3,5,3,6,7]、k=3 → [3,3,5,5,6,7]；[1,2]、k=2 → [2]。\n三、createHash(capacity)：返回 { put(key, value), get(key), del(key), size(), capacity() }。哈希是把 key 每个字符的 charCode 求和、对当前桶数取模，同桶内串联。put 新增键返回 true、覆盖已有键返回 false；get 取不到返回 null；del 删到返回 true、否则 false；size() 是键数、capacity() 是桶数。每次 put 新增后若 size > capacity * 0.75，桶数翻倍并重新分配所有键。示例 createHash(4)：put('a',1) → true，put('a',9) → false 且 get('a') 为 9；连插 4 个不同键后 capacity() 为 8。",
+    "start": "function costRace(n, ops) {\n  // 先想：同一串操作，数组里动的是元素位置，链表里动的是指针步数。\n  // 长度什么时候变、从哪个 index 开始数移动量。\n}\n\nfunction windowMax(nums, k) {\n  // 先想：窗口右移一格，进一个、出一个，怎么让最大值一直待在队首。\n  // 边界：k 不合法、k 恰好等于数组长度。\n}\n\nfunction createHash(capacity) {\n  // 先想：key 怎么落到一个桶上，撞了以后同一个桶里怎么找。\n  // 什么时候扩容、扩容后已有的键要再落一遍。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "数组与链表对账",
+      "short": "对账",
+      "summary": "把同一串插入、删除、读取分别记到数组和链表上，算出两边各自搬了多少下。",
+      "nodes": ["cs.algo.linear.array-linkedlist"],
+      "steps": [
+        "先把两边的当前长度维护好",
+        "数组按 index 算右移、左移的元素个数",
+        "链表按 index 算从表头走过去多少步",
+        "把累计代价收进 { array, list }"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "窗口里的最大值",
+      "short": "单调队列",
+      "summary": "维护一个随窗口滑动的递减队列，让每个窗口的最大值始终在队首。",
+      "nodes": ["cs.algo.linear.stack-queue-monotonic"],
+      "steps": [
+        "右指针每进一个，就从队尾弹出比它小的下标",
+        "左指针越过队首下标时，把过期的队首摘掉",
+        "装满 k 个之后，每个队首就是当前窗口的最大值"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "手写会扩容的哈希",
+      "short": "哈希表",
+      "summary": "把 key 落到桶上、冲突时串联；键多了按装载因子翻倍桶数，重新分配已有键。",
+      "nodes": ["cs.algo.linear.hash-table"],
+      "steps": [
+        "写一个 charCode 求和再对桶数取模的哈希",
+        "同一个桶里按 key 查找、覆盖与删除",
+        "新增后超过 0.75 装载因子就翻倍并重新落键"
+      ]
+    }
+  ]
+}

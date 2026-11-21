@@ -1,0 +1,56 @@
+{
+  "id": "cs-rate-limiter",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写限流熔断",
+  "source": "高可用治理：令牌桶、滑动窗口与熔断器",
+  "tagline": "在进程里实现限流与熔断：该放的行放行，该挡的挡住，恢复时只放一个试探。",
+  "difficulty": 4,
+  "stacks": ["design"],
+  "topics": ["limit"],
+  "coach": {
+    "entry": "createLimiter",
+    "signature": "createLimiter(cfg) · createBreaker(cfg) · haPlan(nodes, nines)",
+    "brief": "写一个限流器、一个熔断器和一组高可用计算：请求来了由你决定放行、拒绝还是试探。",
+    "goal": "一、createLimiter(cfg) 返回 { allow(n, now) }，now 是毫秒时间戳，时间由调用方传入，不许读 Date.now。cfg 有两种模式：\n· mode='token'：capacity 是桶容量、refillPerSec 是每秒补的令牌数。初始桶是满的；allow(n) 在桶里够 n 个令牌时扣掉并返回 true，不够返回 false（不能只扣一部分）；两次调用之间按时间差补令牌，补到容量封顶。\n· mode='sliding'：windowMs 为窗口长度、limit 为窗口内上限。allow() 统计 [now-windowMs, now] 内的放行次数，未到上限返回 true，到上限返回 false；时间越过窗口边界后额度要正确释放。\n二、createBreaker({ failThreshold, openMs }) 返回 { call(ok, now), state(now) }：closed 时调用放行；连续失败达到 failThreshold 后进入 open，open 期间一律拒绝；now 超过 open 开始时间 + openMs 后进入 half-open，half-open 只允许一次试探——试探成功回 closed 并清零失败计数，试探失败立刻回 open 并重新计时。state(now) 返回 'closed' | 'open' | 'half-open'。\n三、haPlan(nodes, nines) 返回 { primary, backups, downtimeMinutes }：nodes 是 [{ id, healthy }]，primary 取第一个健康节点、backups 是其余健康节点（保持原顺序），全挂时 primary 为 null；downtimeMinutes 是 n 个 9 对应的一年允许停机分钟数（一年按 525600 分钟算，保留两位小数）。",
+    "start": "function createLimiter(cfg) {\n  // 先只做一种模式。token 模式下：桶里现在有几个？这次请求够不够？\n  // 补令牌靠两次调用之间的时间差，不要读系统时间——now 是参数。\n  return {\n    allow(n, now) {\n      \n    }\n  }\n}\n\nfunction createBreaker({ failThreshold, openMs }) {\n  // 三个状态：正常、熔断、半开。先画出什么时候进哪个状态，再写代码\n}\n\nfunction haPlan(nodes, nines) {\n  // 主备怎么选、停机时间怎么换算\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "该放的行放行",
+      "short": "限流",
+      "summary": "令牌桶按时间差补令牌、按次扣减；滑动窗口按时间区间统计放行次数，边界处额度要准时释放。",
+      "nodes": ["cs.design.limit.algorithm"],
+      "steps": [
+        "先把令牌桶写对：初始满桶、按时间补、不够整笔拒绝",
+        "再写滑动窗口：用放行时间戳队列，过期的时间戳要清掉",
+        "验证：每秒补 1 个、桶容 5，t=0 连放 5 次后第 6 次必须被拒"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "坏的时候先挡一阵",
+      "short": "熔断",
+      "summary": "连续失败到阈值就进熔断，熔断期内一律拒绝；冷却结束只放一次试探，成败决定回正常还是继续熔断。",
+      "nodes": ["cs.design.limit.circuit-breaker"],
+      "steps": [
+        "维护状态、连续失败计数与熔断开始时间",
+        "half-open 只允许一次试探，用标志位挡住并发的第二个请求",
+        "验证：试探失败后 openMs 要从头重新计时"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "挂了要有人接",
+      "short": "容灾",
+      "summary": "主备切换按健康状态挑选，全挂时如实返回没有主；把几个 9 换算成一年允许停机多少分钟。",
+      "nodes": ["cs.design.limit.ha"],
+      "steps": [
+        "primary 取第一个健康节点，backups 保持原顺序",
+        "全挂时 primary 为 null，不要随便挑一个顶上",
+        "按 525600 分钟/年换算 n 个 9 的停机预算"
+      ]
+    }
+  ]
+}

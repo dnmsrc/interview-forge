@@ -1,0 +1,56 @@
+{
+  "id": "fe-network-transfer",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写分片上传",
+  "source": "大文件上传：分片、秒传、断点续传与并发池",
+  "tagline": "把一个大文件切成片，跳过服务端已有的部分，再放进有并发上限和重试的上传池。",
+  "difficulty": 4,
+  "stacks": ["network"],
+  "topics": ["transfer"],
+  "coach": {
+    "entry": "sliceFile",
+    "signature": "sliceFile(file, partSize) · planUpload(file, remote) · runUpload(parts, opts)",
+    "brief": "写一套分片上传内核：算切片、排上传计划、用并发池带重试把分片发完。",
+    "goal": "sliceFile(file, partSize) 返回分片数组，每项是 { index, start, end, size }，end 为开区间末字节（同 slice）。file 是 { name, size, hash }。partSize 不是正整数（含 0、负数、小数）抛 Error('partSize must be a positive integer')；file.size 为负抛 Error('file size must be non-negative')。file.size 0 → []。样例：{ size:25 }, partSize 10 → [{ index:0, start:0, end:10, size:10 }, { index:1, start:10, end:20, size:10 }, { index:2, start:20, end:25, size:5 }]；size 20、partSize 10 时第二片 size 仍是 10。\nplanUpload(file, remote) 返回 { instant, chunks }，file 多带一个 partSize，remote 是 { uploaded } 或 { exists:true }。exists 为 true 表示服务端已有同 hash 文件（秒传）→ { instant:true, chunks:[] }；否则 chunks 是 sliceFile(file, file.partSize) 里分片号不在 remote.uploaded 的部分，按 index 升序，元素保持 { index, start, end, size } 原样；uploaded 缺省按 []，越界与重复的分片号忽略。样例：{ size:25, partSize:10 } 配 { uploaded:[1, 99] } → { instant:false, chunks:[{ index:0, start:0, end:10, size:10 }, { index:2, start:20, end:25, size:5 }] }；空文件配 {} → { instant:false, chunks:[] }。\nrunUpload(parts, opts) 返回 Promise，opts 是 { concurrency, sendPart, maxAttempt }，concurrency 缺省 2、maxAttempt 缺省 2。sendPart(part, attempt) 返回 Promise<{ ok }>，attempt 从 1 开始；抛异常按 { ok:false } 算。同一时刻在飞的分片数不超过 concurrency，失败且未到 maxAttempt 的分片重新排队并把 attempt 加一，其他分片继续。全部结束后 resolve { uploaded, failed }，两个数组都是分片 index 升序：成功的进 uploaded，用满 maxAttempt 仍失败的进 failed；一个分片失败不阻塞其他分片。样例：3 片、concurrency 2、maxAttempt 2，sendPart 对 index 1 首次返回 { ok:false }、再次返回 { ok:true }，其余直接 ok → { uploaded:[0,1,2], failed:[] }；parts 空 → { uploaded:[], failed:[] }。",
+    "start": "function sliceFile(file, partSize) {\n  // 先想：末片可能不满，起点、终点、长度各怎么算。\n  // 空文件与非法参数各走哪条分支。\n}\n\nfunction planUpload(file, remote) {\n  // 先想：秒传和断点续传分别看服务端哪个字段。\n  // 已经收到的分片号怎么从切片结果里剔掉。\n}\n\nfunction runUpload(parts, opts) {\n  // 先想：并发名额怎么发怎么收，重试的分片排到哪里。\n  // 每个分片最多试几次，全失败时结果怎么汇报。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先切成片",
+      "short": "切片",
+      "summary": "按固定大小切出 index、start、end、size，末片允许不满，空文件和非法参数单独处理。",
+      "nodes": ["fe.network.transfer.upload"],
+      "steps": [
+        "用循环推进起点，每片长度取剩余量与 partSize 的较小值",
+        "把 end 记成开区间末字节，末片 end 等于 file.size",
+        "补参数校验：空文件返回空数组，非法 partSize 抛错"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "跳过已传分片",
+      "short": "续传",
+      "summary": "服务端已有文件就秒传，否则把已收分片号从切片结果里剔掉，只留下要补的缺口。",
+      "nodes": ["fe.network.transfer.upload"],
+      "steps": [
+        "先看 exists，命中就直接返回秒传结果",
+        "用 uploaded 建一个集合，过滤切片时忽略越界和重复",
+        "核对剩下的 chunks 仍按 index 升序且字段完整"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "并发与重试",
+      "short": "并发",
+      "summary": "在并发上限内调度分片，失败的分片按尝试次数重排，全部结束后分别汇报成功与用尽重试的分片。",
+      "nodes": ["fe.network.transfer.upload"],
+      "steps": [
+        "写一个发射器：名额有空就取下一个分片，完成后补位",
+        "失败时看 attempt 是否到上限，没到就重新排队",
+        "用 Promise 收口，把 uploaded 与 failed 都按 index 升序输出"
+      ]
+    }
+  ]
+}

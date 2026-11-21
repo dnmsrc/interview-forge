@@ -1,0 +1,56 @@
+{
+  "id": "be-spring-ioc",
+  "version": 3,
+  "domain": "be",
+  "title": "手写IoC容器",
+  "source": "Spring IoC 容器、Bean 生命周期与三级缓存",
+  "tagline": "从定义表建容器：注入依赖、走生命周期回调、用半成品解开循环依赖。",
+  "difficulty": 4,
+  "stacks": ["spring"],
+  "topics": ["ioc"],
+  "coach": {
+    "entry": "createContainer",
+    "signature": "createContainer(defs)",
+    "brief": "把定义表变成一个能注入依赖、管作用域、解循环依赖的小容器。",
+    "goal": "createContainer(defs)：defs 是 [{ name, scope, deps, fields }]，scope 取 'singleton'（默认）或 'prototype'，deps 是构造器注入的 bean 名数组，fields 是构造完成后按字段注入的 bean 名数组。返回 { get(name), log, destroy() }。get 返回实例 { name, scope, args, fields }，args 与 fields 都是依赖名数组；singleton 同名多次 get 返回同一个对象（=== 成立），prototype 每次 get 都是新对象且不进 destroy 名单；依赖名缺失抛错，scope 给了别的值也抛错。log 记初始化与销毁：依赖先于自己初始化，[{name:'a'},{name:'b',deps:['a']}] 第一次 get('b') 后 log 为 ['init:a','init:b']；destroy() 按创建的反序追加 ['destroy:b','destroy:a'] 并清空单例缓存。循环依赖只允许字段注入：a 的 fields 含 'b'、b 的 fields 含 'a' 时 get('a') 成功，两个实例的 fields 各自指向对方，log 里出现 'early:a'（提前暴露半成品）；deps 互相依赖构成构造器循环则抛错。get 一个没在 defs 里定义的名字抛错。",
+    "start": "function createContainer(defs) {\n  // 定义表就是扫描结果：谁依赖谁、谁只该有一个实例。\n  // get 的那一刻才建，还是启动就全建好？先定下来。\n  // 构造器注入和字段注入差在哪一步，循环依赖只可能被哪一种解开。\n  return {\n    get(name) {},\n    log: [],\n    destroy() {}\n  }\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "按依赖顺序建Bean",
+      "short": "注入",
+      "summary": "把定义表当扫描结果：谁依赖谁就先建，构造参数按声明顺序回填，缺依赖直接报错。",
+      "nodes": ["be.spring.ioc.inject-scan"],
+      "steps": [
+        "按 defs 建一张名字到定义的索引",
+        "从 get 入口递归解析 deps，依赖先创建先初始化",
+        "让缺名字、缺依赖各抛一次，确认错误没被吞掉"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "单例与原型分开管",
+      "short": "作用域",
+      "summary": "单例只建一次、原型每次新建；初始化回调排在依赖之后，销毁回调按创建顺序反着走。",
+      "nodes": ["be.spring.ioc.bean-lifecycle"],
+      "steps": [
+        "给容器加一张单例缓存表，命中就直接返回",
+        "把 init 记进 log，原型的实例不进销毁名单",
+        "按创建顺序反向遍历 destroy 名单，最后清空缓存"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "让循环依赖转出来",
+      "short": "三级缓存",
+      "summary": "构造器成环没法解，字段成环可以先把半成品登记出去，对方回头时先拿到这个引用。",
+      "nodes": ["be.spring.ioc.bean-lifecycle"],
+      "steps": [
+        "把构造器循环与字段循环分开判定，前者直接抛错",
+        "先登记半成品再补字段，字段注入时就能取到它",
+        "记一条 early 在半成品被复用处，验证 log 里有它"
+      ]
+    }
+  ]
+}

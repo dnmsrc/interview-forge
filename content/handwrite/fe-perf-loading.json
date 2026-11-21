@@ -1,0 +1,56 @@
+{
+  "id": "fe-perf-loading",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写首屏加载编排",
+  "source": "关键渲染路径与资源提示体系",
+  "tagline": "给首屏资源排加载顺序：谁内联、谁预加载、谁懒加载、谁预连接。",
+  "difficulty": 4,
+  "stacks": ["perf"],
+  "topics": ["loading"],
+  "coach": {
+    "entry": "planHead",
+    "signature": "planHead(page) · pickHint(desc) · planImages(images, foldIndex)",
+    "brief": "写一个首屏加载编排器：生成 head 里的内联与预加载清单、给每类资源挑提示、决定每张图怎么加载。",
+    "goal": "planHead(page)：page 是 { css, images, fonts, origins }，返回 { inline, links }。inline 按 css 输入顺序收 critical 为 true 的 content 字符串。links 按四段固定顺序排：先每个 lcp 为 true 的图片 { rel:'preload', as:'image', href, fetchpriority:'high' }，再每个字体 { rel:'preload', as:'font', href, crossorigin:'anonymous' }，再每个 origins 里的地址 { rel:'preconnect', href }，最后每个 critical 为 false 的样式 { rel:'stylesheet', href }。样例：css 为 [{href:'/a.css',critical:true,content:'body{margin:0}'},{href:'/b.css',critical:false}]、images [{src:'/hero.avif',lcp:true}]、fonts [{href:'/f.woff2'}]、origins ['https://cdn.x.com'] 时，inline 是 ['body{margin:0}']，links 依次是 image 的 preload、font 的 preload、preconnect、/b.css 的 stylesheet。\npickHint(desc)：desc 是 { href, origin:'same'|'third', timing:'now'|'next'|'dns', kind:'image'|'script'|'font'|'style' }，返回 { rel, as?, crossorigin? }。timing 为 dns 时一律 { rel:'dns-prefetch' }；timing 为 next 得 { rel:'prefetch' }；origin 为 third 且 timing 为 now 得 { rel:'preconnect' }；origin 为 same 且 timing 为 now 得 { rel:'preload', as: kind }，kind 为 font 时再加 crossorigin:'anonymous'。样例：same+now+font 得 { rel:'preload', as:'font', crossorigin:'anonymous' }，third+now 得 { rel:'preconnect' }。\nplanImages(images, foldIndex)：images 是 [{ src, lcp }]，下标不超过 foldIndex 算首屏。返回数组，每项 { src, loading, fetchpriority, decoding }：lcp 为 true 得 'eager' 与 'high'；否则首屏内得 'eager' 与 'auto'、首屏外得 'lazy' 与 'auto'；decoding 一律 'async'。样例：images 为 [{src:'/a'},{src:'/b',lcp:true},{src:'/c'}]、foldIndex 0 时得 /a eager/auto、/b eager/high、/c lazy/auto；空数组得空数组。",
+    "start": "function planHead(page) {\n  // 先想：首屏真正缺一不可的资源有哪几类，各自该以什么形式进 head。\n  // 再想：同一种资源之间先后怎么排，内联与外链的边界在哪。\n}\n\nfunction pickHint(desc) {\n  // 先想：一个地址要提示的是「现在就取」「下一页取」还是只提前握手。\n  // 再想：同源与第三方在 now 时为什么答案不一样。\n}\n\nfunction planImages(images, foldIndex) {\n  // 先想：哪张图是首屏主角，它的加载方式是硬性的。\n  // 再想：首屏内外的分界用下标比还是用高度比。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "head 里放什么",
+      "short": "首屏",
+      "summary": "关键 CSS 内联，LCP 图与字体预加载，第三方域预连接，非关键样式留成外链，四段顺序固定。",
+      "nodes": ["fe.perf.loading.critical-path"],
+      "steps": [
+        "先把 critical 为 true 的 CSS content 提出来内联",
+        "再按图片、字体、域名、非关键样式四段拼 links",
+        "验证 LCP 图的 preload 带 fetchpriority:'high'"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "资源提示各管一段",
+      "short": "提示",
+      "summary": "dns 与 next 先命中，第三方的 now 只做预连接，同源的 now 才是真的预加载。",
+      "nodes": ["fe.perf.loading.resource-hint"],
+      "steps": [
+        "先判 timing：dns 与 next 两种直接给答案",
+        "再判 origin：third 且 now 走 preconnect",
+        "最后同源 now 按 kind 映射 as，字体补 crossorigin"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "图片的加载方式",
+      "short": "图片",
+      "summary": "LCP 图必须 eager 加高优先级，首屏内提前取、首屏外才懒加载，解码统一异步。",
+      "nodes": ["fe.perf.loading.resource-hint"],
+      "steps": [
+        "先把 lcp 图单独拎出来，它永远不 lazy",
+        "用下标与 foldIndex 比出首屏内外",
+        "每张图都补上 decoding:'async'"
+      ]
+    }
+  ]
+}

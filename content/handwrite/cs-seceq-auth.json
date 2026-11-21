@@ -1,0 +1,56 @@
+{
+  "id": "cs-seceq-auth",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写鉴权与越权",
+  "source": "鉴权与授权：JWT 校验、OAuth2 授权码 + PKCE、RBAC 越权判定",
+  "tagline": "验一遍令牌、走一趟授权码流程，再按角色与归属判这次操作能不能做。",
+  "difficulty": 3,
+  "stacks": ["seceq"],
+  "topics": ["auth"],
+  "coach": {
+    "entry": "verifyToken",
+    "signature": "verifyToken(token, key, opts, hmac) · authorize(req, clients) · can(subject, action, resource, policy)",
+    "brief": "写鉴权侧三段：令牌三段式校验、授权码请求校验、按角色与资源归属判越权。",
+    "goal": "一、verifyToken(token, key, opts, hmac) 返回 { valid, reason, exposed }。token 形如 'header.payload.sig'（两段都是 JSON 字符串），sig 为 hmac(header + '.' + payload, key)，hmac 由调用方传入。段数不是 3 为 'malformed'；header.alg 为 'none' 为 'alg-none'；签名不等为 'bad-signature'；payload.exp 存在且 opts.now 大于它 'expired'；payload.nbf 存在且 opts.now 小于它 'not-yet'；否则 valid true、reason 'ok'。exposed 是 payload 里命中 password、ssn、idCard、creditCard 的键名，按 payload 键顺序，失败也照算。\n二、authorize(req, clients) 返回 { ok, code, redirectTo, error }，校验顺序固定。req 为 { clientId, redirectUri, responseType, scope, state, codeChallenge, codeChallengeMethod }，clients 为 { 客户端 id: { redirectUris, scopes } }。clientId 不在 clients 为 'invalid_client'；redirectUri 不在白名单为 'invalid_redirect_uri'（精确相等、不认前缀）；responseType 不是 'code' 为 'unsupported_response_type'；state 缺失或空串为 'missing_state'；scope 有未授权项为 'invalid_scope'；codeChallengeMethod 为 'S256' 但缺 codeChallenge 为 'pkce_required'。成功时 code 为 clientId + ':' + state，redirectTo 是 redirectUri 拼上 code 与 state 两个参数；失败时 code 为 null、error 取第一个。\n三、can(subject, action, resource, policy) 返回 { allowed, reason }。subject 为 { id, roles, tenantId, mfa }，resource 为 { ownerId, tenantId, type }，policy.roles 每项为 { actions, sameTenant, requireMfa }。角色一个都不在 policy.roles 为 'no-role'；命中角色里 sameTenant 且双方 tenantId 不同为 'cross-tenant'；requireMfa 且 subject.mfa 不为 true 为 'mfa-required'；任一角色同时过了动作与这两条限制才 allowed true、'ok'，actions 含 '*' 可做任何动作。",
+    "start": "function verifyToken(token, key, opts, hmac) {\n  // 三段各是什么、签名算的是哪两段拼起来，先验签还是先验时间。\n  // alg 写成 none 意味着什么；payload 里哪些键不该出现。\n  return { valid: false, reason: '', exposed: [] }\n}\n\nfunction authorize(req, clients) {\n  // 一次授权码请求要逐项对：客户端、回跳地址、响应类型、state、范围、PKCE。\n  // 哪一项最容易被放过，顺序就最讲究。\n}\n\nfunction can(subject, action, resource, policy) {\n  // 先把角色映射成能做的动作，再分别想横向和纵向越权。\n  // 高风险动作还差什么条件。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "令牌先验真",
+      "short": "令牌",
+      "summary": "拆三段、核签名、认 alg none、比 exp 与 nbf，再顺带查 payload 里有没有不该存的敏感键。",
+      "nodes": ["cs.seceq.auth.session-token"],
+      "steps": [
+        "按点切开，段数不对直接判格式问题",
+        "签名验 header 与 payload 两段拼起来的结果，hmac 用传入的那个",
+        "时间校验在签名之后，敏感键的检查失败也要照做"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "授权码别跳错",
+      "short": "OAuth",
+      "summary": "逐项校验客户端、回跳地址、响应类型、state、范围和 PKCE，失败只报第一个错并给出回跳地址。",
+      "nodes": ["cs.seceq.auth.oauth-sso"],
+      "steps": [
+        "回跳地址必须精确匹配，不能拿前缀或后缀糊过去",
+        "state 缺失要单独报，不能当成空串继续走",
+        "成功时把 code 和 state 都拼回 redirectTo"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "越权怎么拦",
+      "short": "越权",
+      "summary": "按角色映射动作，用租户归属挡横向越权、用 MFA 挡高风险动作，两者都过才放。",
+      "nodes": ["cs.seceq.auth.rbac-iacl"],
+      "steps": [
+        "先看 subject 的角色在不在策略里，不在就没有下文",
+        "同一角色要同时过动作检查、租户检查、MFA 检查",
+        "多个角色时只要有一个通过就算允许"
+      ]
+    }
+  ]
+}

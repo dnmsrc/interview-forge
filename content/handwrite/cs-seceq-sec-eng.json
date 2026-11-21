@@ -1,0 +1,56 @@
+{
+  "id": "cs-seceq-sec-eng",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写安全运营",
+  "source": "安全工程：依赖漏洞与 SBOM、WAF 风控、审计与泄露应急",
+  "tagline": "查一遍依赖漏洞出 SBOM，挡一阵异常流量，再给泄露事件定级并开处置清单。",
+  "difficulty": 4,
+  "stacks": ["seceq"],
+  "topics": ["sec-eng"],
+  "coach": {
+    "entry": "auditDeps",
+    "signature": "auditDeps(deps, advisories) · createWaf(rules) · handleIncident(event, now)",
+    "brief": "写安全运营三段：依赖版本与公告比对、按限流与人机规则挡请求、泄露事件的定级与处置。",
+    "goal": "一、auditDeps(deps, advisories) 返回 { vulnerable, sbom }。deps 为 [{ name, version }]，version 是 '1.2.3' 三段数字；advisories 为 [{ name, range }]，range 支持 '<1.5.0'、'>='、'>'、'<='、精确 '1.2.3'，以及空格分隔的两段组合（两段都要满足），逐段比主、次、修订。vulnerable 按 deps 顺序、同一依赖多条公告按 advisories 顺序，每项 { name, version, advisory }。sbom 按 name 升序为 [{ name, version }]，deps 为空时两者都是 []。\n二、createWaf(rules) 返回 { judge(req, now) }，同一实例要记住发过的请求。rules 为 { windowMs, limit, blockMs, blockedUas }，req 为 { ip, ua, path, captcha }。判定顺序固定：now 小于封锁截止时间时 action 为 'block'、reason 'blocked'、retryAfter 是剩余毫秒；ua 在 blockedUas 且 captcha 不是 'passed' 为 'challenge'、reason 'bot-ua'、retryAfter 0；该 ip 在 [now - windowMs, now] 内请求数已到 limit 为 'block'、reason 'rate-limit'、retryAfter 为 blockMs 且截止时间设为 now + blockMs；其余 'allow'、'ok'、retryAfter 0 并记一次访问。被 challenge 的不计数，窗口按 now 淘汰。\n三、handleIncident(event, now) 返回 { severity, notifyBy, actions, chainOk }。event 为 { type, affected, detectedAt, log }，log 是 [{ seq, hash, prev }]。severity：affected 不小于 10000 为 'P1'、不小于 100 为 'P2'、其余 'P3'，type 为 'data-leak' 时最低 'P2'。notifyBy 在 data-leak 时为 detectedAt 加 72 小时的毫秒数，其他类型 null。actions 固定：data-leak 为 ['contain', 'rotate-keys', 'notify-regulator']，credential-stuffing 为 ['block-ip', 'force-reset']，dep-taint 为 ['pin-version', 'rebuild']，其余 ['triage']。chainOk 要求 seq 从 1 连续、首项 prev 为 null、后续 prev 等于上一项 hash，任一不满足为 false。",
+    "start": "function auditDeps(deps, advisories) {\n  // 版本号怎么比大小，range 的几种写法和两段组合各怎么套。\n  // 同一依赖撞多条公告、多个依赖都要保留原顺序。\n  return { vulnerable: [], sbom: [] }\n}\n\nfunction createWaf(rules) {\n  // 这个实例要记住什么：每个 ip 的访问时间、什么时候解除封锁。\n  // 判定有先后：已封锁的、一看就是脚本的、超频的、正常放行。\n  return {\n    judge(req, now) {\n      return { action: 'allow', reason: 'ok', retryAfter: 0 }\n    }\n  }\n}\n\nfunction handleIncident(event, now) {\n  // 定级看受影响范围，通报时限看事件类型，处置动作按类型查表。\n  // 审计日志链从哪一项开始对、断在哪里。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "依赖漏洞扫一遍",
+      "short": "供应链",
+      "summary": "把依赖版本和公告范围比对出命中项，再输出按名字排好的 SBOM。",
+      "nodes": ["cs.seceq.sec-eng.owasp"],
+      "steps": [
+        "先写版本比较：主、次、修订逐段比数字",
+        "把 range 拆成单个条件或空格分隔的组合条件",
+        "vulnerable 保留依赖顺序，sbom 按 name 升序"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "异常流量先挡住",
+      "short": "风控",
+      "summary": "同一个 WAF 实例记住每个 IP 的访问时间与封锁期，按已封锁、脚本特征、超频、放行的顺序判定。",
+      "nodes": ["cs.seceq.sec-eng.ratelimit-waf"],
+      "steps": [
+        "状态放闭包：按 ip 存访问时间戳，再存一个封锁截止时间",
+        "每次判定先看是否还在封锁期，再看 UA 与验证码",
+        "到限就封锁并把截止时间往后推，被挑战的请求不计数"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "定级开处置单",
+      "short": "应急",
+      "summary": "按受影响范围定级、按类型给通报时限与固定动作清单，再校验审计日志的哈希链有没有断。",
+      "nodes": ["cs.seceq.sec-eng.audit"],
+      "steps": [
+        "先定级，data-leak 要抬到至少 P2",
+        "通报时限只在 data-leak 上算，72 小时换成毫秒",
+        "哈希链逐项对 seq 与 prev，断一项就判 false"
+      ]
+    }
+  ]
+}

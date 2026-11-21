@@ -1,0 +1,83 @@
+{
+  "id": "fe-vue-runtime",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写渲染器内核",
+  "source": "Vue 3 runtime-core 渲染器（宿主抽象、组件更新、keyed diff、内置组件）",
+  "tagline": "同一份 VNode 落到任意宿主，节点变了只动该动的一项，内置组件自己换挂载点。",
+  "difficulty": 4,
+  "stacks": [
+    "vue"
+  ],
+  "topics": [
+    "runtime"
+  ],
+  "coach": {
+    "entry": "createRenderer",
+    "signature": "createRenderer(host) · patchKeyedChildren(prevKeys, nextKeys)",
+    "brief": "写一个渲染器：只通过宿主动作建节点，组件更新复用旧节点，带 key 的列表只搬最少的那几个。",
+    "goal": "createRenderer(host)：host 只有 createElement、createText、insert、remove、setProp、removeProp、setText 七个动作，renderer 不碰平台对象；返回 { mount, patch, unmount, render, cacheSize }。\nmount(vnode, container)：vnode 是 { type, props, children }、文本是 { type: '#text', text }，用 host 动作建节点、设 props、插 children，返回根节点。\npatch(prev, next, container)：type 相同就复用——props 增改走 setProp、删 key 走 removeProp、文本变走 setText，返回同一个节点；type 不同卸旧建新。mount 一个 id 'a'、文本 'hi' 的 div 再 patch 成 id 'b' 加 title、文本 'yo'，createElement 不能增加、文本要变 'yo'。\nrender(renderFn, state, container)：挂载后返回 { update() }；state.n 从 0 改到 2 再 update()，文本变 '2' 且 createElement 不再被调用。\n内置组件：teleport 的 children 挂到 props.to；keepalive 同一 cacheKey 第二次挂载返回同一个节点、cacheSize() 为 1；transition 挂载后子节点 class 含 'fade-enter-active' 且原有 class 不丢。\npatchKeyedChildren(prevKeys, nextKeys) 返回 { reused, inserted, removed, moved }：共有 key 按 next 顺序进 reused，inserted 在 next 不在 prev、removed 反过来，moved 是保留 key 里最少重新插入几次（新插入不算）。['a','b','c','d'] → ['d','a','b','c'] 得 moved 1；['a','c'] → ['a','b','c'] 得 inserted ['b']、moved 0；['a','b','c'] → ['c','b','a'] 得 moved 2；重复 key 只有第一次算复用。",
+    "start": "function createRenderer(host) {\n  // 先想：renderer 手里只有 host 给的几个动作，它能知道的「节点」是什么。\n  // 再想：同 type 的 vnode 第二次来，哪些东西可以原样留着不重建。\n  return {\n    mount(vnode, container) {\n    },\n    patch(prev, next, container) {\n    },\n    unmount(vnode, parent) {\n    },\n    render(renderFn, state, container) {\n    },\n    cacheSize() {\n    }\n  }\n}\n\nfunction patchKeyedChildren(prevKeys, nextKeys) {\n  // 先想：哪些 key 留下来了，留下来的里面谁真的需要动。\n  // 「最少搬几个」和「最长递增子序列」是什么关系。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "节点落到任意宿主",
+      "short": "宿主",
+      "summary": "renderer 只调 host 提供的建节点、插入、改属性几个动作，同一份 vnode 换个宿主也能落下去。",
+      "nodes": [
+        "fe.vue.runtime.custom-renderer"
+      ],
+      "steps": [
+        "把元素的 type 交给 host.createElement，'#text' 交给 host.createText",
+        "props 逐项走 host.setProp，children 逐个 host.insert 到父节点",
+        "用记录型宿主验证：createElement 只在该建的时候被调用"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "挂一次更一次",
+      "short": "更新",
+      "summary": "render 函数给出 vnode，状态变了再调 update 时要复用节点，只改文本和属性，不能整棵重建。",
+      "nodes": [
+        "fe.vue.runtime.update-flow"
+      ],
+      "steps": [
+        "render 时把 renderFn(state) 的结果存下来",
+        "update 时重新 render，把新旧 vnode 交给 patch",
+        "同 type 时复用节点：文本走 setText，属性增删走 setProp / removeProp",
+        "验证 update 之后 createElement 的调用次数没有变"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "谁该动谁不该动",
+      "short": "diff",
+      "summary": "按 key 分出留下的、新来的、要走的，再用最长递增子序列算出最少搬动几个节点。",
+      "nodes": [
+        "fe.vue.runtime.diff-key"
+      ],
+      "steps": [
+        "先按 key 分组，统计 reused / inserted / removed",
+        "把保留 key 在旧列表里的下标按新顺序排成序列",
+        "求这个序列的最长递增子序列，moved = 保留数 - 子序列长度",
+        "验证 [a,b,c,d] → [d,a,b,c] 只移动 1 个"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "内置组件先接管",
+      "short": "内置",
+      "summary": "teleport 改挂载目标，keepalive 按 key 复用节点，transition 挂载时补进场类名。",
+      "nodes": [
+        "fe.vue.runtime.builtin-components"
+      ],
+      "steps": [
+        "mount 入口先按 type 分流，这三类 vnode 走单独分支",
+        "teleport 把 children 挂到 props.to，不挂当前容器",
+        "keepalive 按 cacheKey 存节点，命中时直接返回同一个",
+        "transition 给子节点 class 追加进场类名，原有 class 保留"
+      ]
+    }
+  ]
+}

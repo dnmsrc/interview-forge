@@ -1,0 +1,56 @@
+{
+  "id": "be-node-runtime",
+  "version": 3,
+  "domain": "be",
+  "title": "手写模块与多进程",
+  "source": "Node CommonJS/ESM 模块加载、Cluster 与 BFF 聚合",
+  "tagline": "按依赖顺序执行模块、轮询分派进程，再聚合下游做降级。",
+  "difficulty": 3,
+  "stacks": ["node"],
+  "topics": ["runtime"],
+  "coach": {
+    "entry": "loadModules",
+    "signature": "loadModules(modules, entry, mode) · clusterRun(workers, requests) · bffMerge(targets, responses)",
+    "brief": "写模块加载顺序、多进程轮询分派和 BFF 聚合降级三段行为。",
+    "goal": "一、loadModules(modules, entry, mode)：modules 是 [{ id, deps }]，entry 是入口 id，mode 取 'cjs' 或 'esm'。按依赖深度优先执行，返回 { executed, partials }：executed 是执行顺序（依赖先、自己后），partials 是循环依赖时被提前返回空导出的模块 id。cjs 遇到正在加载中的模块就返回它当前的空导出并继续，把 id 记进 partials；esm 遇到循环依赖抛错，消息带模块 id。modules=[{id:'a',deps:['b']},{id:'b',deps:[]}]、entry 'a' 返回 executed ['b','a']、partials []；把 b 的 deps 改成 ['a'] 后 cjs 返回 executed ['b','a']、partials ['a']，esm 抛错。entry 或 deps 指向不存在的 id 抛错。\n二、clusterRun(workers, requests)：workers 是初始工作进程 id，requests 是 [{ id, crash }]。按请求顺序轮询分给存活进程（从第 0 个起逐个轮）；crash 的请求处理完该进程退出并立刻重启（新 id 为原 id + '-r' + 重启次数），restarts 记 { worker, replacement }。返回 { assignments, restarts, workers }：assignments 是 [{ req, worker }]，workers 是最终存活 id。requests=[] 返回 assignments 与 restarts 为 []、workers 为原数组副本。workers=['w1','w2']、requests=[{id:'a'},{id:'b',crash:true},{id:'c'}] 返回 a 给 w1、b 给 w2、c 给 w1，restarts [{worker:'w2',replacement:'w2-r1'}]，workers ['w1','w2-r1']。\n三、bffMerge(targets, responses)：targets 是 [{ name, fallback }]，responses 是 { name: { ok, data } }。ok 为 true 取 data，false 或缺失取 fallback 并把 name 记进 degraded。返回 { data, degraded }，键序按 targets 顺序。targets=[] 返回 { data: {}, degraded: [] }；targets=[{name:'user',fallback:{id:0}},{name:'cart',fallback:[]}]、responses={user:{ok:true,data:{id:7}},cart:{ok:false}} 返回 data { user: {id:7}, cart: [] }、degraded ['cart']。",
+    "start": "function loadModules(modules, entry, mode) {\n  // 依赖图怎么走；正在加载的模块要不要留个标记。\n  // 两种模块系统碰上环时，表现差在哪。\n}\n\nfunction clusterRun(workers, requests) {\n  // 请求一个一个来，下一份该给谁；进程崩了之后原来的位置怎么补。\n}\n\nfunction bffMerge(targets, responses) {\n  // 每个下游结果只有两种结局：拿到数据，或者用兜底值。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先加载依赖再执行",
+      "short": "模块",
+      "summary": "把模块表当成图：依赖先执行，遇到环时 CommonJS 给空导出、ESM 直接报错。",
+      "nodes": ["be.node.runtime.module-process"],
+      "steps": [
+        "按 deps 深度优先走，正在加载的模块单独打标记",
+        "让 cjs 碰环就返回空导出，并把 id 记进 partials",
+        "让 esm 碰环抛错，消息里带上模块 id"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "请求轮着给进程",
+      "short": "多进程",
+      "summary": "主进程按轮询把请求分给工作进程，崩掉的进程当场重启并接回原来的队形。",
+      "nodes": ["be.node.runtime.cluster-bff"],
+      "steps": [
+        "维护一个轮询下标，每来一个请求就往下走一格",
+        "处理完 crash 请求就换新 id 替换该进程",
+        "把重启记录与最终进程列表一起返回"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "下游挂了就降级",
+      "short": "BFF",
+      "summary": "BFF 把多个下游结果拼成一张响应，哪个失败就落回自己的兜底值并留下记录。",
+      "nodes": ["be.node.runtime.cluster-bff"],
+      "steps": [
+        "按 targets 顺序遍历，不要并列处理",
+        "按 ok 取 data，否则取 fallback",
+        "让 degraded 只记名字，顺序跟 targets 一致"
+      ]
+    }
+  ]
+}

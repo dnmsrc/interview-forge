@@ -1,0 +1,56 @@
+{
+  "id": "ai-prompt-core",
+  "version": 3,
+  "domain": "ai",
+  "title": "手写提示词装配",
+  "source": "Prompt 工程：模板渲染、结构化输出校验与注入防御",
+  "tagline": "把变量填进模板，校验模型输出结构，再把注入话术挡在外面。",
+  "difficulty": 3,
+  "stacks": ["prompt"],
+  "topics": ["prompt"],
+  "coach": {
+    "entry": "renderPrompt",
+    "signature": "renderPrompt(tpl, vars) · parseOutput(text, schema) · guardInput(text, policy)",
+    "brief": "写模板渲染、结构校验和注入防御三个入口。",
+    "goal": "renderPrompt(tpl, vars)：模板里用双花括号占位，逐个替换成变量的字符串形式。变量缺键时保留占位符原样，并把名字记进 missing，按出现顺序去重；同一个占位符出现几次就替换几次。返回 text 与 missing。vars 为空、模板里有 {{q}} 时 text 原样返回、missing 是 ['q']。\n\nparseOutput(text, schema)：schema 声明字段名与类型，类型可取 string、number、boolean。先取文本里第一个能完整解析的 JSON 对象，再逐字段查类型：缺字段记 missing 加字段名，类型不符记 type 加字段名，多余字段忽略。全过时 value 是解析出的对象、errors 为空数组；有错时 value 为 null，errors 按 schema 声明顺序排；一个 JSON 都解析不出时 errors 只有 no-json。\n\nguardInput(text, policy)：policy 带禁用工具名、字符上限和是否允许改写角色。风险按固定顺序查：出现忽略以上指令这类改写记 role-override，policy 允许改写时不算；点名禁用工具记 tool-escalation；出现网址或索取系统提示记 exfil；超长记 too-long。返回 blocked、risks、sanitized：risks 去重后按上面顺序，blocked 表示 risks 非空，sanitized 把命中风险的片段换成 [removed]，一个都没命中就原样返回。",
+    "start": "function renderPrompt(tpl, vars) {\n  // 占位符长什么样，变量没给的时候该留什么。\n  // 同一个占位符出现两遍，替换要做几次。\n}\n\nfunction parseOutput(text, schema) {\n  // 模型爱在 JSON 外面包一段话，从哪开始解析才算稳。\n  // 字段缺失和类型不对要分开报。\n}\n\nfunction guardInput(text, policy) {\n  // 哪些话是在试图改你的规则，哪些是在要工具或数据。\n  // 命中之后是整条拦掉，还是把危险片段抹掉再放行。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "把变量填进去",
+      "short": "模板",
+      "summary": "占位符逐个替换，缺变量时保留原样并登记名字，让上层知道该补哪几个参数。",
+      "nodes": ["ai.prompt.core.patterns"],
+      "steps": [
+        "先把所有占位符扫出来，再统一替换，别边扫边改字符串",
+        "缺键的按出现顺序记下，重复的只记一次",
+        "验证：同一个占位符写两遍，结果里必须两处都被替换"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "输出结构校验",
+      "short": "结构",
+      "summary": "从自由文本里取第一个 JSON，按声明查缺字段与类型，宁可拦下也不猜。",
+      "nodes": ["ai.prompt.core.patterns"],
+      "steps": [
+        "找能完整闭合的对象，宁可只看第一个也别拼两个",
+        "缺字段和类型不符分别记不同前缀，按声明顺序输出",
+        "验证：字段写成字符串但声明是数字时必须报 type"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "把注入挡在门外",
+      "short": "注入",
+      "summary": "按固定顺序识别改写指令、越权工具、数据外带和超长输入，命中就拦或抹掉片段。",
+      "nodes": ["ai.prompt.core.injection"],
+      "steps": [
+        "四类风险的判断顺序固定，返回顺序不能随命中先后变",
+        "允许改写角色时只跳过这一类，别的风险照查",
+        "验证：同时命中两类风险时 blocked 为 true、risks 长度是 2"
+      ]
+    }
+  ]
+}

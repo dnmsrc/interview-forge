@@ -15,8 +15,8 @@ const items = [
   { to: '/', title: '今日', icon: 'flame', desc: '按复习进度排好的今日任务' },
   // 手写代码：从空白文件开始写一段能讲清的代码，一题拆成几关
   { to: '/handwrite', title: '手写代码', icon: 'code' },
-  // 项目闯关与做题体系并行：一个从「做出来」入手，一个从「说得清」入手
-  { to: '/projects', title: '项目闯关', icon: 'zap', desc: '真敲代码 · 逐关解锁 · 边做边学' },
+  // 项目闯关**暂时下线**（2026-11-22）：后期可能整套替换，导航先摘掉，路由文件里注释保留。
+  // { to: '/projects', title: '项目闯关', icon: 'zap', desc: '真敲代码 · 逐关解锁 · 边做边学' },
   { to: '/placement', title: '入门摸底', icon: 'brain', desc: '按先后顺序，找出你卡在哪' },
   { to: '/practice', title: '练习模式', icon: 'pen', desc: '随机抽题 · AI 批改 · 逐层追问' },
   { to: '/mistakes', title: '错题本', icon: 'alert', desc: '汇总答错的题，集中攻克' },

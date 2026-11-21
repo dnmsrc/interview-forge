@@ -1,0 +1,84 @@
+{
+  "id": "fe-vue-composition",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写组合式内核",
+  "source": "Vue 3 组合式 API 与 <script setup> 编译宏",
+  "tagline": "setup 何时跑、钩子怎么排、mixin 怎么合、宏编译什么，全由你定。",
+  "difficulty": 3,
+  "stacks": [
+    "vue"
+  ],
+  "topics": [
+    "composition"
+  ],
+  "coach": {
+    "entry": "createInstance",
+    "signature": "createInstance(setup, props) · mergeOptions(base, mixins) · compileMacros(spec)",
+    "brief": "写一套组合式内核：执行 setup、登记生命周期、合并 mixin、把 defineProps 与 defineModel 的宏编译成数据。",
+    "goal": "createInstance(setup, props)：调用时立刻跑一次 setup(props, ctx)（还没挂载），ctx 有 onMounted(cb) 与 onUnmounted(cb)；返回对象作为 state、返回函数作为 render；返回 { state, render, mount(), unmount() }。日志里 setup 早于 mounted；mount() 按注册顺序跑 onMounted，unmount() 按注册顺序跑 onUnmounted 且第二次不再跑；setup 结束后再调 ctx.onMounted 抛错；同一 setup 工厂建两个实例 state 各自独立，卸载一个只跑自己的清理。\nmergeOptions(base, mixins) 返回 { data, methods, created, mounted }：mixin 按数组顺序先合、组件自身最后覆盖；data 是函数，调用时收集各层 data() 的键合并，同名后者覆盖前者；methods 同名后者覆盖前者；created 与 mounted 是函数数组，按 mixin 顺序、组件自己的接最后；输入对象不能被改。\ncompileMacros(spec)（spec = { props, models }）返回 { propDefs, models, resolveProps(raw) }：{ msg: String } 这类简写规范成 { type: String }，default / required 保留；models 每项 { name, event }，event 为 'update:' + name，缺省按 ['modelValue']。resolveProps：声明过的取 raw 值；Boolean 没传给 false、传 '' 转 true；没传有 default 用 default（函数就调用）；required 没传抛错；没传没 default 的非 Boolean 不出现；没声明的键进 attrs。样例：props = { count: { type: Number, default: 1 }, disabled: Boolean, msg: { type: String, required: true } }，resolveProps({ msg: 'h', count: 5, extra: 'x', disabled: '' }) 得 props { msg: 'h', count: 5, disabled: true }、attrs { extra: 'x' }；resolveProps({}) 抛错。",
+    "start": "function createInstance(setup, props) {\n  // 先想：setup 在这一步跑的时候，实例是什么、props 从哪来。\n  // 再想：钩子先存着，什么时候按什么顺序放出去。\n  return {\n    state: null,\n    render: null,\n    mount() {\n    },\n    unmount() {\n    }\n  }\n}\n\nfunction mergeOptions(base, mixins) {\n  // 先想：几层同名 key 叠在一起时，谁盖谁。\n  // 再想：钩子为什么不能互相覆盖，只能排队。\n}\n\nfunction compileMacros(spec) {\n  // 先想：props 的简写和对象写法，规范之后长什么样。\n  // 再想：没传的值、布尔值、必填项，各走哪条分支。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "setup 何时执行",
+      "short": "时序",
+      "summary": "实例一创建就跑 setup，返回值决定 state 还是 render；挂载钩子先登记，mount 时按注册顺序放出去。",
+      "nodes": [
+        "fe.vue.composition.setup-lifecycle"
+      ],
+      "steps": [
+        "先建实例骨架，把 props 和 ctx 备好再调用 setup",
+        "把 setup 的返回值分流成 state 或 render",
+        "钩子先塞进队列，mount / unmount 时依次执行",
+        "验证 setup 之后注册钩子会抛错"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "两套写法怎么合",
+      "short": "合并",
+      "summary": "组件选项和 mixin 叠在一起：数据和方法后者覆盖前者，生命周期钩子不能覆盖，只能排队。",
+      "nodes": [
+        "fe.vue.composition.options-vs-composition"
+      ],
+      "steps": [
+        "把 mixin 数组按顺序摊平，最后接上组件自身选项",
+        "data 保留成函数，调用时逐层取键合并",
+        "methods 用合并覆盖，钩子收集成数组",
+        "验证合并过程不改动入参对象"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "复用还得能收尾",
+      "short": "回收",
+      "summary": "同一个 composable 工厂跑在两个实例里，状态互不串；卸载时各自的清理只跑一次。",
+      "nodes": [
+        "fe.vue.composition.composable-design"
+      ],
+      "steps": [
+        "让每次 setup 调用各自建自己的状态对象",
+        "在 setup 里用 ctx.onUnmounted 登记清理",
+        "验证卸载一个实例不影响另一个的 state",
+        "验证重复卸载不会把清理跑第二遍"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "宏编译出什么",
+      "short": "宏",
+      "summary": "把 defineProps 的规格规范成 propDefs，按规则解出 props 与 attrs，再把 defineModel 变成事件名。",
+      "nodes": [
+        "fe.vue.composition.sfc-macros"
+      ],
+      "steps": [
+        "把构造函数简写规范成 { type: 构造函数 }",
+        "resolveProps 里逐条处理默认值、布尔转换、必填缺失",
+        "未声明的键收进 attrs，别混进 props",
+        "models 每项补出 update: 事件名"
+      ]
+    }
+  ]
+}

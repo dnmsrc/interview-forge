@@ -1,0 +1,80 @@
+{
+  "id": "fe-browser-render",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写渲染流水线",
+  "source": "浏览器渲染流水线：解析、布局与失效传播",
+  "tagline": "把 HTML 切成树、算出盒子坐标，再判断一次改动该重排还是重绘。",
+  "difficulty": 4,
+  "stacks": [
+    "browser"
+  ],
+  "topics": [
+    "render"
+  ],
+  "coach": {
+    "entry": "parseDOM",
+    "signature": "parseDOM(html) · layoutTree(root, viewport) · markDirty(root, changes)",
+    "brief": "写一个渲染内核的三段：HTML 变节点树、节点树变盒子坐标、一次样式改动算出要重排和重绘哪些节点。",
+    "goal": "parseDOM(html)：把 HTML 片段解析成节点树，元素返回 { tag, attrs, children }，文本返回 { tag: '#text', text }。'<div class=\"a\">hi<span>x</span></div>' 得到 div 的 attrs 为 { class: 'a' }、两个子节点（文本 'hi' 与 span）；自闭合的 '<img src=\"a.png\"/>' 的 children 是空数组；纯空白文本节点丢掉；多根片段包成 { tag: '#root', attrs: {}, children }。\nlayoutTree(root, viewport)：返回 { 节点 id: { x, y, w, h } }，只收录带 attrs.id 的元素。元素默认 block，width/height/margin 从 attrs.style 读，只支持 width:100px;height:50px;margin:10px 这种单值写法。根从 (0,0) 开始、宽取 viewport.width；子元素从父内容区左上角按自身 margin 偏移，内容宽为父内容宽减左右 margin；没写 width 就撑满内容宽，没写 height 就取子元素堆叠总高；不做外边距折叠。\nmarkDirty(root, changes)：changes 是 [{ id, prop }]，返回 { reflow, paint, composite } 三个 id 数组，按文档前序排列并去重。width/height/margin/font-size 算几何变更：该节点的整棵子树与祖先链进 reflow；color/background 算绘制变更：该节点与子树进 paint、祖先不进。节点 style 带 transform（非 none）或 will-change: transform 算已提升为合成层，它的任何变更只进 composite，既不进 reflow 也不往祖先传。changes 为空时三个数组都是空数组。",
+    "start": "function parseDOM(html) {\n  // 先想清楚：一段字符串里，标签、属性、文本靠什么区分开。\n  // 自闭合标签、多根片段、标签之间的空白，各走哪条分支。\n}\n\nfunction layoutTree(root, viewport) {\n  // 每个盒子最终落在哪、占多大：宽度从哪来、高度从哪来。\n  // 子元素相对父的哪个点开始摆，margin 算在谁身上。\n}\n\nfunction markDirty(root, changes) {\n  // 一次改动会影响多少节点：几何和绘制要分开。\n  // 合成层在哪里把传播截住，这一条最容易漏。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先把标签切成树",
+      "short": "解析",
+      "summary": "把一段 HTML 字符串读成节点树：区分开标签、属性和文本，处理自闭合、多根与空白文本。",
+      "nodes": [
+        "fe.browser.render.pipeline"
+      ],
+      "steps": [
+        "写一个按字符前进的扫描，遇到 '<' 才开始读标签",
+        "把属性串解析成对象，class 与 id 原样保留",
+        "把自闭合标签挡在 children 之外，纯空白文本节点丢掉"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "算出每个盒子的位置",
+      "short": "布局",
+      "summary": "用 style 里的 width/height/margin 和父的内容宽，算出每个带 id 元素的 x、y、w、h。",
+      "nodes": [
+        "fe.browser.render.pipeline"
+      ],
+      "steps": [
+        "先给根定起点：0,0，宽度取 viewport.width",
+        "让子元素按自身 margin 偏移，内容宽扣掉左右 margin",
+        "补高度：没写 height 就回头把子元素堆叠高度求和"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "几何脏了传多远",
+      "short": "失效",
+      "summary": "一个节点的尺寸变了，哪些节点必须重算：往上到祖先链，往下到整棵子树。",
+      "nodes": [
+        "fe.browser.render.reflow-repaint"
+      ],
+      "steps": [
+        "先按 id 建一张索引，改动才好定位",
+        "把几何变更往上推祖先链、往下推子树",
+        "输出时按文档前序排列并去重"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "合成层截住传播",
+      "short": "合成",
+      "summary": "被提升成合成层的节点，改动只走合成，不再触发自己之外的重排与重绘。",
+      "nodes": [
+        "fe.browser.render.reflow-repaint"
+      ],
+      "steps": [
+        "先判断节点是否带 transform 或 will-change",
+        "把改动只塞进 composite，别往祖先传",
+        "核对一次：改层内节点的 width，reflow 必须为空"
+      ]
+    }
+  ]
+}

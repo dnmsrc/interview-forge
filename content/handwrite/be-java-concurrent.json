@@ -1,0 +1,56 @@
+{
+  "id": "be-java-concurrent",
+  "version": 3,
+  "domain": "be",
+  "title": "手写线程与线程池",
+  "source": "JDK Thread、synchronized 与 ThreadPoolExecutor",
+  "tagline": "用事件日志驱动状态机、可重入锁与带可见性判定的线程池。",
+  "difficulty": 4,
+  "stacks": ["java"],
+  "topics": ["concurrent"],
+  "coach": {
+    "entry": "threadRun",
+    "signature": "threadRun(events) · createMonitor() · runPool(tasks, size)",
+    "brief": "把线程生命周期、可重入锁和固定大小线程池各写成一段能跑的行为。",
+    "goal": "一、threadRun(events)：events 是 [线程号, 动作]，动作取 'new'、'start'、'blocked'、'runnable'、'done'。合法迁移只有 NEW-start→RUNNABLE、RUNNABLE-blocked→BLOCKED、BLOCKED-runnable→RUNNABLE、RUNNABLE-done→TERMINATED。返回 { trace, states }：trace 按事件顺序记 [线程号, 状态名]，states 是线程号到最终状态的对象。events=[] 返回 { trace: [], states: {} }；[[1,'new'],[1,'start'],[1,'done']] 的 trace 为 [[1,'NEW'],[1,'RUNNABLE'],[1,'TERMINATED']]、states 为 {'1':'TERMINATED'}；重复 'new'、TERMINATED 后再 'start'、BLOCKED 时 'done' 都抛错。\n二、createMonitor()：可重入监视器，返回 { enter(tid), exit(tid), owner(), depth() }。enter：空闲时 owner=tid、depth=1 返回 true；同 tid 重入 depth+1 返回 true；别人持有返回 false 且不改状态。exit：非持有者抛错；depth-1，归零时 owner 置 null；空闲时调用也抛错。m=createMonitor()：enter(1) 两次为 true、depth() 为 2、enter(2) 为 false、owner() 为 1；两次 exit(1) 后 owner() 为 null、depth() 为 0。\n三、runPool(tasks, size)：固定大小线程池，tasks 是 [{ id, cost, published }]，线程从 'w1' 编号。按顺序入队；只有 published 为 true 才执行，false 留队列算未发布。每次取队首可执行任务给最早空闲的线程（同空闲时间取小编号），开始=空闲时间、结束=开始+cost，虚拟时钟从 0 起。返回 { schedule, makespan, pending }：schedule 是 [{ id, worker, start, end }]，makespan 是最大结束时间，pending 是未发布 id。size 小于 1 抛错；tasks=[] 返回 { schedule: [], makespan: 0, pending: [] }；[{id:'a',cost:3,published:true},{id:'b',cost:1,published:true},{id:'c',cost:2,published:false}] 且 size=2 时 a 在 w1 的 0~3、b 在 w2 的 0~1，makespan 3、pending ['c']。",
+    "start": "function threadRun(events) {\n  // 五个动作各自能从哪个状态出发、又落到哪个状态。\n  // 一条非法事件该当场抛错，而不是忽略。\n}\n\nfunction createMonitor() {\n  // 谁拿着锁、重入了几层——两个字段就够。\n  // enter 的三种情况：空闲、自己、别人。\n  return {\n    enter(tid) {},\n    exit(tid) {},\n    owner() {},\n    depth() {}\n  }\n}\n\nfunction runPool(tasks, size) {\n  // 谁的活先干完，下一个任务就给谁。\n  // published 为 false 的任务为什么不能被工作线程看见。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "线程状态别乱跳",
+      "short": "生命周期",
+      "summary": "把五个动作对应的状态迁移写成一张表，让事件一条条走过去，非法迁移当场抛错。",
+      "nodes": ["be.java.concurrent.thread-basics"],
+      "steps": [
+        "列出五个动作各自允许的起始状态与目标状态",
+        "顺序处理 events，每一步都把状态名记进 trace",
+        "拦下非法迁移并直接抛错，不要静默跳过"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "同一把锁重入两次",
+      "short": "同步",
+      "summary": "监视器只记持有者与重入层数：自己人能反复进，别人进不来，退出必须由持有者发起。",
+      "nodes": ["be.java.concurrent.thread-basics", "be.java.concurrent.threadpool-lock"],
+      "steps": [
+        "先维护 owner 与 depth 两个字段",
+        "让 enter 按持有者身份分三支：空闲、自己、别人",
+        "校验 exit 的调用者是持有者，归零时把 owner 清空"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "把任务排进线程池",
+      "short": "线程池",
+      "summary": "固定大小的池子按空闲时间接任务，未发布的写对工作线程不可见，只能留在队列里。",
+      "nodes": ["be.java.concurrent.threadpool-lock"],
+      "steps": [
+        "给每个线程记一个空闲时间，取最小的那个接任务",
+        "按顺序取任务，队首没发布就停住，不许越队",
+        "统计 makespan 与未发布任务列表"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "id": "fe-js-basics",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写类型与转换",
+  "source": "JavaScript 类型判定与相等比较规范（typeof / ToPrimitive / ==）",
+  "tagline": "用同一套标签认类型，再把值一步步折成数字，让 == 的判定有据可查。",
+  "difficulty": 3,
+  "stacks": [
+    "js"
+  ],
+  "topics": [
+    "basics"
+  ],
+  "coach": {
+    "entry": "typeOf",
+    "signature": "typeOf(value) · toNumber(value) · looseEqual(a, b)",
+    "brief": "手写类型标签、ToNumber 和宽松相等：每个值先被折成什么，== 就按折完的结果比。",
+    "goal": "typeOf(value)：返回小写标签 'undefined'/'null'/'boolean'/'number'/'string'/'symbol'/'bigint'/'function'/'array'/'date'/'regexp'/'map'/'set'/'object'。typeof 会骗人的三种必须认对：typeOf(null) → 'null'，typeOf([]) → 'array'，typeOf(new Date(0)) → 'date'，typeOf(function(){}) → 'function'，typeOf(1n) → 'bigint'；这个标签只看值的种类，两个内容相同的对象仍是两个对象。\ntoNumber(value)：按规范折成数字：'42' → 42、' 42 ' → 42、'' → 0、'0x10' → 16、true → 1、false → 0、null → 0、undefined → NaN、[] → 0、[7] → 7、[1,2] → NaN、{} → NaN；对象自己带 valueOf 且返回原始值时优先用它（{valueOf(){return 3}} → 3），否则走 toString 再折；折不出数字一律 NaN。\nlooseEqual(a, b)：实现 == 而不是 ===：null == undefined 为 true、null == 0 为 false、0 == '' 为 true、'0' == false 为 true、[] == false 为 true、[1] == '1' 为 true、[1,2] == '1,2' 为 true、NaN == NaN 为 false、两个内容相同的对象为 false；对象与原始值比较时先把对象折成原始值，两边都是对象只比引用，同一个对象才为 true；NaN 与任何值（包括它自己）都不相等；比较完不修改两边的任何值。",
+    "start": "function typeOf(value) {\n  // typeof 能直接信吗？哪几个值必须另外认。\n  // 数组、Date、正则、Map、Set 各有什么特征可查。\n}\n\nfunction toNumber(value) {\n  // 字符串、布尔、null、undefined 各折成几。\n  // 数组和普通对象分别会折成什么，为什么。\n}\n\nfunction looseEqual(a, b) {\n  // 先想两边类型一样时比什么；不一样时谁先被折。\n  // null/undefined 这一对是唯一的特例。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先把标签认准",
+      "short": "认类型",
+      "summary": "写一个比 typeof 更细的类型标签：null、数组、Date、Map 这些 typeof 认不出的，各自要有自己的名字。",
+      "nodes": [
+        "fe.js.basics.types"
+      ],
+      "steps": [
+        "把 typeof 能直接答的原始类型先返回掉",
+        "把 null 单独判掉，别让它落进 'object'",
+        "用 Object.prototype.toString 或 instanceof 认数组、Date、正则、Map、Set"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "把值折成数字",
+      "short": "折数字",
+      "summary": "实现 ToNumber：字符串按数字字面量规则解析，布尔与 null 各有定值，对象先折原始值再折数字。",
+      "nodes": [
+        "fe.js.basics.coercion"
+      ],
+      "steps": [
+        "先处理字符串：空串、前后空格、十六进制各归各的结果",
+        "给布尔、null、undefined 直接定值",
+        "先试 valueOf 再试 toString，折不出来给 NaN"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "再判两个值相等",
+      "short": "判相等",
+      "summary": "实现 ==：两边类型不同时按规范决定谁被折、折成什么，对象只在同引用时相等。",
+      "nodes": [
+        "fe.js.basics.coercion",
+        "fe.js.basics.types"
+      ],
+      "steps": [
+        "把 null 与 undefined 的互等单独放在最前面",
+        "把数字与字符串、布尔与数字都折成数字再比",
+        "把对象先 ToPrimitive 再和原始值比；两边都是对象只比引用"
+      ]
+    }
+  ]
+}

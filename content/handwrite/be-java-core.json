@@ -1,0 +1,56 @@
+{
+  "id": "be-java-core",
+  "version": 3,
+  "domain": "be",
+  "title": "手写Java语义内核",
+  "source": "Java 语言规范与 JDK 集合、Stream",
+  "tagline": "用 JavaScript 复现 Java 的类型提升、派发链与异常边界。",
+  "difficulty": 3,
+  "stacks": ["java"],
+  "topics": ["core"],
+  "coach": {
+    "entry": "shapeDispatch",
+    "signature": "shapeDispatch(specs) · dedupeStrings(items, ordered) · pipeline(items, divisor)",
+    "brief": "把 Java 的多态派发、集合去重和异常边界各写成一段能跑的行为。",
+    "goal": "一、shapeDispatch(specs)：specs 每条形如 { type, ... }，type 只有 'rect'（w、h）、'square'（side）、'circle'（r），边长与半径都是正整数。面积一律取整数：rect 为 w*h、square 为 side*side、circle 为 r*r*3。返回 { rows, total, avg }：rows 每项 { type, area, via }，via 是这条类型的派发链——circle 为 ['Circle.area']、rect 为 ['Rect.area']、square 为 ['Square.area','Rect.area']（先走自己的方法再复用父类算法）；total 是 area 之和；avg 是整数除法，total 除以条数向下取整。specs=[] 返回 { rows: [], total: 0, avg: 0 }；[{type:'rect',w:2,h:3},{type:'square',side:2},{type:'circle',r:1}] 得到 area 6、4、3，total 13、avg 4；未知 type 或非正整数边长抛错。\n二、dedupeStrings(items, ordered)：字符串按内容去重——'a' 与 'a' 算重复，'a' 与 'A' 不算。ordered 为 true 时按字典序升序（区分大小写）；为 false 或省略时保持首次出现的顺序。返回新数组、不改动 items。items=[] 返回 []；含 null 抛错；['b','a','b','c'] 在 true 时为 ['a','b','c']、false 时为 ['b','a','c']；['x','X','x'] 在 true 时为 ['X','x']、false 时为 ['x','X']。\n三、pipeline(items, divisor)：只遍历一次 items，留下能被 divisor 整除的数字（按原顺序），返回 { kept, sum }，sum 是 kept 之和，kept 为空时 sum 必须是 0。divisor 为 0 或不是整数时抛错；divisor 为负数按绝对值判整除；items 里出现 null、undefined 或非数字时抛错。[1,2,3,4] 且 divisor=2 返回 { kept:[2,4], sum:6 }；divisor=3 返回 { kept:[3], sum:3 }；divisor=5 返回 { kept:[], sum:0 }；[] 返回 { kept:[], sum:0 }。",
+    "start": "function shapeDispatch(specs) {\n  // 三种图形各自的面积怎么算；正方形为什么要绕回父类。\n  // 派发链记谁的名字，未知类型在哪一步拦下来。\n}\n\nfunction dedupeStrings(items, ordered) {\n  // 「内容相同」和「同一个对象」不是一回事。\n  // 有序和保序两种结果，分别对应哪种集合的行为。\n}\n\nfunction pipeline(items, divisor) {\n  // 这一趟遍历里要同时做完筛选和求和。\n  // 哪些输入该直接抛错，而不是返回空结果。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "多态派发算面积",
+      "short": "面向对象",
+      "summary": "同一份规格表交给三种类型各自算面积，正方形先走自己的方法再回落到父类算法。",
+      "nodes": ["be.java.core.oop", "be.java.core.syntax-basics"],
+      "steps": [
+        "先写父类 Rect.area，再让 Square 覆盖并调用父类实现",
+        "用循环遍历 specs，未知 type 要在派发前就抛出来",
+        "用整数除法算平均面积，验证 13 除以 3 得 4"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "按内容去重再排序",
+      "short": "字符串与集合",
+      "summary": "同一份内容算同一个元素，要不要有序决定挑哪种集合：字典序或首次出现顺序。",
+      "nodes": ["be.java.core.string-common", "be.java.core.collection"],
+      "steps": [
+        "写内容相等比较，不要拿引用相等代替",
+        "让 ordered 为 true 走有序集合，false 保住首次出现顺序",
+        "拿 ['x','X','x'] 验大小写不算重复"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "错误边界留一道",
+      "short": "异常与流",
+      "summary": "把过滤与求和收进一趟遍历，参数或元素不合法时在入口边界直接抛出，别让脏值进结果。",
+      "nodes": ["be.java.core.exception-generic", "be.java.core.stream"],
+      "steps": [
+        "先定入口的三类非法输入：除数为 0、非整数、元素非数字",
+        "写一趟遍历，边判整除边累加",
+        "验证空结果时 sum 是 0，而不是抛错或 NaN"
+      ]
+    }
+  ]
+}

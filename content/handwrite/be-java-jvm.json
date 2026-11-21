@@ -1,0 +1,56 @@
+{
+  "id": "be-java-jvm",
+  "version": 3,
+  "domain": "be",
+  "title": "手写GC与类加载",
+  "source": "HotSpot 运行时数据区、类加载与 G1/ZGC",
+  "tagline": "从可达性标记到双亲委派，再按指标给 GC 选型与排查动作。",
+  "difficulty": 3,
+  "stacks": ["java"],
+  "topics": ["jvm"],
+  "coach": {
+    "entry": "gcMark",
+    "signature": "gcMark(heap) · createLoaders(spec) · gcTune(m)",
+    "brief": "把可达性标记、双亲委派加载和 GC 选型判定各写成一段能跑的行为。",
+    "goal": "一、gcMark(heap)：heap 是 { roots, objects }，roots 是 id 数组，objects 是 [{ id, refs }]。从 roots 沿 refs 标记所有可达对象。返回 { alive, garbage }：alive 按 objects 顺序排列（不是访问顺序）。roots=[] 时全部算 garbage；互引但没有根的环（a 引用 b、b 引用 a）也算 garbage；refs 指向不存在的 id 直接忽略；objects 里重复 id 抛错。roots=['a']、objects=[{id:'a',refs:['b']},{id:'b',refs:[]},{id:'c',refs:['a']}] 返回 alive ['a','b']、garbage ['c']。\n二、createLoaders(spec)：spec 是按子到父排列的 [{ name, classes }]，如 [{name:'app',classes:['User']},{name:'ext',classes:['User','Json']},{name:'boot',classes:['String']}]。返回 { load(name) }：按双亲委派从最父级往子级查 classes，第一个命中的加载器负责加载；返回 { loadedBy, visits }，visits 是实际查过的加载器名（父在前）。同一加载器重复加载同类返回 { loadedBy, cached: true }，否则 cached 为 false；全链都没有时抛错且消息带类名。load('User') 返回 loadedBy 'ext'、visits ['boot','ext']；load('String') 返回 loadedBy 'boot'、visits ['boot']。\n三、gcTune(m)：m 是 { heapMb, pauseTargetMs, fullGcPerHour, oldAfterGcRatio, promotionMbPerSec }，返回 { collector, action }。collector：pauseTargetMs<=10 或 heapMb>=16384 取 'ZGC'；否则 heapMb<2048 且 pauseTargetMs>=200 取 'Parallel'；否则 'G1'。action：fullGcPerHour>=5 且 oldAfterGcRatio>=0.9 取 'dump-heap'；否则 heapMb<4096 且 promotionMbPerSec>50 取 'expand-heap'；否则 'hold'。{heapMb:1024,pauseTargetMs:300,fullGcPerHour:1,oldAfterGcRatio:0.4,promotionMbPerSec:10} 返回 {collector:'Parallel',action:'hold'}；{heapMb:32768,pauseTargetMs:200,fullGcPerHour:1,oldAfterGcRatio:0.2,promotionMbPerSec:1} 返回 {collector:'ZGC',action:'hold'}；pauseTargetMs 为 20、fullGcPerHour 为 6、oldAfterGcRatio 为 0.95 时返回 {collector:'ZGC',action:'dump-heap'}。",
+    "start": "function gcMark(heap) {\n  // 一行从根能走到哪里；对象之间的引用就是一张有向图。\n  // 输出顺序跟访问顺序无关，跟哪个数组有关？\n}\n\nfunction createLoaders(spec) {\n  // spec 是从子到父排列的，那查找该从哪一端开始？\n  // 同一个类第二次问，应该少走哪些步。\n  return {\n    load(name) {}\n  }\n}\n\nfunction gcTune(m) {\n  // 停顿目标和堆大小谁先判；选型与排查各写成三条有序规则。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "从根摸到的才算",
+      "short": "GC",
+      "summary": "给一张引用图和一个根集合，标记所有能摸到的对象，剩下的就是可回收的垃圾。",
+      "nodes": ["be.java.jvm.memory-gc"],
+      "steps": [
+        "先按 id 建索引，才能顺着 refs 往下走",
+        "遍历 roots 能走到的所有对象，用 visited 集合避免在环里打转",
+        "按 objects 原顺序筛选输出，不按访问顺序"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "先问父亲再问自己",
+      "short": "类加载",
+      "summary": "加载请求从最顶层往下问，父加载器有就轮不到子；同一个类在每个加载器只加载一次。",
+      "nodes": ["be.java.jvm.classloader"],
+      "steps": [
+        "把 spec 的父子链想清楚，查找方向从尾往前",
+        "记下 visits 与命中的加载器名",
+        "给每个加载器记已加载的类，第二次直接返回缓存命中"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "按指标选回收器",
+      "short": "调优",
+      "summary": "把堆大小、停顿目标、全 GC 频率和晋升速率换成一条条判定，先出选型再出排查动作。",
+      "nodes": ["be.java.jvm.tuning"],
+      "steps": [
+        "按优先级把 collector 的判定排成有序规则",
+        "再把 action 的三条规则接在后面",
+        "用三组指标各跑一次，确认先命中先返回"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "id": "fe-uniapp-ecosystem",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写选型打分",
+  "source": "跨端框架选型：端覆盖矩阵、加权打分与硬约束淘汰",
+  "tagline": "先算每个框架能覆盖哪些端，再按团队与原生要求打分，最后用硬约束筛出唯一答案。",
+  "difficulty": 3,
+  "stacks": ["uniapp"],
+  "topics": ["ecosystem"],
+  "coach": {
+    "entry": "coverage",
+    "signature": "coverage(targets) · rank(req) · pick(req)",
+    "brief": "写一个跨端选型引擎：算端覆盖、按权重打分排序、再按硬约束淘汰给出结论。",
+    "goal": "六个候选按固定顺序 [uniapp, taro, rn, flutter, pwa, capacitor]，支持矩阵写死：uniapp 支持 mp-weixin/mp-alipay/h5/app；taro 支持 mp-weixin/mp-alipay/h5；rn 支持 h5/app；flutter 支持 h5/app/desktop；pwa 只支持 h5；capacitor 支持 h5/app。coverage(targets) 返回 { 框架名: { supported, missing } }，键按固定顺序，missing 是 targets 里该框架不支持的项（保持 targets 顺序），missing 为空即 supported 为 true。样例 targets ['mp-weixin','h5'] → uniapp 与 taro 都是 { supported:true, missing:[] }，rn 是 { supported:false, missing:['mp-weixin'] }。\\nrank(req) 返回数组 [{ framework, score, supported, missing }]，req 是 { team, targets, needNative }：基础分 50，每个 missing 扣 15；team 为 'vue' 时 uniapp 加 10、为 'react' 时 taro 加 10，其余组合不加；needNative 为 true 时 rn 与 flutter 各加 10、pwa 与 capacitor 各扣 10。按分数降序、同分按固定框架顺序排序。样例 { team:'vue', targets:['mp-weixin','h5'], needNative:false } → uniapp 60、taro 50，rn/flutter/pwa/capacitor 都是 35，顺序即 [uniapp, taro, rn, flutter, pwa, capacitor]。\\npick(req) 返回 { pick, rejected }，req 多一个 bundleSensitive。先按 coverage 把 missing 非空的淘汰，reason 'missing-target'；needNative 为 true 时再淘汰 uniapp、taro、pwa、capacitor，reason 'not-native'；bundleSensitive 为 true 时淘汰 flutter，reason 'bundle-size'。rejected 元素是 { framework, reason }，按固定框架顺序，每个框架只留第一条命中的原因（先 missing、再 not-native、再 bundle-size）。剩下里按 rank 的分数与同分规则取第一名作为 pick，全被淘汰则 pick 为 null。样例 { team:'vue', targets:['mp-weixin','h5'], needNative:false } → pick 'uniapp'，rejected 依次是 rn、flutter、pwa、capacitor，reason 都是 'missing-target'；{ targets:['app','h5'], needNative:true } → pick 'rn'（与 flutter 同分，按固定顺序），rejected 依次 uniapp 'not-native'、taro 'missing-target'、pwa 'missing-target'、capacitor 'not-native'。",
+    "start": "function coverage(targets) {\n  // 先想：支持矩阵写成什么结构，missing 保持谁的顺序。\n  // 没有 target 时每个框架该是什么结果。\n}\n\nfunction rank(req) {\n  // 先想：基础分之外有哪几类加减分，分相同怎么定先后。\n}\n\nfunction pick(req) {\n  // 先想：哪些是硬约束直接淘汰，淘汰理由按什么优先级取。\n  // 全被淘汰时返回什么，别硬选一个。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "端覆盖矩阵",
+      "short": "覆盖",
+      "summary": "按写死的支持矩阵算出每个框架缺哪些目标端，missing 保持目标端原本顺序。",
+      "nodes": ["fe.uniapp.ecosystem.cross-framework"],
+      "steps": [
+        "先把六框架的支持端写成表",
+        "对每个框架过滤 targets，得到 missing",
+        "核对输出键按固定顺序，空 targets 时全 supported"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "给候选打分",
+      "short": "打分",
+      "summary": "基础分、缺端扣分、团队血统与原生要求加减分算总分，再按分数与固定顺序排序。",
+      "nodes": ["fe.uniapp.ecosystem.cross-framework"],
+      "steps": [
+        "把缺端数量换算成扣分",
+        "按 team 与 needNative 加对应权重",
+        "写稳定排序：分数降序、同分按固定框架顺序"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "硬约束淘汰",
+      "short": "淘汰",
+      "summary": "缺端、原生性能、包体敏感三条硬约束逐层筛，无候选时如实返回 null 并交清淘汰理由。",
+      "nodes": ["fe.uniapp.ecosystem.cross-framework"],
+      "steps": [
+        "先做覆盖过滤，再叠加原生与包体约束",
+        "每个框架只保留最先命中的淘汰原因",
+        "在剩余候选里按 rank 取第一，全淘汰时 pick 为 null"
+      ]
+    }
+  ]
+}

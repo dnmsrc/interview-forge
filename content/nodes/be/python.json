@@ -40,7 +40,6 @@
     "estMinutes": 35,
     "summary": "要能讲闭包与装饰器（含带参装饰器、functools.wraps）、迭代器协议 __iter__/__next__ 与生成器 yield 惰性求值、yield from 与生成器协程、可变默认参数 def f(x=[]) 的共享陷阱、深拷贝浅拷贝、*args/**kwargs 与鸭子类型，以及 list/dict/set 推导式"
   },
-
   {
     "id": "be.python.web",
     "title": "异步与 Web 框架",
@@ -81,5 +80,15 @@
     "unlockOverrideAllowed": true,
     "estMinutes": 30,
     "summary": "要能讲 Django（大而全、同步 ORM、Admin）、Flask（轻量、灵活、扩展拼装）、FastAPI（异步、类型注解驱动、自动 OpenAPI 文档）三者定位、同步框架跑在 WSGI 而异步框架跑 ASGI 的区别、Django ORM 慢查询与 N+1 问题、Pydantic 基于类型注解做请求/响应数据校验与序列化，以及依赖注入 Depends 的用法"
-  }
+  },
+  { "id": "be.python.web.orm", "title": "Django ORM 与迁移：模型、查询与 N+1", "level": 4, "domain": "be", "stack": "python", "topic": "web",
+    "prerequisites": ["be.python.web.framework"],
+    "related": ["be.mysql.jdbc-type-mapping.rowmapper-naming","be.mysql.index.left-prefix-explain"],
+    "mustMaster": true, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 30,
+    "summary": "要能写模型与迁移（makemigrations/migrate 的版本链、改字段的数据迁移与回滚）、QuerySet 的惰性与链式查询（filter/exclude/annotate/aggregate）、select_related 与 prefetch_related 解决 N+1 的两种 join 策略、only/defer 的字段裁剪；知道事务 atomic、select_for_update 与隔离级别的配合，以及「ORM 生成的 SQL 要看一眼」的纪律（queryset.query / django-debug-toolbar）" },
+  { "id": "be.python.web.task", "title": "Celery 异步任务：队列、重试与幂等", "level": 4, "domain": "be", "stack": "python", "topic": "web",
+    "prerequisites": ["be.python.core.lang-advanced"],
+    "related": ["cs.design.mq-dedup.idempotent","be.mq.reliability.idempotent"],
+    "mustMaster": true, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 30,
+    "summary": "要能拆清 Celery 的角色（producer/worker/broker/result backend）、任务路由与队列分级（快慢队列隔离）、acks_late 与预取（prefetch）对可靠性的影响、autoretry 的退避与最大重试、任务超时与 worker 进程模型（prefork 的并发数）；知道异步任务必须幂等（至少一次投递 + 重试），以及「把大事务塞进任务里」和「任务里拿不到请求上下文」这两类设计坑" }
 ]

@@ -1,0 +1,66 @@
+{
+  "id": "fe-js-es6",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写语法糖内核",
+  "source": "ES6+ 语法：解构、展开、可选链与模块加载",
+  "tagline": "把解构、展开、可选链和模块加载写成函数，糖纸撕掉只剩取值与求值顺序。",
+  "difficulty": 3,
+  "stacks": [
+    "js"
+  ],
+  "topics": [
+    "es6"
+  ],
+  "coach": {
+    "entry": "destructure",
+    "signature": "destructure(input, pattern) · optionalGet(value, path) · loadModules(defs, entry)",
+    "brief": "手写 ES6 语法糖的运行时行为：按路径解构取值、沿可选链读取、按依赖加载模块。",
+    "goal": "destructure(input, pattern)：pattern 的键是输出字段名，值是路径字符串（点分段，数字段取数组下标）或 { path, fallback }。路径取不到时用 fallback，没给就输出 undefined；pattern 含 $rest: true 时额外输出 $rest = input 去掉已被单段路径取走的键之后的浅拷贝。例：输入 {a:{b:1}} 配 {x:'a.b'} 得到 {x:1}；输入 {a:1,b:2,c:3} 配 {a:'a',$rest:true} 得到 {a:1,$rest:{b:2,c:3}}。\noptionalGet(value, path)：按 '.' 逐段读属性，中途遇到 null/undefined 立即返回 undefined 不抛错；空 path 返回原值本身。例：{a:{b:0}} 配 'a.b' 得到 0；{a:null} 配 'a.b' 得到 undefined；[{x:1}] 配 '0.x' 得到 1。\nloadModules(defs, entry)：defs[id] = { deps: { 局部名: 依赖 id }, factory(imported) }；依赖先求值、每个 factory 只跑一次、imported 是依赖的 exports；返回 { exports, order }，order 是 factory 执行顺序的 id 数组；依赖缺失或成环抛错。例：a 无依赖导出 {v:1}，b 依赖 a 导出 {v:2}，入口 'b' 的 order 为 ['a','b']。",
+    "start": "function destructure(input, pattern) {\n  // 一条路径按什么切开；取到一半断了算不算取到。\n  // 剩余项该排除哪些键，浅拷贝到什么程度。\n}\n\nfunction optionalGet(value, path) {\n  // 中间出现哪一类值时要立刻收手，而不是继续往下取。\n  // 空路径为什么原样返回。\n}\n\nfunction loadModules(defs, entry) {\n  // 先算依赖还是先算入口；同一个依赖被两个模块要时跑几次。\n  // 成环和依赖缺失，分别在哪一步能发现。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "解构与剩余项",
+      "short": "解构",
+      "summary": "把路径字符串拆成段逐个走下去，取不到就落到 fallback；剩余项要把已经被单段路径拿走的键排掉。",
+      "nodes": [
+        "fe.js.es6.modern"
+      ],
+      "steps": [
+        "先把路径按点切开，数字段当数组下标用",
+        "走一段判一次是不是 null/undefined，断了就用 fallback",
+        "先复制整个对象，再删掉已被取走的键当剩余项"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "可选链不炸",
+      "short": "可选链",
+      "summary": "逐段读属性，中途遇到空值就收手返回 undefined，全程不抛错；空路径直接把原值交回去。",
+      "nodes": [
+        "fe.js.es6.modern"
+      ],
+      "steps": [
+        "先把 path 切成段，空串单独处理",
+        "读每段之前判当前值是不是 null/undefined",
+        "验证：顶层为 null 时任何路径都返回 undefined"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "模块只跑一次",
+      "short": "模块",
+      "summary": "按依赖关系求值模块，factory 只跑一次，导出结果在依赖方之间共享；成环要当场报出来。",
+      "nodes": [
+        "fe.js.es6.modern"
+      ],
+      "steps": [
+        "先递归求依赖，再跑自己的 factory",
+        "用一张表记已求值的模块，第二次直接复用",
+        "发现正在求值的模块又被要，就是环，抛错"
+      ]
+    }
+  ]
+}

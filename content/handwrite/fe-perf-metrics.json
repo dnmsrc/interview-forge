@@ -1,0 +1,56 @@
+{
+  "id": "fe-perf-metrics",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写性能指标归因",
+  "source": "Core Web Vitals 与 Performance 面板归因",
+  "tagline": "把原始采样折算成 P75 与评级，再把一次慢交互拆到具体是哪一段。",
+  "difficulty": 4,
+  "stacks": ["perf"],
+  "topics": ["metrics"],
+  "coach": {
+    "entry": "summarizeVitals",
+    "signature": "summarizeVitals(samples) · clsScore(shifts) · attributeInteraction(interactions)",
+    "brief": "写一个指标内核：采样出 P75 与评级、按会话窗口算 CLS、把最慢的交互拆成三个阶段。",
+    "goal": "summarizeVitals(samples)：samples 是 { lcp, cls, inp } 三个数字数组，返回 { lcp, cls, inp }，每项 { p75, rating }。p75 用最近秩：先升序排，取下标 ceil(0.75*n)-1 的值；数组为空时 p75 与 rating 都给 null。评级阈值：lcp 不超过 2500 为 'good'、不超过 4000 为 'needs-improvement'、否则 'poor'；cls 不超过 0.1 / 0.25，inp 不超过 200 / 500，档名相同。样例：lcp 为 [1000,2000,3000,4000] 得 p75 3000、rating 'needs-improvement'；cls 为 [0,0.05] 得 p75 0.05、rating 'good'；inp 为 [] 得 { p75:null, rating:null }。\nclsScore(shifts)：shifts 是 [{ t, value }]，按 t 递增。会话窗口规则：t 与上一条相差超过 1000，或 t 与窗口起点相差超过 5000，就开新窗口。返回各窗口 value 之和的最大值，四舍五入保留 4 位小数；空数组返回 0。样例：[{t:0,value:0.05},{t:500,value:0.03},{t:1200,value:0.1}] 全在同一个窗口，得 0.18；再加 { t:3000, value:0.2 } 时 3000 与 1200 差 1800 超过 1000，另开窗口，答案变成 0.2。\nattributeInteraction(interactions)：每项是 { name, inputDelay, processing, presentation }。返回 { slowest, slow }：slowest 取 total=三段之和最大的那一项（相等取靠前），结构是 { name, total, phase }，phase 取最大的那一段，三段相等时按 input、processing、presentation 的顺序取靠前那个；slow 是 total 大于 200 的交互个数。样例：[{name:'click',inputDelay:50,processing:120,presentation:30},{name:'keydown',inputDelay:10,processing:20,presentation:200}] 得 slowest { name:'keydown', total:230, phase:'presentation' }、slow 1（第一条正好 200，不算大于）；空数组得 { slowest:null, slow:0 }。",
+    "start": "function summarizeVitals(samples) {\n  // 先想：P75 不是平均数，四个数里该取哪一个。\n  // 再想：空数组、正好压在阈值上的值，分别算哪一档。\n}\n\nfunction clsScore(shifts) {\n  // 先想：两次偏移挨得多近算同一次抖动。\n  // 再想：一个窗口最长能拖多久，超了怎么办。\n}\n\nfunction attributeInteraction(interactions) {\n  // 先想：一次交互的总耗时由哪三段拼成，最慢的那个凭什么算最慢。\n  // 再想：三段一样长时，把锅算给谁。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "P75 与评级",
+      "short": "分位",
+      "summary": "先排序再按最近秩取 P75，然后对着 LCP、CLS、INP 各自的阈值给 good、needs-improvement、poor 三档。",
+      "nodes": ["fe.perf.metrics.core"],
+      "steps": [
+        "先写一个通用的最近秩取分位，别用平均值代替",
+        "再按指标各自的阈值表给档",
+        "补空数组与正好等于阈值的边界"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "按会话窗口算 CLS",
+      "short": "窗口",
+      "summary": "偏移之间太稀、或者一个窗口拖太久就要另起一窗，最后取所有窗口里最糟的那一个。",
+      "nodes": ["fe.perf.metrics.core"],
+      "steps": [
+        "维护当前窗口起点与上一条偏移的时间",
+        "间隔超过 1000 或窗口跨度超过 5000 就另开窗口",
+        "取窗口总和的最大值，按 4 位小数收口"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "慢交互拆三段",
+      "short": "归因",
+      "summary": "一次交互的总耗时是输入延迟、处理、呈现三段之和；找出最慢那次，再指出时间花在哪一段。",
+      "nodes": ["fe.perf.metrics.profiling"],
+      "steps": [
+        "先给每次交互算总耗时并记录最大分段",
+        "总耗时相同取列表靠前那个，分段相同按固定优先级",
+        "统计超过 200ms 的交互个数，正好 200 不算"
+      ]
+    }
+  ]
+}

@@ -385,18 +385,20 @@ const outX = a.cx + dir * (colWidth() / 2 + 16)   // 绕到列外侧，避开站
 # 1) 标签校验：内容里的 stacks/topics 是否都在枚举内；映射表有没有漏登记
 node scripts/qa/handwrite-tags.mjs
 
-# 2) 页面验收（改完必跑）
+# 2) 卡片契约 + 全站覆盖（缺一个 L4 考点即非零退出；写单题可加 --file= --allow-gap）
+node scripts/qa/handwrite-coverage.mjs
+
+# 3) 列表页验收（改完必跑；计数从 IPC 数据推，不再写死题数）
 node scripts/qa/r51-handwrite-filter.mjs
 
-# 3) 改过轨道/站牌，再跑这条：线是否穿过圆心、切关时地图是否跳动
-node scripts/qa/r56-handwrite-arrow.mjs
-
-# 4) 改过进关入口/进度来源，再跑这条：按钮文案、跳转 URL、返回落点
-node scripts/qa/r57-handwrite-enter.mjs
-
-# 5) 改过进关第一屏（prelude），再跑这条：九关都有、代码不横滚、进台面后不再拦
-node scripts/qa/r77-preludes.mjs
+# 4) 全量补题后的界面验收：列表 + 工作台 + 项目闯关重定向
+node scripts/qa/r110-handwrite-coverage-ui.mjs
 ```
+
+> 旧关卡模式（地图/通电台/prelude）随「项目闯关」暂时下线：
+> `r56-handwrite-arrow.mjs`、`r57-handwrite-enter.mjs`、`r77-preludes.mjs`
+> 针对的是 `/handwrite/:id/map` 那条旧入口，现在列表卡片直接进工作台，
+> 这三条暂停执行（等旧关卡模式恢复或整套替换时再跑），别拿它们当验收门禁。
 
 第 1 条会报两类问题，严重性不同：
 
@@ -427,3 +429,24 @@ node scripts/qa/r77-preludes.mjs
 - [ ] `steps` 3~5 条、都以动词开头；内容里没有任何进度字段
 - [ ] `node scripts/qa/handwrite-tags.mjs` 通过（§6 第 1 条）
 - [ ] `node scripts/qa/r51-handwrite-filter.mjs` 通过
+
+## 9. v3 工作台契约与覆盖率目标（2026-11-22 起）
+
+卡片点进去现在直接进**工作台**（`/handwrite/:id`），不再进关卡地图。这一版有三条新硬约束：
+
+1. **`coach` 必填**。没有 `coach.entry` 的题，卡片点进去只会看到「这道题还没有配工作台契约」。
+   `entry / signature / brief / goal / start` 四项缺一不可；`goal` 是 bot 生成判分场景的唯一依据
+   （见 `src/main/ai/coach.ts` 的系统提示），写虚了题就没法判。
+2. **题必须能在纯 `node:vm` 沙箱里跑**：没有 DOM / fetch / require / process / 定时器；
+   时间与随机由参数注入。浏览器、Electron、后端机制一律用普通对象模拟，或写成「机制模拟器」。
+3. **覆盖率目标**：知识图谱每个 `level=4` 考点，至少要被一道手写题的一个 `levels[].nodes` 引用。
+   校验命令：
+
+```bash
+node scripts/qa/handwrite-coverage.mjs              # 全站：字段 + 契约 + 覆盖，缺覆盖非零退出
+node scripts/qa/handwrite-coverage.mjs --file=x.json --allow-gap   # 写单题时自检
+```
+
+批量生产规范见 `docs/handwrite-batch-plan.md`；本轮补了哪些图谱缺口、为什么这么补，
+见 `docs/handwrite-coverage-audit.md`。§5.0 的 `project` 字段在这一版不再是必需：
+工作台不经过项目闯关，`project` 只保留给旧关卡地图（项目闯关已暂时下线）。

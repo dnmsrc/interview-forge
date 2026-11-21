@@ -1,0 +1,56 @@
+{
+  "id": "ai-memory-memory-skill",
+  "version": 3,
+  "domain": "ai",
+  "title": "手写记忆分层",
+  "source": "Agent 记忆分层：会话状态、长期记忆检索与技能库",
+  "tagline": "待办能存能恢复，记忆按相关、重要和新近取回，技能按触发词匹配。",
+  "difficulty": 3,
+  "stacks": ["memory"],
+  "topics": ["memory-skill"],
+  "coach": {
+    "entry": "createSession",
+    "signature": "createSession(cfg) · createMemory(cfg) · resolveSkill(skills, task)",
+    "brief": "写会话待办、长期记忆检索和技能匹配三个入口。",
+    "goal": "createSession(cfg)：返回 add、done、snapshot、restore 四个方法。add 生成 t1、t2 这样自增 id 并返回；done 把对应待办标成已完成并返回 true，id 不存在返回 false；snapshot 交出能被 JSON 序列化的 seq 与 todos；restore 恢复后继续 add，id 从快照的 seq 往后接，不能重号。add 一条「破案」之后，快照里的 todos 是 [{ id: 't1', text: '破案', done: false }]。\n\ncreateMemory(cfg)：返回 add、recall、forget 三个方法，now 是毫秒时间戳，不许读系统时间。条目带 text、tags、importance。recall 把查询按空白切词，得分是命中词占比乘 0.6、重要度乘 0.2、新近度乘 0.2 三项之和；新近度取 1 减去距今天数除以 30，小于 0 按 0。得分保留三位小数，按降序取前 k 条，同分时先加入的在前，返回 text 与 score。forget 删掉重要度为 0 且 30 天没被召回过的条目，返回删除条数；recall 会刷新条目的召回时间。\n\nresolveSkill(skills, task)：技能带 name、triggers、steps。命中数是 triggers 里出现在 task 文本或标签里的个数。命中为 0 时返回 name 为 null、score 为 0；否则按命中数降序、同分按名字字典序取第一个，返回 name 与 score。",
+    "start": "function createSession(cfg) {\n  // 待办怎么发号，存进去的东西要能被 JSON 原样带出来再塞回去。\n  // 恢复之后新的 id 从哪里接着数。\n  return {\n    add(text) {\n      \n    },\n    done(id) {\n      \n    },\n    snapshot() {\n      \n    },\n    restore(snap) {\n      \n    }\n  }\n}\n\nfunction createMemory(cfg) {\n  // 一条记忆凭什么排前面：相关、重要、还是新。\n  // 什么条件下该把它忘掉。\n}\n\nfunction resolveSkill(skills, task) {\n  // 技能靠什么被选中，一条都没命中时怎么回答。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "待办与快照",
+      "short": "会话",
+      "summary": "待办发号、勾选完成，快照与恢复要能原样往返，恢复之后号不能重。",
+      "nodes": ["ai.memory.memory-skill.session-state"],
+      "steps": [
+        "自己维护一个自增序号，add 时先加号再落条目",
+        "snapshot 只交出序号与待办，别把内部引用直接漏出去",
+        "验证：快照里已有 t2，恢复后 add 得到的 id 必须是 t3"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "记得住也忘得掉",
+      "short": "长期",
+      "summary": "按相关、重要、新近三项打分取回前几条，久没人用又不重要的条目清掉。",
+      "nodes": ["ai.memory.memory-skill.long-term-memory"],
+      "steps": [
+        "先把查询切词，别拿整句去比子串",
+        "三项分相加得到总分，排序时同分按加入顺序兜底",
+        "验证：一条重要度 0、40 天前的记忆必须被 forget 删掉"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "技能按需匹配",
+      "short": "技能",
+      "summary": "把技能清单按触发词命中数排序，一条都没命中就明说没有可用技能。",
+      "nodes": ["ai.memory.memory-skill.skill-lib"],
+      "steps": [
+        "命中数按触发词出现在任务文本或标签里的次数累计",
+        "排序时同分按技能名字典序，保证结果稳定",
+        "验证：两个技能同为 1 分时返回名字更小的那个"
+      ]
+    }
+  ]
+}

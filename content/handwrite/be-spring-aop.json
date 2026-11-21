@@ -1,0 +1,44 @@
+{
+  "id": "be-spring-aop",
+  "version": 3,
+  "domain": "be",
+  "title": "手写代理与事务",
+  "source": "Spring AOP 代理选择与 @Transactional 传播行为",
+  "tagline": "算出动态代理的拦截链，再让事务传播在回滚时各归各。",
+  "difficulty": 4,
+  "stacks": ["spring"],
+  "topics": ["aop"],
+  "coach": {
+    "entry": "createProxy",
+    "signature": "pickProxy(bean) · createProxy(bean, aspects) · txRun(calls)",
+    "brief": "写一段代理拦截链，再写一个会按传播行为提交与回滚的事务执行器。",
+    "goal": "一、pickProxy(bean)：bean 是 { interfaces, methods }，interfaces 非空返回 'jdk'，否则返回 'cglib'；bean 为 null 抛错。\n二、createProxy(bean, aspects)：aspects 是 [{ method, advice, order }]。返回 { call(name) }，call 返回 { trace, proxyType }：trace 先按 order 升序（相同 order 按声明顺序）列出命中该方法的 advice 名，再是 'target:'+方法名，最后按相反顺序再列一遍 advice 名；proxyType 取 pickProxy 的结果。没有切面命中的方法 trace 就是 ['target:find']。bean={name:'svc',interfaces:['UserService'],methods:['save','find']}、aspects=[{method:'save',advice:'log',order:2},{method:'save',advice:'tx',order:1}] 时 call('save') 返回 trace ['tx','log','target:save','log','tx']、proxyType 'jdk'；call('find') 返回 trace ['target:find']；调用 methods 之外的名字抛错，切面挂到 methods 之外的 method 也抛错（JDK 代理只认接口方法）。\n三、txRun(calls)：calls 是 [{ name, prop, value, ok }]，prop 取 'REQUIRED'、'REQUIRES_NEW'、'NONE'，按序执行，每次调用插一行 value，ok 为 false 表示抛异常。REQUIRED 没有外层事务就开新的、有外层就加入，加入者失败时外层变成只能回滚；REQUIRES_NEW 总是挂起外层开独立事务，成败只影响自己，外层回滚不带走它已提交的插入；NONE 模拟自调用不走代理，不开事务、插入立即生效，失败只丢自己这条。全部执行完后最外层没回滚就提交。返回 { committed, rolledBack, log }：committed 与 rolledBack 按发生顺序放 value，log 形如 ['begin:outer','begin:inner','commit:inner','rollback:outer']。calls=[{name:'outer',prop:'REQUIRED',value:'a',ok:true},{name:'inner',prop:'REQUIRES_NEW',value:'b',ok:true},{name:'outer',prop:'REQUIRED',value:'c',ok:false},{name:'self',prop:'NONE',value:'d',ok:true}] 返回 committed ['b','d']、rolledBack ['a','c']；calls=[] 返回三个空数组；prop 非法抛错。",
+    "start": "function pickProxy(bean) {\n  // 有没有接口，决定用哪种代理方式。\n}\n\nfunction createProxy(bean, aspects) {\n  // 同一个方法上的多个切面，进入谁先谁后、退出又是什么顺序。\n  // 切面挂到代理看不见的方法上，会发生什么。\n  return {\n    call(name) {}\n  }\n}\n\nfunction txRun(calls) {\n  // 一次调用是加入外层事务，还是自己另起一个。\n  // 自调用为什么根本不经过代理。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先算被拦的是谁",
+      "short": "代理",
+      "summary": "先看对象有没有接口决定代理方式，再把切面按优先级排成进来一层、出去一层的链。",
+      "nodes": ["be.spring.aop.proxy"],
+      "steps": [
+        "让 pickProxy 只看 interfaces 是否为空",
+        "把同一方法上的切面按 order 排序，order 相同看声明先后",
+        "写 call：进入顺序、target 调用、退出逆序，挂错点的切面直接抛错"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "回滚时各归各的",
+      "short": "事务",
+      "summary": "传播行为决定一次调用是加入外层还是自立门户，自调用绕开代理所以不受事务约束。",
+      "nodes": ["be.spring.aop.transaction"],
+      "steps": [
+        "维护一个事务栈，记住每层已经插了哪些值",
+        "让 REQUIRES_NEW 进来先挂起外层，结束时再恢复",
+        "验证外层回滚不会带走 REQUIRES_NEW 已提交的值"
+      ]
+    }
+  ]
+}

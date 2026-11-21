@@ -1,0 +1,68 @@
+{
+  "id": "be-python-web",
+  "version": 3,
+  "domain": "be",
+  "title": "手写协程与任务队列",
+  "source": "asyncio 事件循环、Pydantic 校验与 Celery 任务队列",
+  "tagline": "交错调度协程、校验请求模型，再给任务队列加上重试与幂等。",
+  "difficulty": 3,
+  "stacks": ["python"],
+  "topics": ["web"],
+  "coach": {
+    "entry": "gatherOrder",
+    "signature": "gatherOrder(jobs) · webRun(req) · celeryRun(jobs, cfg)",
+    "brief": "把协程轮转、请求校验加 N+1 查询、任务重试幂等三段各写成能跑的行为。",
+    "goal": "一、gatherOrder(jobs)：jobs 是 [{ name, awaits }]，每个协程每经过一次 await 让出控制权，awaits 是让出次数（0 表示一次跑完）。事件循环按就绪队列轮转：取队首执行到下一次 await（awaits 已为 0 的直接跑完）再放到队尾，awaits 扣到 0 的那次让出时完成。返回 { trace, order }：trace 是每次被调度到的协程名，order 是完成顺序。jobs=[] 返回 { trace: [], order: [] }；[{name:'a',awaits:2},{name:'b',awaits:1}] 返回 trace ['a','b','a']、order ['b','a']；[{name:'a',awaits:0}] 返回 trace ['a']、order ['a']。\n二、webRun(req)：req 是 { schema, payload, rows, withRel }。先按 schema（[{field,type,required}]，type 取 'int'/'str'/'bool'）校验 payload：int 允许数字或能转成整数的字符串并转成数字，required 在缺失或为 null 时报错。失败直接返回 { valid: false, errors, rows: [], queryCount: 0 }，errors 是 [{ field, rule }] 按 schema 顺序，rule 取 'required' 或 'type'。通过后查数据：rows 是 [{ id, author }]，withRel 为 true 时一次查询带出全部关联（queryCount 为 1），false 时每行再查一次（queryCount 为 1 + rows.length，即 N+1）；返回 { valid: true, errors: [], rows, queryCount }。req={schema:[{field:'age',type:'int',required:true}],payload:{age:'20'},rows:[{id:1,author:'u1'}],withRel:false} 返回 valid true、rows [{id:1,author:'u1'}]、queryCount 2；withRel 为 true 时 queryCount 1；payload 为 {} 时返回 valid false、errors [{field:'age',rule:'required'}]、queryCount 0。\n三、celeryRun(jobs, cfg)：jobs 是 [{ id, taskId, fail }]（fail 是前几次会失败的次数），cfg 是 { maxRetries }。同 taskId 只执行一次，后出现的同 taskId 任务进 duplicates 不执行；首次失败后最多再重试 maxRetries 次，重试成功记 status 'success'、tries 为总尝试次数；用尽仍失败记 'failed' 并把 taskId 进 failed。返回 { executed, duplicates, failed }：executed 按首次出现顺序为 [{ taskId, tries, status }]。maxRetries 缺省 0，小于 0 抛错。jobs=[] 返回三个空数组；[{id:'j1',taskId:'t1',fail:1},{id:'j2',taskId:'t1'}]、maxRetries=1 返回 executed [{taskId:'t1',tries:2,status:'success'}]、duplicates ['j2']、failed []；fail 为 2 且 maxRetries=1 时 tries 2、status 'failed'、failed ['t1']。",
+    "start": "function gatherOrder(jobs) {\n  // 就绪队列轮转：一次只放一个协程往前走一步。\n  // 什么时候算完成，完成顺序和让出次数是什么关系。\n}\n\nfunction webRun(req) {\n  // 校验和查询谁在前；不通过的时候查询次数该是多少。\n  // 关联数据是一次拿全，还是每行再补一次。\n}\n\nfunction celeryRun(jobs, cfg) {\n  // 同一个 taskId 第二次出现时该怎么办。\n  // 重试次数和最终状态怎么记。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "协程排队让出",
+      "short": "asyncio",
+      "summary": "事件循环只有一个执行位，协程每次 await 就回队尾，跑完的从队列里删掉。",
+      "nodes": ["be.python.web.asyncio"],
+      "steps": [
+        "用队列维护就绪协程，一次只调度一个",
+        "把 awaits 扣到 0 的那次让出当作完成时刻",
+        "验证让出次数多的协程不一定先完成"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "请求先过模型校验",
+      "short": "校验",
+      "summary": "请求体先按模型声明逐字段校验与类型转换，不通过就别往下游走。",
+      "nodes": ["be.python.web.framework"],
+      "steps": [
+        "按 schema 顺序逐字段判断必填与类型",
+        "让 int 字段把字符串转成数字再放行",
+        "校验失败就返回错误列表，查询计数归 0"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "别让关联查询翻倍",
+      "short": "ORM",
+      "summary": "一次查询带出关联和每行再查一次，差的不是写法，是查询条数。",
+      "nodes": ["be.python.web.orm"],
+      "steps": [
+        "先按 rows 数量算出 N+1 的查询次数",
+        "让 withRel 为 true 时把关联合并进同一次查询",
+        "让空 rows 时两种写法都只剩 1 次查询"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "任务重试还要幂等",
+      "short": "任务队列",
+      "summary": "重复投递的任务只跑一次，失败按上限重试，最终成败各自记账。",
+      "nodes": ["be.python.web.task"],
+      "steps": [
+        "先用 taskId 去重，重复的只记 id",
+        "按 maxRetries 继续尝试失败的调用，记下总次数",
+        "把最终失败的 taskId 单独列出来"
+      ]
+    }
+  ]
+}

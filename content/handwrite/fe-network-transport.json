@@ -1,0 +1,56 @@
+{
+  "id": "fe-network-transport",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写 HTTP 契约",
+  "source": "浏览器 HTTP：响应语义、协商缓存与 CORS 预检",
+  "tagline": "模拟一次请求：读懂状态码、决定缓存怎么走、判预检与能否带 Cookie。",
+  "difficulty": 4,
+  "stacks": ["network"],
+  "topics": ["transport"],
+  "coach": {
+    "entry": "handleResponse",
+    "signature": "handleResponse(res) · cacheStep(entry, res) · corsPlan(req, res)",
+    "brief": "写一套 HTTP 决策内核：判定响应结果、走一遍协商缓存、算出 CORS 预检与 Cookie 携带。",
+    "goal": "handleResponse(res) 返回 { ok, kind, data }：res 为 null（网络层失败，只有这种情况 fetch 才 reject）→ { ok:false, kind:'network', data:null }；否则 res 是 { status, headers, body }，header 键忽略大小写。204/304→kind 'no-content'/'not-modified'；2xx 且 content-type 含 application/json 时解析 body，成功 kind 'ok'、data 为解析值，失败 kind 'parse'；2xx 非 JSON→kind 'ok'、data 为 body 原文；401/403→'auth'，404→'not-found'，其余 4xx→'client'，5xx→'server'，都不匹配→'other'；非 2xx 的 data 为 null。样例 { status:404, headers:{}, body:'nf' } → { ok:false, kind:'not-found', data:null }。\ncacheStep(entry, res) 返回 { action, headers, body }，entry 是 { url, etag, lastModified, body } 或 null。res 不传是准备阶段：有 etag→{ action:'revalidate', headers:{ 'If-None-Match': entry.etag }, body:null }（与 lastModified 并存只发 ETag）；只有 lastModified→headers 为 { 'If-Modified-Since': entry.lastModified }；都没有→{ action:'fetch', headers:{}, body:null }。304→{ action:'reuse', headers:{}, body: entry.body }；200 且 cache-control 含 'no-store'→'skip-store'；含 'immutable' 或 url 文件名形如 main.8f3a2b1c.js→'store-immutable'；其他 200→'store'（这三种 body 为 res.body）；其余状态→fetch。\ncorsPlan(req, res) 返回 { preflight, allowed, cookieSent, reason }，req 是 { method, url, origin, headers, credentials, sameSite }，res 是 { headers } 或 null。origin 与 url 的 scheme://host[:port] 相同算同源：{ preflight:false, allowed:true, cookieSent:req.credentials===true, reason:null }。跨源时 method 不在 GET/HEAD/POST、出现 accept/accept-language/content-language/content-type 之外的头、或 content-type 去参数后不是 application/x-www-form-urlencoded/multipart/form-data/text/plain，preflight 为 true。响应头忽略大小写：allow-origin 不是 '*' 也不等于 origin→reason 'origin'；credentials 为 true 且 allow-origin 是 '*' 或缺 allow-credentials:true→'credentials'；预检还要求 allow-methods 含 method、allow-headers 覆盖自定义头，缺了→'preflight'。cookieSent：跨源且 credentials 为 true 时 sameSite 缺省按 'lax'，lax/strict 不带、none 才带。样例：GET https://api.b.com/feed、origin https://app.a.com、无自定义头、不带凭据，res 回 allow-origin '*' → { preflight:false, allowed:true, cookieSent:false, reason:null }。",
+    "start": "function handleResponse(res) {\n  // 先想：哪些情况 fetch 会 reject，哪些只是状态码不好看。\n  // 204、304、2xx、4xx、5xx 各归哪一类，body 怎么解析。\n}\n\nfunction cacheStep(entry, res) {\n  // 先想：发请求前带哪个条件头，ETag 和 Last-Modified 谁优先。\n  // 304 没有 body，200 才决定存不存、按什么策略存。\n}\n\nfunction corsPlan(req, res) {\n  // 先想：什么时候算简单请求，什么情况非预检不可。\n  // 带凭据时 allow-origin 为什么不能是星号，SameSite 缺省怎么算。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "读懂响应状态",
+      "short": "状态码",
+      "summary": "把一次响应归到网络失败、无内容、未修改、成功、鉴权、找不到、客户端、服务端这些结果上。",
+      "nodes": ["fe.network.transport.http-basics"],
+      "steps": [
+        "先单列 res 为 null 的网络失败分支",
+        "按状态码区间分类，204 与 304 单独处理",
+        "只有 2xx 才解析 body，JSON 解析失败再单列一类"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "先协商再复用",
+      "short": "缓存",
+      "summary": "发请求前选出条件头，拿到 304 就复用本地 body，200 再按 no-store、immutable 与 hash 文件名决定怎么存。",
+      "nodes": ["fe.network.transport.cache-strategy"],
+      "steps": [
+        "写准备阶段：有 etag 只发 If-None-Match，别两个条件头都发",
+        "把 304 与 200 两条分支拆开，304 直接取 entry.body",
+        "识别 no-store、immutable 和带 hash 的静态文件名"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "拦住跨域请求",
+      "short": "跨域",
+      "summary": "先判同源与简单请求，再核对响应头与凭据组合，最后按 SameSite 算 Cookie 带不带。",
+      "nodes": ["fe.network.transport.cors-cookie"],
+      "steps": [
+        "先判同源，同源直接放行不进 CORS 分支",
+        "列简单请求的三个条件，任何一条不满足就预检",
+        "核对 allow-origin、allow-credentials、allow-headers 的顺序与 reason"
+      ]
+    }
+  ]
+}

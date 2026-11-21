@@ -1,0 +1,83 @@
+{
+  "id": "fe-vue-scheduler",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写更新调度",
+  "source": "Vue 3 调度器与 nextTick（job 队列、批量 flush、watcher 时机）",
+  "tagline": "一堆更新排成一次批量：去重、按下标排队，跑完再唤醒那些等 DOM 的回调。",
+  "difficulty": 4,
+  "stacks": [
+    "vue"
+  ],
+  "topics": [
+    "scheduler"
+  ],
+  "coach": {
+    "entry": "createScheduler",
+    "signature": "createScheduler() · queueJob(job) · flushJobs() · nextTick(fn) · watch(getter, cb, flush) · notify()",
+    "brief": "写一个更新调度器：任务去重排序、flush 中续排、nextTick 收尾回调，watch 三种时机各走各的队。",
+    "goal": "createScheduler() 返回带 queueJob / flushJobs / nextTick / watch / notify 的对象，job 形如 { id, run }。\n一、queueJob(job)：同一个 job 对象排两次只执行一次；按 id 升序跑，排 id 3、1、2 后 flushJobs() 返回 [1, 2, 3]。\n二、flushJobs()：跑空队列并返回实际执行顺序的 id 数组，跑完再调返回 []；run 里新排的任务不能丢——id 1 的 job 里 queueJob({ id: 5 })、初始队列 [1, 2] 时返回 [1, 2, 5]。\n三、nextTick(fn)：返回 Promise 并 resolve 成 fn 的返回值；回调在本次 flush 收尾后按注册顺序执行。queueJob({ id: 1, run() { dom.text = 'hi' } }) 之后注册 nextTick(() => dom.text)，flushJobs() 再 await，得到 'hi'；连注册两个 nextTick 按先后执行；没有待跑任务时也返回可 await 的 Promise。\n四、watch(getter, cb, flush = 'pre')：注册时求一次 getter 存旧值但不回调；notify() 时重算，值变了才排 cb(新值, 旧值)，没变时 notify 返回 0；返回句柄 stop() 后不再回调。flush 为 'sync' 在 notify 当场回调、'pre' 在普通 job 之前、'post' 在全部 job 之后，同类按注册顺序。样例：state.n 从 0 改成 1，注册 sync/pre/post 三个 watch 再 queueJob 一个打 'job' 的 job，notify() 加 flushJobs() 后 log 为 ['sync', 'pre', 'job', 'post']。",
+    "start": "function createScheduler() {\n  // 先想：排进来的任务存在哪，「同一个任务」凭什么判定已经排过。\n  // 再想：job 跑到一半又排进来新的，这一轮要不要带上它。\n  return {\n    queueJob(job) {\n    },\n    flushJobs() {\n    },\n    nextTick(fn) {\n    },\n    watch(getter, cb, flush) {\n    },\n    notify() {\n    }\n  }\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "同一任务只排一次",
+      "short": "去重",
+      "summary": "队列先做去重：同一个 job 排两次也只跑一次，真正执行前还要按 id 从小到大重排。",
+      "nodes": [
+        "fe.vue.scheduler.flush-jobs"
+      ],
+      "steps": [
+        "用 Set 或标记位挡住重复入队的同一个 job（引用相同才算同一个）",
+        "flush 前把队列按 id 升序排一遍",
+        "flushJobs 返回实际执行过的 id 顺序，跑完把队列清空"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "跑完这批再跑下批",
+      "short": "批量",
+      "summary": "flush 过程中新排进来的任务不能被丢掉：每轮重排后接着跑，直到队列彻底空。",
+      "nodes": [
+        "fe.vue.scheduler.flush-jobs"
+      ],
+      "steps": [
+        "把 flush 写成 while 循环，每轮取一份当前队列",
+        "job 执行中新入队的任务留到下一轮排序后跑",
+        "验证 1 号 job 里排进 5 号，初始 [1, 2] 的结果是 [1, 2, 5]"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "更新完再叫醒",
+      "short": "时序",
+      "summary": "nextTick 的回调先排队等 flush 收尾，调用方能 await 到 job 写完之后的那个值。",
+      "nodes": [
+        "fe.vue.scheduler.nexttick"
+      ],
+      "steps": [
+        "把 nextTick 的回调塞进一个待执行列表",
+        "flushJobs 跑完所有 job 后再按注册顺序执行它们",
+        "让 nextTick 返回 Promise，resolve 成回调的返回值",
+        "验证回调里读到的是 job 写好的新值"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "三种时机分开",
+      "short": "时机",
+      "summary": "watch 的 sync / pre / post 各走一条通道，同一轮 flush 里的先后顺序固定下来。",
+      "nodes": [
+        "fe.vue.scheduler.watcher-flush",
+        "fe.vue.scheduler.nexttick"
+      ],
+      "steps": [
+        "watch 注册时先求一次 getter 存旧值，但不回调",
+        "notify 时重新求值，Object.is 相同就不往下排",
+        "sync 当场回调，pre 排到普通 job 前，post 排到最后",
+        "验证顺序是 sync → pre → job → post"
+      ]
+    }
+  ]
+}

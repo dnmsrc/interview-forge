@@ -1,0 +1,56 @@
+{
+  "id": "cs-seceq-web",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写请求安全闸",
+  "source": "Web 攻防：富文本清洗、CSRF 校验与注入类检测",
+  "tagline": "把富文本洗成安全 HTML、校验跨站请求，再查拼接、SSRF 与路径穿越。",
+  "difficulty": 3,
+  "stacks": ["seceq"],
+  "topics": ["web"],
+  "coach": {
+    "entry": "render",
+    "signature": "render(html, policy) · checkCsrf(req, session) · inspect(input)",
+    "brief": "写请求侧的三个关卡：富文本出口清洗、写请求的 CSRF 校验、四类注入的风险扫描。",
+    "goal": "一、render(html, policy) 返回 { html, violations, blocked }。白名单标签只有 b、i、a、br，其他标签去掉只留内部文本并记 'unknown-tag'；script、iframe、style 连内容一起删并分别记 'script'、'iframe'、'style'；on 开头的属性删掉并记 'event-handler'；a 的 href 只留 http://、https:// 或 / 开头的值，其余删掉 href 并记 'bad-url'。violations 按出现顺序去重。policy 为 { allowInline: true } 时不拦，否则 violations 非空即 blocked true；空字符串得 html ''、violations []、blocked false。\n二、checkCsrf(req, session) 返回 { allowed, reason }。req 为 { method, origin, headers, cookies }，session 为 { sid, csrfToken, origin } 或 null。method 为 GET、HEAD、OPTIONS 直接放行、reason 'safe-method'；session 为 null 得 'no-session'；headers['x-csrf-token'] 与 session.csrfToken 不等得 'bad-token'；req.origin 存在且不等于 session.origin 得 'bad-origin'；其余 allowed true、reason 'ok'。origin 缺失时只凭 token 判断，不能因为缺 origin 就放行。\n三、inspect(input) 返回 { findings }，按 sql、command、url、path 的固定顺序排列。input 为 { sql, command, url, path }，各字段可缺失。sql 为 { template, params }，template 含 '${' 或含 '+ ' 拼接记 'sql-concat'。command 为 { bin, args }，bin 是 'sh' 或 'bash' 且 args 含 '-c' 记 'shell-injection'。url 为 { target, allowlist }，target 的 host 不在 allowlist 记 'ssrf'，host 是 localhost 或以 10.、127.、192.168.、169.254. 开头再记 'ssrf-internal'，两条可同时出现。path 为 { base, requested }，requested 按 ../ 归一化后不以 base 开头记 'path-traversal'。input 为空对象时 findings 为 []。",
+    "start": "function render(html, policy) {\n  // 先想清楚哪些标签和属性可以原样留下，哪些要整段删、哪些要删内容。\n  // 链接的协议是重点：它能执行的写法不止 javascript 一个。\n  return { html: '', violations: [], blocked: false }\n}\n\nfunction checkCsrf(req, session) {\n  // 哪些方法本来就该放行，凭据类校验和来源校验各挡什么。\n}\n\nfunction inspect(input) {\n  // 拼接、shell -c、目标地址、路径归一化，各对应一类注入。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "洗掉能执行的",
+      "short": "XSS",
+      "summary": "按白名单保留标签，删掉可执行标签与事件属性，挡住非 http 与相对路径的链接，再给出阻断结论。",
+      "nodes": ["cs.seceq.web.xss"],
+      "steps": [
+        "先定白名单：只留 b、i、a、br，其余标签删标签留文本",
+        "script、iframe、style 要连内部文本一起删，别只删标签",
+        "遍历属性删 on 开头的，再单独审 a 的 href 协议"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "跨站请求挡住",
+      "short": "CSRF",
+      "summary": "先按方法放行只读请求，再验同步令牌与来源，缺来源时不能松口。",
+      "nodes": ["cs.seceq.web.csrf"],
+      "steps": [
+        "先判 method，只读方法直接过",
+        "没有会话、令牌不符、来源不符分别给出对应 reason",
+        "origin 缺失时只凭 token，不能默认放行"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "四类注入过一遍",
+      "short": "注入",
+      "summary": "扫 SQL 拼接、shell 执行、SSRF 目标地址和路径归一化，命中项按固定顺序返回。",
+      "nodes": ["cs.seceq.web.injection"],
+      "steps": [
+        "先看 SQL 模板是不是在拼字符串而不是占位符",
+        "再认 shell 执行：bin 是 sh 或 bash 且带 -c",
+        "地址段做 host 白名单和内部网段判断，路径段按 ../ 归一化后再比前缀"
+      ]
+    }
+  ]
+}

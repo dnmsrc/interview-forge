@@ -1,0 +1,68 @@
+{
+  "id": "fe-eco-react",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写并发更新内核",
+  "source": "React 18 并发渲染与 Hooks 运行时",
+  "tagline": "把一次状态变更该重渲染谁、该跳过谁算出来，再把渲染切成时间片。",
+  "difficulty": 4,
+  "stacks": ["eco"],
+  "topics": ["react"],
+  "coach": {
+    "entry": "planRerender",
+    "signature": "planRerender(tree, changes) · reconcileHooks(prev, calls) · runFiber(jobs, budgetMs, ready)",
+    "brief": "写一个迷你 React 内核：算出受影响的组件、对齐 Hooks 调用、把 fiber 工作切成时间片。",
+    "goal": "planRerender(tree, changes)：tree 节点是 { name, memo, props, consumes, subscribes, children }，返回 { rerender, skipped } 两个按树前序排、互不重叠的名字数组。kind='state' 让 at 组件及整棵子树重渲染，memo:true 的子节点挡住下传、它连同子树都进 skipped；kind='props' 只在 value 与该节点 props 浅比较不等时才算变更；kind='context' 让 consumes 含该 key 的组件重渲染（memo 挡不住）；kind='store' 只在 changed:true 时重渲染 subscribes 含该 key 的组件。样例：App>List(memo)>Item、Header 是 App 另一子节点，state at App 得 rerender ['App','Header']、skipped ['List','Item']；changes 为空得两个空数组。\nreconcileHooks(prev, calls)：返回 { cells, effects }。state 首渲染取 init、之后沿用旧值；effect 不传 deps 每次跑、deps 为 [] 只首跑、有 deps 逐项 Object.is 比；memo 依赖没变时沿用旧 value、不调 compute；calls 长度或同位置 type 与 prev 不同就抛错。prev 为 null 是首渲染，prev 空数组配 calls 空数组得空 cells 与空 effects。\nrunFiber(jobs, budgetMs, ready)：返回 { ran, pending, suspended, elapsed }。按 high>normal>low 稳定排序，已用时间小于预算就继续开始下一个，单个单元的 cost 会让累计超出预算；needs 不在 ready 里的进 suspended，其余按排序进 pending。样例：budgetMs 为 0 时第一个 job 也要跑；budgetMs 4、cost 为 2 和 3 时 ran 是两个、elapsed 为 5。",
+    "start": "function planRerender(tree, changes) {\n  // 先想：一次改动从哪个节点开始，往哪些子节点传，什么标记能让传播停下。\n  // 输出为什么必须按前序：父必须排在子前面。\n}\n\nfunction reconcileHooks(prev, calls) {\n  // 先想：上一次的 cells 与这一次的调用靠什么位置对上号。\n  // 再想：deps 不传、空数组、有值，三种形态分别让 effect 在什么时候重跑。\n}\n\nfunction runFiber(jobs, budgetMs, ready) {\n  // 先想：先跑哪个 job，优先级相同又按什么排。\n  // 再想：预算按已跑掉的 cost 累计，什么时候才轮到下一个。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "一次改动波及谁",
+      "short": "传播",
+      "summary": "状态一变，从那个组件往下把整棵子树标脏；先按名字建索引，输出要按树的前序。",
+      "nodes": ["fe.eco.react.mechanism"],
+      "steps": [
+        "给每个节点套上 name，方便按名字定位变更",
+        "把 state 与 props 变更沿子树往下标脏",
+        "按前序输出 rerender 与 skipped，两部分不能重叠"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "按调用序对号",
+      "short": "Hooks",
+      "summary": "把每次 render 的 hook 调用按位置存进 cells，靠位置与 deps 决定谁沿用旧值、谁要重跑。",
+      "nodes": ["fe.eco.react.hooks"],
+      "steps": [
+        "首次渲染时用 init 填 cells，state 之后一律沿用旧值",
+        "effect 与 memo 各自按 deps 的三种形态判断重跑",
+        "调用长度或同位置 type 变了就抛错，挡住条件调用"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "把渲染切成时间片",
+      "short": "切片",
+      "summary": "按优先级稳定排序后逐个跑 fiber 单元，用累计 cost 当已用时间，预算内继续、预算外留给下一轮。",
+      "nodes": ["fe.eco.react.fiber"],
+      "steps": [
+        "先按 high、normal、low 做稳定排序，同级保持输入顺序",
+        "跑完一个单元再把 cost 计入已用时间，然后判断能不能开始下一个",
+        "没轮到的按排序留在 pending，缺依赖的单独进 suspended"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "跳过谁又通知谁",
+      "short": "边界",
+      "summary": "补齐三条边界：memo 挡住父级下传但放行独立变更，Context 消费者绕不过 memo，订阅只看自己的 key。",
+      "nodes": ["fe.eco.react.state", "fe.eco.react.perf"],
+      "steps": [
+        "把独立命中的节点先收进脏集合，再统一往下传播",
+        "context 命中 consumers，store 只命中 subscribes，changed:false 谁都不动",
+        "验证：memo 子节点被 context 命中时仍然要重渲染"
+      ]
+    }
+  ]
+}

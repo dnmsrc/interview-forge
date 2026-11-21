@@ -1,0 +1,56 @@
+{
+  "id": "ai-harness-agent-loop",
+  "version": 3,
+  "domain": "ai",
+  "title": "手写智能体循环",
+  "source": "Agent 执行循环：终止条件、上下文预算与会话恢复",
+  "tagline": "跑一个智能体回合：该停就停，上下文放不下就裁，崩了还能接着跑。",
+  "difficulty": 4,
+  "stacks": ["harness"],
+  "topics": ["agent-loop"],
+  "coach": {
+    "entry": "runLoop",
+    "signature": "runLoop(plan, opts) · fitBudget(messages, budget) · resumeRun(journal, checkpoint)",
+    "brief": "写循环终止、上下文预算和断点回放三个入口。",
+    "goal": "runLoop(plan, opts)：plan 是按顺序排好的 [{ tool, args }]，opts 带 maxSteps、stallLimit、blocked。顺着执行：碰到 blocked 里的工具立刻停，status 为 blocked；同一工具加同样参数连续出现 stallLimit 次就停，status 为 stalled；执行条数达到 maxSteps 停，status 为 max-steps；全部走完 status 为 done。返回 status、steps、last，steps 是真正执行过的条数，last 是最后执行的工具名，没执行过为 null。plan 为空时 status 为 done、steps 为 0；stallLimit 为 1 时第二次重复调用还没执行就停下。\n\nfitBudget(messages, budget)：每条消息的 token 数按内容长度除 4 向上取整，budget 是总量上限。所有 system 消息必须留下，其余从最老的开始丢，直到总量不超预算。返回 kept、dropped、tokens，kept 保持原有先后顺序。全是 system 时即使超预算也原样保留、dropped 为 0；budget 只够留下最后一条普通消息时，kept 就只有那一条。\n\nresumeRun(journal, checkpoint)：journal 是按 seq 递增的事件 [{ seq, kind, payload }]，checkpoint 是 { seq, toolCalls }。只回放 seq 比快照大的事件：kind 为 tool 时把 payload 压进 toolCalls，为 compact 时把此前历史换成单独一条摘要消息。seq 不大于快照或重复出现的事件一律忽略，同一 seq 只算一次。返回 toolCalls、history、replayed，replayed 是回放的事件数，history 从空数组开始。",
+    "start": "function runLoop(plan, opts) {\n  // 一次循环什么时候该结束：走完、被拦、卡住、步数耗尽，各是什么信号。\n  // 「同一个动作又来了」怎么判，跟次数阈值怎么对上。\n}\n\nfunction fitBudget(messages, budget) {\n  // 先算每条消息占多少 token，再决定从哪头开始丢。\n  // 哪些消息是绝对不能丢的。\n}\n\nfunction resumeRun(journal, checkpoint) {\n  // 断点之后还有哪些事件没消化，重复的怎么挡掉。\n  // 压缩事件来过之后，历史应该长什么样。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "该停就停",
+      "short": "终止",
+      "summary": "把四种终止情形分清：正常走完、护栏拦住、动作重复卡住、步数耗尽，收尾状态各不相同。",
+      "nodes": ["ai.harness.agent-loop.loop-dynamics"],
+      "steps": [
+        "先把护栏判定放在每次执行之前，否则被拦的那一步会白跑",
+        "用上一个工具加参数序列化后的值做重复比对，计数到阈值就收",
+        "验证：同一动作连排三次、stallLimit 为 2 时 steps 只能加到 2"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "上下文放得下吗",
+      "short": "预算",
+      "summary": "预算按每条消息的内容长度折算，先保住固定消息，再从最老的开始裁。",
+      "nodes": ["ai.harness.agent-loop.context-budget"],
+      "steps": [
+        "给每条消息算一份 token 数，累加出总量",
+        "把不可丢的消息先挑出来，剩下的按先后顺序排队待删",
+        "验证：超预算时最后一条普通消息必须还在 kept 里"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "断点接着跑",
+      "short": "恢复",
+      "summary": "从快照之后回放事件，压缩事件把长历史换成一条摘要，重复事件不能重放。",
+      "nodes": ["ai.harness.agent-loop.compaction-recovery"],
+      "steps": [
+        "先按 seq 过滤事件，重复出现的只认第一次",
+        "遇到压缩事件就重置历史，别在旧历史后面接着追加",
+        "补计 replayed，让调用方知道这次补了多少事件"
+      ]
+    }
+  ]
+}

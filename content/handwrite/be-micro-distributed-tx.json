@@ -1,0 +1,56 @@
+{
+  "id": "be-micro-distributed-tx",
+  "version": 3,
+  "domain": "be",
+  "title": "手写分布式事务",
+  "source": "分布式事务：2PC、TCC、本地消息表与 Saga",
+  "tagline": "写两阶段提交的投票与补偿，再按业务要强一致还是最终一致挑方案。",
+  "difficulty": 4,
+  "stacks": ["micro"],
+  "topics": ["distributed-tx"],
+  "coach": {
+    "entry": "commit2pc",
+    "signature": "commit2pc(participants) · runSaga(steps) · consistencyPlan(spec)",
+    "brief": "写三段：两阶段提交的投票与不确定处理、Saga 逆序补偿、按 CAP 与业务形态选一致性方案。",
+    "goal": "commit2pc(participants)：participants 为 [{id,prepareOk,commitOk}]。返回 {decision,phase,votes,uncertain}。prepare 阶段按顺序逐个问：votes 收集问到的 {id,ok}；遇到第一个 prepareOk 为 false 就停止提问并决定回滚，decision='rollback'、phase='prepare'、uncertain=[]；全部通过则进入 commit，对每个参与者提交，commitOk 为 false 的记进 uncertain，decision 仍为 'commit'、phase='commit'。样例 [{id:'a',prepareOk:true,commitOk:true},{id:'b',prepareOk:false},{id:'c',prepareOk:true}] 得 decision='rollback'、phase='prepare'、votes=[{id:'a',ok:true},{id:'b',ok:false}]、uncertain=[]；把 b 的 prepareOk 改成 true、commitOk 为 false 时得 decision='commit'、uncertain=['b']。\nrunSaga(steps)：steps 为 [{name,ok,compensateOk}]。返回 {completed,compensated,failed,final}。按顺序执行到第一个 ok 为 false 的步骤，failed 是该步 name；把已完成的步骤按逆序补偿，compensateOk 为 true 的进 compensated；所有补偿都成功时 final='rolled-back'，有补偿失败时 final='compensate-failed'（剩下步骤仍继续补偿）；全部成功时 completed 为全量、compensated 为 []、failed 为 null、final='committed'。样例 [{name:'a',ok:true},{name:'b',ok:true},{name:'c',ok:false}] 得 completed=['a','b']、compensated=['b','a']、failed='c'、final='rolled-back'。\nconsistencyPlan(spec)：spec 为 {need,crossService,longRunning,mustReserve}。返回 {cap,base,solution}。need='strong' 时 cap='CP'、base=false，mustReserve 为 true 给 'tcc'、否则 '2pc'；need='eventual' 时 cap='AP'、base=true，longRunning 为 true 给 'saga'、否则 'local-message'；crossService 为 false 时 solution 给 'local-tx'，cap 与 base 仍按 need 算。样例 {need:'strong',crossService:true,mustReserve:true} 得 {cap:'CP',base:false,solution:'tcc'}。",
+    "start": "function commit2pc(participants) {\n  // 两阶段：第一步收集什么，第二步失败了怎么记账。\n}\n\nfunction runSaga(steps) {\n  // 正向走到坏的那一步，回头补偿的顺序是什么。\n}\n\nfunction consistencyPlan(spec) {\n  // 先定一致性还是可用性，再按业务形态选方案。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "分区时选哪边",
+      "short": "CAP 与 BASE",
+      "summary": "网络分区躲不开，只能在一致性和可用性里选一边；BASE 就是选可用性之后那套做法。",
+      "nodes": ["be.micro.distributed-tx.cap-base"],
+      "steps": [
+        "先给每个场景标出要强一致还是要可用",
+        "一致性与可用性冲突时把取舍定下来",
+        "把取舍写进 cap 与 base 两个字段"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "两阶段与补偿",
+      "short": "2PC 与 Saga",
+      "summary": "2PC 在 prepare 阶段一票否决、commit 阶段只能重试；Saga 靠逆序补偿把已完成的步骤退回去。",
+      "nodes": ["be.micro.distributed-tx.solutions"],
+      "steps": [
+        "先写 2PC 的 prepare 投票与中途否决",
+        "commit 阶段失败的参与者记进 uncertain",
+        "Saga 从失败步的前一位开始逆序补偿"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "按业务选方案",
+      "short": "方案选型",
+      "summary": "强一致短事务用 2PC 或 TCC，长流程用 Saga，能接受最终一致就上本地消息表。",
+      "nodes": ["be.micro.distributed-tx.solutions"],
+      "steps": [
+        "先看这个事务是不是跨服务",
+        "强一致再看要不要预留资源",
+        "长流程或能等最终一致就换方案"
+      ]
+    }
+  ]
+}

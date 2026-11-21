@@ -1,0 +1,59 @@
+{
+  "id": "cs-os-io",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写IO模型与零拷贝",
+  "source": "Linux IO 模型、epoll 与零拷贝",
+  "tagline": "模拟五种 IO 等待方式、epoll 的两种触发和三条数据拷贝路径。",
+  "difficulty": 3,
+  "stacks": ["os"],
+  "topics": ["io"],
+  "coach": {
+    "entry": "ioPlan",
+    "signature": "ioPlan(model, fds) · epollRun(fds, mode, ticks) · copyPath(method)",
+    "brief": "写一个 IO 行为模拟器：谁在等、等多久、epoll 何时报事件，一次读完数据要搬几趟。",
+    "goal": "一、ioPlan(model, fds)：fds=[{id,parts:[{at,bytes}]}]，一个 fd 在 parts 最后一个 at 就算就绪。返回 {blockedMs, wallMs, polls, threads, done:[{id,at}]}，done 按 fds 顺序。blocking：每个 fd 一个线程各等各的，blockedMs=各就绪时刻之和，wallMs=最大就绪时刻，threads=fds.length；nonblocking：单线程每 5ms 轮询一次，blockedMs=0、polls=ceil(最大就绪时刻/5)、threads=1；multiplex：单线程一直等到全部就绪，blockedMs=最大就绪时刻、threads=1；signal：只等到第一个就绪信号，blockedMs=最小就绪时刻、threads=1；async：提交后不阻塞，blockedMs=0、polls=0、threads=0。fds 为空时各数为 0、done=[]；model 不认识抛错。样例：两个 fd 就绪时刻 10、30 → blocking 的 blockedMs=40、wallMs=30、threads=2；multiplex 的 blockedMs=30；signal 的 blockedMs=10；async 的 polls=0。\n二、epollRun(fds, mode, ticks)：fds=[{id,ready:[[from,to]]}]，区间闭区间，逐 tick 检查 0 到 ticks-1：LT 每个可读 tick 都报；ET 只在上一 tick 不可读、这一 tick 可读时报（连续可读只报一次）。返回 [{at,ids}]，只写有触发的时刻，ids 按 fds 顺序；ticks≤0 或 mode 不认识抛错。样例：s1 可读 [1,3]、s2 可读 [2,2]、ticks=4 → LT 为 [{1,['s1']},{2,['s1','s2']},{3,['s1']}]，ET 为 [{1,['s1']},{2,['s2']}]。\n三、copyPath(method)：返回 {copies, cpuCopies, dmaCopies, switches}。'read-write' 为 4/2/2/4，'sendfile' 为 2/0/2/2，'mmap-write' 为 3/1/2/2；其他 method 抛错。",
+    "start": "function ioPlan(model, fds) {\n  // 先想：五种模型里，调用方到底在哪一步停下来等。\n  // 线程数、轮询次数、阻塞时长各自怎么算。\n}\n\nfunction epollRun(fds, mode, ticks) {\n  // 先想：LT 和 ET 看到的是「现在可读」还是「刚刚变可读」。\n  // 上一 tick 的状态要不要留到下一 tick 用。\n}\n\nfunction copyPath(method) {\n  // 先想：数据从磁盘到网卡，中间经过几个缓冲区。\n  // 哪几次是 CPU 搬的，哪几次交给 DMA。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先分清谁在等",
+      "short": "IO 模型",
+      "summary": "按同一条请求走五种 IO 模型，分别算出阻塞时长、轮询次数和要几个线程。",
+      "nodes": ["cs.os.io.models"],
+      "steps": [
+        "先把每个 fd 的就绪时刻从 parts 里取出来",
+        "blocking 与 nonblocking 各写一条，注意 blockedMs 和 polls 正好相反",
+        "multiplex、signal、async 分别取最大、最小和零",
+        "done 里的 at 一律用各自就绪时刻"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "epoll 两种触发",
+      "short": "触发",
+      "summary": "在 tick 轴上模拟 LT 与 ET：前者每拍都报，后者只在状态从不可读翻成可读时报。",
+      "nodes": ["cs.os.io.epoll"],
+      "steps": [
+        "先写一个判断某 tick 是否可读的小函数",
+        "LT 把每个可读 tick 都收进结果",
+        "ET 额外记住上一 tick 的可读状态，只在翻转时收",
+        "最后只留有触发的时刻，ids 按输入顺序"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "数据搬了几次",
+      "short": "零拷贝",
+      "summary": "把传统读写、sendfile、mmap 写三条路径拆开，数清拷贝次数、CPU 拷贝与切换次数。",
+      "nodes": ["cs.os.io.zero-copy"],
+      "steps": [
+        "先画传统 read/write：两次 DMA 加两次 CPU 拷贝",
+        "再看 sendfile：数据不进用户态，CPU 拷贝归零",
+        "mmap 只映射不多搬，留一次 CPU 拷贝",
+        "把四种计数填进返回对象，未知方法抛错"
+      ]
+    }
+  ]
+}

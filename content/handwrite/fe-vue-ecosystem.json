@@ -1,0 +1,84 @@
+{
+  "id": "fe-vue-ecosystem",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写版本对照",
+  "source": "Vue 3 版本演进（3.4/3.5 变更、Vapor Mode、与 React 的机制差异）",
+  "tagline": "两版之间多了什么、能不能上 Vapor、谁在重渲染，都算成一张能查也能断言的表。",
+  "difficulty": 3,
+  "stacks": [
+    "vue"
+  ],
+  "topics": [
+    "ecosystem"
+  ],
+  "coach": {
+    "entry": "diffFeatures",
+    "signature": "diffFeatures(list, from, to) · planVapor(components, blocklist) · compareRerenders(tree, change)",
+    "brief": "写一套版本与路线对照工具：算版本区间内的增删与破坏性变更、判断哪些组件能上 Vapor、对比两个框架的重渲染范围。",
+    "goal": "diffFeatures(list, from, to)：版本号逐段按数字比（'3.10' 大于 '3.9'），区间左开右闭——since 等于 from 不算新增、until 等于 from 不算移除；list 每项 { name, since?, until?, breaking? }，until 表示该版本起不再提供。返回 { added, removed, breaking }：added 是 since 落在 (from, to] 的 name 按 list 顺序，removed 是 until 落在 (from, to] 的 name 按 list 顺序，breaking 是两者中 breaking 为 true 的 name 按 list 原始顺序。样例 list 含 [{ name: 'v-memo', since: '3.2' }, { name: 'defineModel', since: '3.4' }, { name: 'props 解构', since: '3.5' }, { name: 'filters', until: '3.0', breaking: true }]：from '3.3' to '3.5' 得 added ['defineModel', 'props 解构']、breaking []；from '2.7' to '3.2' 得 added ['v-memo']、removed ['filters']、breaking ['filters']；from 等于 to 时三个数组都空。\nplanVapor(components, blocklist)（components 是 [{ id, features }]，blocklist 是 Vapor 暂不支持的特性名）返回 { vaporizable, blocked }：blocked 按 components 顺序、每项 { id, reason }，reason 取 features 里第一个命中 blocklist 的特性名，其余 id 按原顺序进 vaporizable；features 或 blocklist 为空都全可 Vapor 化。样例 [{ id: 'a', features: ['v-model'] }, { id: 'b', features: ['v-for', 'transition'] }] 配 blocklist ['transition', 'v-model'] 得 blocked [{ id: 'a', reason: 'v-model' }, { id: 'b', reason: 'transition' }]、vaporizable []。\ncompareRerenders(tree, change)（tree 是根节点 { id, memo?, children }，change = { owner } 表示 owner 自己状态变了）返回前序 { vue, react }：vue 只有 owner（子组件 props 没变就不动）；react 是 owner 加全部后代，但 memo 为 true 的子节点且 props 没变就剪掉整棵子树，owner 即使 memo 也重渲染。样例 A(B(C), D(memo: true, E))：owner 'A' 得 vue ['A']、react ['A', 'B', 'C']；owner 'B' 得 vue ['B']、react ['B', 'C']；owner 不在树里都空。",
+    "start": "function diffFeatures(list, from, to) {\n  // 先想：'3.4' 这种版本号，怎么变成能比大小的东西。\n  // 再想：since 正好等于起点、until 正好等于起点，各算不算。\n}\n\nfunction planVapor(components, blocklist) {\n  // 先想：一个组件算不算能上 Vapor，看它身上的哪份清单。\n  // 再想：命中多个不支持特性时，reason 报哪一个。\n}\n\nfunction compareRerenders(tree, change) {\n  // 先想：状态一变，谁必须重画，谁可以不动。\n  // 再想：React 那条路上 memo 在哪一刀把子树剪掉。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "两版之间多了什么",
+      "short": "新增",
+      "summary": "把版本号拆成数字逐段比，落在左开右闭区间里的 since 才算这一版新增的东西。",
+      "nodes": [
+        "fe.vue.ecosystem.vue-versions"
+      ],
+      "steps": [
+        "把 '3.4' 这类字符串切成数字数组，逐段比较",
+        "判 since 是否大于 from 且不超过 to",
+        "按 list 顺序收集新增项，别排序",
+        "验证 from 等于 to 时结果为空"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "删掉与破坏性变更",
+      "short": "移除",
+      "summary": "until 落在区间内要从清单里去掉；增删里带破坏性标记的还要单独拎成 breaking。",
+      "nodes": [
+        "fe.vue.ecosystem.vue-versions"
+      ],
+      "steps": [
+        "把 until 语义定成「该版本起不再提供」",
+        "判 until 是否大于 from 且不超过 to",
+        "把 added 与 removed 合起来，按 list 原始顺序挑 breaking",
+        "验证 breaking 里不会混进普通新增"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "能不能上 Vapor",
+      "short": "Vapor",
+      "summary": "按特性清单判每个组件能不能走 Vapor：命中的特性当阻断原因，没命中的保持原顺序。",
+      "nodes": [
+        "fe.vue.ecosystem.vapor-signals"
+      ],
+      "steps": [
+        "给每个组件按 features 顺序找第一个命中 blocklist 的特性",
+        "命中就进 blocked，reason 记这个特性名",
+        "没命中的按原顺序进 vaporizable",
+        "验证空清单时全部可 Vapor 化"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "谁在重渲染",
+      "short": "对比",
+      "summary": "同一棵组件树、同一个状态变更，Vue 只动自己，React 往下整片重画，只有 memo 能剪枝。",
+      "nodes": [
+        "fe.vue.ecosystem.vue-vs-react"
+      ],
+      "steps": [
+        "从 owner 出发，先只收自己作为 Vue 的结果",
+        "React 结果按前序遍历整棵子树",
+        "遇到 memo 为 true 的子节点就停下，整棵剪掉",
+        "验证 owner 自己带 memo 也照常进结果"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "id": "be-server-core",
+  "version": 3,
+  "domain": "be",
+  "title": "手写HTTP服务内核",
+  "source": "服务端工程：HTTP 服务模型、反向代理、连接池与接口协议",
+  "tagline": "让请求穿过线程池与下游连接池，再给代理挑节点、给接口挑协议。",
+  "difficulty": 4,
+  "stacks": [
+    "server"
+  ],
+  "topics": [
+    "server"
+  ],
+  "coach": {
+    "entry": "createServer",
+    "signature": "createServer(cfg) · createProxy(cfg) · designApi(scene)",
+    "brief": "模拟一个服务端内核：请求准入、下游连接池、代理选路与重试、接口协议取舍，全在一个进程里跑出来。",
+    "goal": "createServer(cfg)：cfg 含 mode、workers、maxConns、queueLimit、queueTimeoutMs、downstream；返回 { request(req), settle(now), acquireConn(req), releaseConn(id, now), stats() }。request({ id, cost, now }) 返回 { id, status }：'threadpool' 下 running 上限 workers，有空位 'running'、队列未满 'queued'、队列满 'rejected' 且 reason 'queue-full'；'eventloop' 下上限 maxConns，满了一律 'rejected'、reason 'over-conns'，不排队。settle(now) 把 startedAt + cost <= now 的请求移进 done 并返回这批 id，threadpool 再从队首补位，等待超过 queueTimeoutMs 的记 'timeout'、没超时的以 now 开始；stats() 返回 { running, queued, done, rejected }。下游池：acquireConn({ id, now }) 在活跃数小于 downstream.max 时占用并返回 { id, status: 'ok' }，否则排队返回 'waiting'；releaseConn 释放并补队首、返回补上的 id（没人等返回 null）；settle 里等待超过 downstream.timeoutMs 的清出队列、记 'pool-timeout'，stats 中下游是 { active, waiting }。\n\ncreateProxy(cfg)：cfg 含 upstream（[{ id, weight, healthy }]）与 strategy，weight 缺省 1、healthy 缺省 true。返回 { pick(req), report(id, ok), stats() }。pick({ ip, exclude }) 只在健康节点里挑、跳过 unhealthy 和 exclude 的 id，命中返回 { target: id }，没有可选返回 { target: null, status: 502 }。'round-robin' 游标在 upstream 原数组上前进并跳过不可用；'weighted' 把节点按 weight 重复写进轮询表（顺序照 upstream）再照 round-robin 走，a:2、b:1 得 a、a、b、a、a、b；'ip-hash' 用 ip 各字符码求和、对健康节点数取余当下标，同一 ip 固定；'least-conn' 取活跃数最小的健康节点、平票取靠前的。pick 后该节点活跃数加 1，report 减 1（不低于 0），ok 为 false 置为不健康、之后不再选；stats() 返回 { active, unhealthy }。\n\ndesignApi(scene)：scene 含 audience、qps、fieldsVary、streaming、deepPages、method，返回 { protocol, pagination, idempotent }。protocol 按顺序判：streaming → 'grpc'；否则 audience 为 'public' → 'rest'；否则 qps >= 1000 → 'grpc'；否则 fieldsVary → 'graphql'；否则 'rest'。pagination：deepPages → 'cursor'，否则 'offset'。idempotent：GET/PUT/DELETE 为 true，POST 为 false。",
+    "start": "function createServer(cfg) {\n  // 先想：两种模型的并发上限各是什么，满了之后一个排队一个直接拒。\n  // 请求什么时候算结束；连接池和请求池为什么是两件事。\n  return {\n    request(req) {\n\n    },\n    settle(now) {\n\n    },\n    acquireConn(req) {\n\n    },\n    releaseConn(id, now) {\n\n    },\n    stats() {\n\n    }\n  }\n}\n\nfunction createProxy(cfg) {\n  // 先想：健康节点怎么筛，轮询的游标存在哪，重试时怎么排除刚失败的那台。\n  // 权重不是概率，是把节点重复写进轮询表。\n  return {\n    pick(req) {\n\n    },\n    report(id, ok) {\n\n    },\n    stats() {\n\n    }\n  }\n}\n\nfunction designApi(scene) {\n  // 先想：判断顺序比条件本身更要紧，谁先命中谁说了算。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先兜住并发请求",
+      "short": "准入",
+      "summary": "同一个入口按两种模型接请求：线程池满了排队、事件驱动满了直接拒，结算时补位并判排队超时。",
+      "nodes": [
+        "be.server.core.http-server"
+      ],
+      "steps": [
+        "先写 threadpool 的三条分支：有空位、队列没满、队列满",
+        "再写 eventloop：没有队列，超过 maxConns 立刻拒",
+        "settle 结算已完成的请求，按 FIFO 补位并判等待超时",
+        "用同一批 4 个请求对比两种模型的返回"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "池子会先耗尽",
+      "short": "连接池",
+      "summary": "下游连接池容量有限：拿不到连接就排队，等待超时按池耗尽记账，释放时补上队首。",
+      "nodes": [
+        "be.server.core.pool"
+      ],
+      "steps": [
+        "用 downstream.max 卡住同时在用的连接数",
+        "把拿不到连接的请求放进等待队列并返回 waiting",
+        "释放时补队首，没人等时返回 null",
+        "settle 里把等待超时的请求标成 pool-timeout"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "代理挑谁重试",
+      "short": "负载均衡",
+      "summary": "四种选路策略都在健康节点里挑，失败要摘除；带 exclude 再挑一次就是换台重试。",
+      "nodes": [
+        "be.server.core.nginx"
+      ],
+      "steps": [
+        "先实现 round-robin 与 weighted 的轮询游标",
+        "ip-hash 用字符码求和取余，同一 IP 固定同一台",
+        "least-conn 比活跃数，平票取靠前的",
+        "report 失败摘除节点，全不可用时返回 502"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "按场景挑协议",
+      "short": "接口设计",
+      "summary": "按公开程度、QPS、字段差异和流式需求选协议，再定分页方式与幂等性。",
+      "nodes": [
+        "be.server.core.api"
+      ],
+      "steps": [
+        "先排定协议判断的固定优先级",
+        "流式优先于一切，公开接口退回 REST",
+        "深分页选游标，浅分页用 offset",
+        "按方法判幂等：GET/PUT/DELETE 真，POST 假"
+      ]
+    }
+  ]
+}

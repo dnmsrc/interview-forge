@@ -1,0 +1,66 @@
+{
+  "id": "fe-css-responsive",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写移动端适配",
+  "source": "CSS 媒体查询与 rem/vw 移动端适配",
+  "tagline": "解析媒体查询、把 rem/vw 换算成像素，再按容器比例算出缩放与留白。",
+  "difficulty": 3,
+  "stacks": [
+    "css"
+  ],
+  "topics": [
+    "responsive"
+  ],
+  "coach": {
+    "entry": "matchesQuery",
+    "signature": "matchesQuery(query, viewport) · toPx(value, ctx) · fitScale(cfg)",
+    "brief": "写适配链上的三个零件：媒体查询是否命中、带单位长度换算成像素、等比缩放的尺寸与留白。",
+    "goal": "一、matchesQuery(query, viewport)：viewport 是 { width, height }。按逗号拆成多个查询，任一命中返回 true；单个查询里 and 连接的条件必须全部满足。支持 min-width、max-width、min-height、max-height（单位只认 px，都是闭区间：min-width: 768px 表示宽度大于等于 768）；orientation 的 landscape 表示 width 大于等于 height，portrait 表示小于。不认识的特性、写错的查询按不命中处理且不抛错；query 是空串返回 false。\n二、toPx(value, ctx)：ctx 是 { rootFontSize, parentFontSize, parentWidth, viewport }，rootFontSize 与 parentFontSize 缺省 16、parentWidth 缺省 0。px 取原值；rem 乘 rootFontSize；em 乘 parentFontSize；vw 乘 viewport.width 再除以 100；vh 乘 viewport.height 再除以 100；百分号乘 parentWidth 再除以 100；没写单位按 px；负数与小数都支持；单位不支持抛 'unsupported unit: 单位'。例 toPx('1.5rem', { rootFontSize: 20 }) 为 30，toPx('10vw', { viewport: { width: 1000 } }) 为 100，toPx('50%', { parentWidth: 400 }) 为 200。\n三、fitScale(cfg)：cfg 是 { design, viewport, mode }，前两者都是 { width, height }，mode 为 'contain' 或 'cover'。scale 在 contain 时取两个方向比例的较小者、cover 时取较大者；缩放后宽高为设计尺寸乘 scale；offsetX、offsetY 是居中后两侧留白，等于 (视口尺寸 - 缩放后尺寸) 除以 2。返回 { scale, width, height, offsetX, offsetY }，五个数字保留两位小数（四舍五入），中途不提前取整。例 design 750×1334、viewport 375×812、contain 时 scale 为 0.5、width 为 375、height 为 667、offsetY 为 72.5。",
+    "start": "function matchesQuery(query, viewport) {\n  // 一条查询里有哪些条件，它们之间是并且还是或者。\n  // 边界值本身算不算命中。\n}\n\nfunction toPx(value, ctx) {\n  // 数字和单位怎么拆；rem/em 各自相对谁，vw 相对什么。\n}\n\nfunction fitScale(cfg) {\n  // 两个方向的比例取哪个；缩放完的尺寸怎么居中，留白怎么分。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "媒体查询怎么命中",
+      "short": "查询",
+      "summary": "一条 query 拆成多个分支，分支之间或、条件之间且，宽度边界按闭区间判断。",
+      "nodes": [
+        "fe.css.responsive.media-query"
+      ],
+      "steps": [
+        "先按逗号切成多个查询，命中任一即返回 true",
+        "每个查询按 and 拆成条件，逐条比对 viewport",
+        "按闭区间判定 min 与 max，等于边界值要算命中"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "单位换算成像素",
+      "short": "换算",
+      "summary": "把 rem、em、vw、vh、百分比这些长度按参照系折成像素，单位不认识就抛错。",
+      "nodes": [
+        "fe.css.responsive.media-query"
+      ],
+      "steps": [
+        "先剥出数字部分与单位部分，空单位按 px 处理",
+        "让 rem 用根字号、em 用父字号，别混着用",
+        "把 vw 与 vh 都除以 100，再乘视口对应边"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "等比缩放留不留白",
+      "short": "缩放",
+      "summary": "按 contain 或 cover 取缩放比例，算出缩放后尺寸与居中留白，最后统一保留两位小数。",
+      "nodes": [
+        "fe.css.responsive.media-query"
+      ],
+      "steps": [
+        "先算两个方向的比例，contain 取小、cover 取大",
+        "用未取整的 scale 乘设计尺寸得到宽高",
+        "算留白：视口减缩放尺寸再除以 2，最后统一四舍五入两位"
+      ]
+    }
+  ]
+}

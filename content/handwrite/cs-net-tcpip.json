@@ -1,0 +1,72 @@
+{
+  "id": "cs-net-tcpip",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写TCP协议栈",
+  "source": "TCP/IP 协议栈与拥塞控制",
+  "tagline": "从封装分用、握手挥手到滑动窗口与拥塞控制，跑一遍 TCP 的行为。",
+  "difficulty": 4,
+  "stacks": ["net"],
+  "topics": ["tcpip-overview"],
+  "coach": {
+    "entry": "stack",
+    "signature": "stack(spec) · handshake(msgs) · tcpTrace(rounds, opts)",
+    "brief": "把 TCP 的三段机制写成可跑的模拟：分层封装与分用、连接状态机、窗口与拥塞窗。",
+    "goal": "一、stack(spec)：dir='send' 时按 app→传输层→ip→eth 封装，返回 {layers, sizes, totalSize, connectionless}；transport='tcp' 必须带 seq、ack（缺则抛错），layers 为 ['app','tcp','ip','eth']、sizes 里 tcp 为 20；transport='udp' 时 layers 用 'udp'、udp 头 8 字节且 connectionless=true；ip 与 eth 头固定 20 和 14。dir='recv' 时逐层分用：ethType 不是 'ipv4' 在 'eth' 丢弃、ipProto 不是 6/17 在 'ip' 丢弃、port 不在 table 里在 'transport' 丢弃，命中返回 {handler,payload,dropped:null}。样例：payload 长 3 的 tcp 包 totalSize=57；table={80:'http'} 且 port=80 → handler='http'。\n二、handshake(msgs)：msgs=[{from:'client'|'server',flags}]，flags 取 'SYN'/'SYN,ACK'/'ACK'/'FIN'/'FIN,ACK'/'DATA'（逗号顺序不限）。按标准时序推进：客户端先 SYN，服务器回 SYN,ACK，客户端再 ACK 才 established=true；握手后 DATA 合法。关闭由第一个 FIN 的一方发起并记进 closeInitiator，四次挥手依次 FIN、ACK、FIN、ACK。顺序不对时 established=false、invalidAt 为该消息下标、closeInitiator=null；全部合法时 invalidAt=null。样例：SYN→SYN,ACK→ACK 得 established=true；若第一条是服务器 SYN,ACK 则 invalidAt=0。\n三、tcpTrace(rounds, opts)：opts={cwnd,ssthresh,rwnd} 缺省 1/8/4。每轮依次：acks 确认在途段，inFlight 减到不低于 0；acks>0 时涨窗，cwnd<ssthresh 则 cwnd*=2，否则 cwnd+=1；处理 loss，'dup3' 令 ssthresh=max(2,floor(cwnd/2))、cwnd=ssthresh+3、retransmit=true，'timeout' 令 ssthresh=max(2,floor(cwnd/2))、cwnd=1、inFlight=0；最后 window=min(cwnd,rwnd)，补发 sent=max(0,window-inFlight)。rwnd 可在轮内传入覆盖。返回 {trace:[{cwnd,ssthresh,window,sent,retransmit}], cwnd, ssthresh}。样例：缺省参数下 rounds=[{acks:1},{acks:2},{acks:2,loss:'dup3'},{loss:'timeout'}] → 四轮 cwnd 依次 2、4、7、1，第三轮 retransmit=true。",
+    "start": "function stack(spec) {\n  // 先想：数据往下走时每层加什么，往上走时靠哪个字段决定交给谁。\n  // TCP 和 UDP 的头部差在哪，哪些字段只有 TCP 才有。\n}\n\nfunction handshake(msgs) {\n  // 先想：两边各自处在哪个状态，收到一条报文后能去哪。\n  // 为什么握手三次够、挥手要四次，多的那一次在等什么。\n}\n\nfunction tcpTrace(rounds, opts) {\n  // 先想：窗口是被谁卡住的，在途段什么时候算确认。\n  // 丢包用重传和超时两种方式发现，拥塞窗分别怎么变。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "把包一层层套起来",
+      "short": "分层",
+      "summary": "发送时按协议栈自上而下加头，接收时靠 ethType、ipProto、port 逐层分用。",
+      "nodes": ["cs.net.tcpip.layering", "cs.net.tcpip.tcp-vs-udp"],
+      "steps": [
+        "先按传输层类型决定用 tcp 还是 udp，并把头部长度填对",
+        "把 payload 长度与各层头部相加得到 totalSize",
+        "接收方向写三层判断：链路类型、网络协议号、端口",
+        "每一层丢弃时把 dropped 写成对应层名"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "先握手再说话",
+      "short": "握手",
+      "summary": "用报文序列推进客户端与服务器的状态，判断连接是否建立、谁先发起关闭。",
+      "nodes": ["cs.net.tcpip.handshake"],
+      "steps": [
+        "先写合法顺序表：SYN、SYN,ACK、ACK 三步建立连接",
+        "记录第一个 FIN 来自哪边，作为 closeInitiator",
+        "关闭按 FIN、ACK、FIN、ACK 四步校验",
+        "任何一步对不上，把当前消息下标写进 invalidAt"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "窗口与重传",
+      "short": "可靠传输",
+      "summary": "用确认数和接收窗口管理在途段：窗口满了不再发，丢包信号触发重传。",
+      "nodes": ["cs.net.tcpip.reliable-flow"],
+      "steps": [
+        "每轮先按 acks 把在途段核销掉",
+        "算出 window=min(cwnd,rwnd)，再补发窗口里空出的位置",
+        "把 dup3 与 timeout 的重传语义分开写",
+        "在 trace 里保留每轮的 sent 与 retransmit"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "拥塞窗怎么涨",
+      "short": "拥塞控制",
+      "summary": "慢启动阶段窗口翻倍，越过阈值改成每轮加一；丢包后按快重传或超时收缩。",
+      "nodes": ["cs.net.tcpip.congestion"],
+      "steps": [
+        "先判断 cwnd 与 ssthresh 的大小关系，决定涨窗方式",
+        "dup3 时把 ssthresh 砍半再抬 cwnd 到 ssthresh+3",
+        "timeout 时把 cwnd 打回 1、在途清零",
+        "核对样例里四轮的 cwnd 序列是不是 2、4、7、1"
+      ]
+    }
+  ]
+}

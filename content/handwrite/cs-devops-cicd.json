@@ -1,0 +1,56 @@
+{
+  "id": "cs-devops-cicd",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写交付流水线",
+  "source": "CI/CD：阶段门禁、分支与语义化版本、不可变制品晋级",
+  "tagline": "一次提交跑过门禁，推出对的版本号，再把同一个制品沿环境链晋级。",
+  "difficulty": 3,
+  "stacks": ["devops"],
+  "topics": ["cicd"],
+  "coach": {
+    "entry": "runPipeline",
+    "signature": "runPipeline(stages, change) · releasePlan(current, commits, ctx) · promote(envs, req)",
+    "brief": "写交付内核三段：阶段与门禁的短路执行、按提交类型推版本、制品按环境链晋级或拒绝。",
+    "goal": "一、runPipeline(stages, change) 返回 { executed, blockedAt, promoted }。stages 是 [{ name, gate, allowFailure }]，gate 取 'pass'|'fail'|'skip'|'none'；按顺序跑，遇到 gate 为 'fail' 且 allowFailure 不为 true 就停：executed 记录跑过的阶段名（含失败那个），blockedAt 是该阶段名，后面的不再执行；allowFailure 为 true 的失败只记进 executed。blockedAt 为 null 且 change.branch 为 'main' 或以 'release/' 开头时 promoted 为 true。stages 为空数组时 executed 为 []、blockedAt 为 null、promoted 为 false。\n二、releasePlan(current, commits, ctx) 返回 { version, bump, blocked }。current 形如 '1.2.3'，commits 是 [{ type, flag }]，type 取 break|feat|fix|chore；带 flag 的提交在 ctx.flags[flag] 不为 true 时忽略。bump 取最高档：break 为 major、feat 为 minor、fix 为 patch，只有 chore 或无有效提交为 none（version 原样返回）。主版本为 0 时 break 降成 minor（'0.2.3' 得 '0.3.0'）。ctx.branch 以 'hotfix/' 开头且 bump 为 major 或 minor 时 blocked 为 true、version 保持 current。\n三、promote(envs, req) 返回 { allowed, reason, rollbackTo }。envs 是 [{ name, digest, tag }]，环境链固定 dev → staging → prod；req 是 { env, digest, tag }。目标环境 digest 已是 req.digest 时 allowed true、reason 'unchanged'、rollbackTo 为 null。目标环境同 tag 但 digest 不同为 'tag-moved'，rollbackTo 是目标当前 digest。目标不是 dev 时前一环境必须已有 req.digest，否则 'not-promoted'。其余 allowed true、reason 'ok'、rollbackTo 为目标当前 digest（原先没记录则 null）。",
+    "start": "function runPipeline(stages, change) {\n  // 阶段是按顺序跑的，哪一步失败会让后面全部不跑，哪种失败允许放过去。\n  // 什么时候才算这次产物可以晋级。\n  return { executed: [], blockedAt: null, promoted: false }\n}\n\nfunction releasePlan(current, commits, ctx) {\n  // 一提交有几种类型，哪种类型把哪一位加一；特性开关关着的提交算不算。\n  // 0 开头的版本号遇到破坏性变更该加哪位；hotfix 分支不能带什么。\n}\n\nfunction promote(envs, req) {\n  // 环境有先后顺序，同一个东西要按顺序往上走。\n  // 同一个 tag 换了内容算不算合法，回滚要回到哪个值。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "门禁不过就停",
+      "short": "门禁",
+      "summary": "阶段按顺序执行，门禁失败就把流水线截断，允许失败的阶段只留记录；最后判断产物能否晋级。",
+      "nodes": ["cs.devops.cicd.pipeline"],
+      "steps": [
+        "先按顺序遍历阶段，把每个跑过的名字记进 executed",
+        "遇到 gate 为 fail 且没标 allowFailure 的就记 blockedAt 并立刻停下",
+        "最后看 branch 是否在可晋级的分支上，给出 promoted"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "版本号怎么加",
+      "short": "版本",
+      "summary": "按提交类型取最高一档决定加哪位，跳过开关没开的提交，0 开头的版本遇到破坏性变更只加次版本。",
+      "nodes": ["cs.devops.cicd.git-flow"],
+      "steps": [
+        "先过滤：带 flag 且开关没开的提交不参与计算",
+        "再从 break、feat、fix 里取最高档，chore 不升版本",
+        "主版本为 0 时把 major 降成 minor，hotfix 分支上算出大版本要判 blocked"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "制品沿环境走",
+      "short": "制品",
+      "summary": "按 dev、staging、prod 的顺序校验同一个 digest 有没有在上一环境验证过，挡住同 tag 换内容，并给出回滚值。",
+      "nodes": ["cs.devops.cicd.artifact"],
+      "steps": [
+        "先按环境链找目标环境的前一环境，确认那里已有同一个 digest",
+        "再查目标环境是不是同 tag 换了 digest，这种情况要拒绝",
+        "allowed 为 false 时也给出 rollbackTo，方便直接切回上一个制品"
+      ]
+    }
+  ]
+}

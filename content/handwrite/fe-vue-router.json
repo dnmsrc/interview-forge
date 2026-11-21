@@ -1,0 +1,84 @@
+{
+  "id": "fe-vue-router",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写路由内核",
+  "source": "Vue Router 4（history 抽象、导航守卫链、动态路由与懒加载）",
+  "tagline": "一个地址进来先过一遍守卫再匹配路由：该拦的拦住，该改道的改道，该懒装的只装一次。",
+  "difficulty": 4,
+  "stacks": [
+    "vue"
+  ],
+  "topics": [
+    "router"
+  ],
+  "coach": {
+    "entry": "createRouter",
+    "signature": "createRouter(options)",
+    "brief": "写一个前端路由内核：两种 history 模式、守卫执行链、动态加路由和懒加载缓存全部自己实现。",
+    "goal": "createRouter({ mode, base, routes })：mode 为 'history' 或 'hash'（缺省 history），base 只在 history 下生效（缺省 ''），routes 为 [{ path, name, meta, redirect, beforeEnter, component }]，path 支持 '/user/:id' 与兜底 '*'；返回 { currentRoute, go(url), resolve(path), beforeEach(fn), afterEach(fn), addRoute(route), removeRoute(name), hasRoute(name) }。\ngo(url) 按 mode 解析：hash 认 '#/user/42?tab=info' 与 '/#/user/42'，history 认 '/app/user/42?tab=info'（base '/app'）并剥 base，query 值都是字符串；成功返回 { type: 'navigate', route }，currentRoute 变 { path: '/user/42', params: { id: '42' }, query: { tab: 'info' }, name: 'user', meta }。resolve(path) 只匹配不导航，返回 { path, params, query, name, fullPath }，fullPath 按 mode 拼（hash 得 '#/user/42?tab=info'，history 加 base 得 '/app/user/42?tab=info'）；匹配不到走兜底。\n守卫：beforeEach 按注册顺序跑，false 取消、字符串改道、true 或不返回继续；目标路由的 beforeEnter 在全局之后；成功后 afterEach(to, from) 调一次，取消不调，改道时只对最终结果调一次。取消得 { type: 'abort' } 且 currentRoute 不变，改道得 { type: 'redirect' } 且 currentRoute 是最终路由，改道链最多 3 跳、超过按 abort；routes 里 { path: '/old', redirect: '/new' } 时 go('/old') 得 redirect、currentRoute.path 为 '/new'。\n动态路由：addRoute({ path: '/admin', name: 'admin', meta: { requiresAuth: true } }) 后 hasRoute('admin') 为 true、go('/admin') 命中；removeRoute('admin') 后 hasRoute false、go('/admin') 落兜底。\n懒加载：component 是函数时第一次成功导航才调用并缓存，第二次不再调用、resolve 不触发加载；let loads = 0 的 '/lazy' 路由连续 go 两次后 loads 为 1。",
+    "start": "function createRouter(options) {\n  // 先想：一个地址进来，先剥掉模式相关的外壳，还是先匹配路由。\n  // 再想：守卫里有人喊停、有人改道，这次导航的结果怎么记。\n  return {\n    currentRoute: null,\n    go(url) {\n    },\n    resolve(path) {\n    },\n    beforeEach(fn) {\n    },\n    afterEach(fn) {\n    },\n    addRoute(route) {\n    },\n    removeRoute(name) {\n    },\n    hasRoute(name) {\n    }\n  }\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "地址落成路由",
+      "short": "模式",
+      "summary": "hash 与 history 两种地址先按各自规矩剥壳，再拿路径去匹配静态段与 :param，query 一并拆出来。",
+      "nodes": [
+        "fe.vue.router.history-mode"
+      ],
+      "steps": [
+        "先按 mode 把 url 剥成纯路径加 query",
+        "history 模式额外去掉 base 前缀",
+        "把路径分段，静态段逐个比，:param 段收进 params",
+        "resolve 时反向拼回带模式与 base 的 fullPath"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "守卫排成一条链",
+      "short": "守卫",
+      "summary": "全局 beforeEach 按注册顺序走，接着是目标路由的 beforeEnter；拦下、改道、放行各走不同结果。",
+      "nodes": [
+        "fe.vue.router.navigation-guard"
+      ],
+      "steps": [
+        "按数组顺序把全局 beforeEnter 跑完，任一返回 false 就停",
+        "返回字符串时换目标重新走一遍链",
+        "链走完才算成功，afterEach 只对成功结果调一次",
+        "验证改道时 afterEach 收到的是最终路由"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "路由还能后加",
+      "short": "动态",
+      "summary": "运行期可以加路由、删路由、查有没有；配合 meta 让全局守卫把没权限的导航改道。",
+      "nodes": [
+        "fe.vue.router.dynamic-routes"
+      ],
+      "steps": [
+        "把路由表做成可增删的结构，addRoute 后立刻参与匹配",
+        "removeRoute 只按 name 删，删掉后该路径落兜底",
+        "守卫里读 to.meta.requiresAuth 决定放行还是改道",
+        "验证 hasRoute 在增删前后的取值"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "懒加载只装一次",
+      "short": "懒加载",
+      "summary": "component 是工厂函数时先存着，第一次真导航才调用并缓存结果，resolve 不该把组件装起来。",
+      "nodes": [
+        "fe.vue.router.dynamic-routes"
+      ],
+      "steps": [
+        "匹配时把函数型 component 认成「还没装载」",
+        "导航成功且未装载时才调用工厂并缓存返回值",
+        "第二次导航直接取缓存，不再调用工厂",
+        "验证 resolve 之后计数没有增加"
+      ]
+    }
+  ]
+}

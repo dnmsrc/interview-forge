@@ -1,0 +1,69 @@
+{
+  "id": "fe-vue-perf",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写渲染优化",
+  "source": "Vue 3 性能手段（shallowRef / v-memo、虚拟滚动、DOM 复用）",
+  "tagline": "哪些更新根本不该发生、视口附近该渲染几行、旧节点能认领几个，都由你算出来。",
+  "difficulty": 3,
+  "stacks": [
+    "vue"
+  ],
+  "topics": [
+    "perf"
+  ],
+  "coach": {
+    "entry": "createPerfKit",
+    "signature": "createPerfKit() · createWindow(cfg) · planReuse(prev, next)",
+    "brief": "写一套渲染优化工具：判断这次更新能不能跳过、算视口窗口、按 key 与 type 认领可复用的旧节点。",
+    "goal": "createPerfKit() 返回 { shallowRef(initial, onChange), memo(opts) }：shallowRef 返回带 .value 的对象，整体赋不同的值才调 onChange 一次，赋相同值不调，直接改 .value 里的属性不调（s = shallowRef({ n: 1 }, () => hits++)，s.value.n = 2 后 hits 0，s.value = { n: 3 } 后 hits 1）；memo({ once = false }) 返回 { shouldUpdate(deps) }，第一次一律 true，once 从第二次起一律 false，否则和上次 deps 逐项 Object.is 比，长度不同算变、全等算没变（[1, 'a'] 之后再来 [1, 'a'] 得 false、[1, 'b'] 得 true）。\ncreateWindow({ itemCount, itemHeight, viewportHeight, overscan = 0 }) 返回 { range(scrollTop), renderedCount(scrollTop) }：range 返回 { start, end }，两端都含，start = max(0, floor(scrollTop / itemHeight) - overscan)，end = min(itemCount - 1, floor((scrollTop + viewportHeight - 1) / itemHeight) + overscan)；itemCount 为 0 得 { start: 0, end: -1 }；renderedCount 是 end - start + 1 与 0 的较大值。样例：1000 项、每项 40、视口 400、overscan 2 时 scrollTop 0 得 { start: 0, end: 11 }、renderedCount 12；scrollTop 400 得 { start: 8, end: 21 }。\nplanReuse(prev, next)（两边都是 [{ key, type }]）返回 { reused, created, removed } 三个 key 数组：同 key 且同 type 才算复用，reused 按 next 顺序；created 按 next 顺序，含新 key、type 变了的 key、next 里重复出现但 prev 只有一份的 key（第一次算复用）；removed 按 prev 顺序，含没被认领的旧节点。样例：prev a/b/c 全是 div、next b/c/d 全是 div 得 reused ['b', 'c']、created ['d']、removed ['a']；prev 只有 a:div、next 只有 a:span 得 created ['a']、removed ['a']；两边都空得三个空数组。",
+    "start": "function createPerfKit() {\n  // 先想：「这次更新该不该做」靠什么判断，依赖数组怎么比。\n  // 再想：哪一层变了才算真变，哪一层变了根本不用管。\n  return {\n    shallowRef(initial, onChange) {\n    },\n    memo(opts) {\n    }\n  }\n}\n\nfunction createWindow({ itemCount, itemHeight, viewportHeight, overscan }) {\n  // 先想：scrollTop 除以每项高度，得到的是第几项。\n  // 再想：视口有多高、预渲染留几项，两端各怎么夹住。\n}\n\nfunction planReuse(prev, next) {\n  // 先想：凭什么判定「这两个是同一个节点」，key 与 type 各管什么。\n  // 再想：next 里重复的 key、prev 里没被认领的节点，各归到哪一堆。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "什么时候干脆不更新",
+      "short": "粒度",
+      "summary": "v-memo 的依赖比较、v-once 的永远跳过、shallowRef 只认整体替换：三条判断各自落地。",
+      "nodes": [
+        "fe.vue.perf.granularity-tools"
+      ],
+      "steps": [
+        "memo 首次返回 true，顺手把依赖存下来",
+        "之后逐项 Object.is 比较，长度不同直接算变",
+        "once 模式第二次起不再看依赖，一律 false",
+        "shallowRef 赋值时比一下新旧值，相等就不回调"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "只渲染视口附近",
+      "short": "窗口",
+      "summary": "用滚动位置和每项高度切出可见区间，再加上下各留几项的预渲染余量，两端都要夹住。",
+      "nodes": [
+        "fe.vue.perf.virtual-list"
+      ],
+      "steps": [
+        "start 用 floor(scrollTop / itemHeight) 再减 overscan",
+        "end 用视口底边除以每项高度，再加 overscan",
+        "两端分别夹到 0 与 itemCount - 1",
+        "验证 0 项数据时区间是 start 0、end -1"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "旧节点能认领几个",
+      "short": "复用",
+      "summary": "key 相同且 type 相同才算一个节点还活着：认领的进 reused，剩下的进新建或移除。",
+      "nodes": [
+        "fe.vue.perf.dom-reuse"
+      ],
+      "steps": [
+        "先给 prev 建 key → { type, 认领标记 } 的表",
+        "遍历 next，比对 key 是否存在、type 是否一致",
+        "type 不一致时旧节点进 removed、新节点进 created",
+        "next 里重复的 key 只有第一次能认领"
+      ]
+    }
+  ]
+}

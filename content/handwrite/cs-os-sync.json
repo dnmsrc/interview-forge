@@ -1,0 +1,58 @@
+{
+  "id": "cs-os-sync",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写同步与互斥",
+  "source": "操作系统同步原语与死锁检测",
+  "tagline": "抢同一把锁：有人让出 CPU、有人空转，CAS 挡 ABA，死锁按等待图找环。",
+  "difficulty": 4,
+  "stacks": ["os"],
+  "topics": ["sync"],
+  "coach": {
+    "entry": "runSync",
+    "signature": "runSync(ops, kind, permits) · casCounter(ops, useVersion) · deadlockDetect(procs)",
+    "brief": "写一套同步内核：许可怎么发、CAS 怎么防 ABA、死锁环怎么从等待关系里找出来。",
+    "goal": "一、runSync(ops, kind, permits)：ops=[{at,who,op:'acquire'|'release'}]，按 at 升序处理；permits 为可用许可数（正整数，否则抛错），抢不到时 kind='mutex' 让出 CPU 并把等待记进 waitMs、kind='spin' 原地空转并把时间记进 spinMs；释放时按先来先得授权，release 时无人持有该许可抛错。返回 {granted:[{who,at}], waitMs, spinMs}。样例：permits=1、ops=[a 在 0 抢、b 在 0 抢、a 在 5 放] → granted a@0、b@5，mutex 的 waitMs=5、spinMs=0，spin 的 spinMs=5、waitMs=0。\n二、casCounter(ops, useVersion)：值从 0、版本从 0 起；op 为 {op:'cas', seen:{v,ver}, next}，useVersion=true 时 seen.v 与 seen.ver 都对才成功，成功则 value=next、version+1；false 时只看 seen.v，version 不变。返回 {value, version, failed}。样例：seen{0,0}→1、seen{1,1}→0、seen{0,0}→2 三条 CAS，true 得 value=0、version=2、failed=1；false 得 value=2、failed=0（ABA 成立）。\n三、deadlockDetect(procs)：procs=[{id,holds,waits}]，waits 是单个资源名或 null，按「谁持有它在等」连有向边（多持有者取 procs 里最靠前者）。返回 {deadlocked, cycle}；无环时 cycle=[]，有环从 procs 里第一个环上进程出发沿等待方向列出且不含重复起点。样例：p1 持 a 等 b、p2 持 b 等 a → true，cycle=['p1','p2']；p1 持 a 等 a 的自环 → cycle=['p1']。",
+    "start": "function runSync(ops, kind, permits) {\n  // 先想：许可什么时候变少、什么时候变多；抢不到的人去哪。\n  // mutex 与 spin 的区别只在等待时花不花 CPU。\n}\n\nfunction casCounter(ops, useVersion) {\n  // 先想：一次 CAS 成功要几个条件同时成立。\n  // 值转了一圈又变回原样，靠什么发现中间被人动过。\n}\n\nfunction deadlockDetect(procs) {\n  // 先想：谁在等谁，把资源换成指向持有者的边。\n  // 环从哪开始找，找到后怎么按等待方向列出来。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先让许可发对人",
+      "short": "许可",
+      "summary": "用许可计数实现互斥与计数信号量：抢不到时 mutex 让出 CPU、spin 原地空转，释放后按先来先得授权。",
+      "nodes": ["cs.os.sync.lock-vs-spinlock", "cs.os.sync.semaphore-classic"],
+      "steps": [
+        "把 ops 按 at 排好序，先写出 acquire 的两条分支",
+        "抢不到时记下等待起点，release 到了按先来先得发许可",
+        "mutex 只累计 waitMs，spin 把空转时间记进 spinMs",
+        "核对 permits=2 时第三个 acquire 必须排队"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "CAS 挡住 ABA",
+      "short": "CAS",
+      "summary": "用值加版本号的比较交换更新计数器，同一串操作在带版本与不带版本下结果不同。",
+      "nodes": ["cs.os.sync.cas-lockfree"],
+      "steps": [
+        "先实现不带版本的 CAS：只比 seen.v",
+        "再加版本号：seen.ver 也要对上才成功",
+        "统计失败次数，跑一遍 ABA 序列看两种模式差在哪"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "死锁沿环找",
+      "short": "死锁",
+      "summary": "把持有与等待关系连成有向图，从进程顺序里找第一个环并沿等待方向列出来。",
+      "nodes": ["cs.os.sync.deadlock"],
+      "steps": [
+        "先按资源建持有者表：资源名到 pid",
+        "给每个等待中的进程连一条指向持有者的边",
+        "从每个进程出发走，遇到已在路径上的点即成环",
+        "自环也算死锁，输出不含重复起点"
+      ]
+    }
+  ]
+}

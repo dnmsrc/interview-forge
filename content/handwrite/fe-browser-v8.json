@@ -1,0 +1,66 @@
+{
+  "id": "fe-browser-v8",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写分代回收",
+  "source": "V8 分代 GC 与 DevTools 堆快照",
+  "tagline": "模拟新生代分配、两次存活后晋升，再从两次堆快照的差值里找出泄漏对象。",
+  "difficulty": 4,
+  "stacks": [
+    "browser"
+  ],
+  "topics": [
+    "v8"
+  ],
+  "coach": {
+    "entry": "createHeap",
+    "signature": "createHeap({ youngMax, oldMax }) · diffSnapshots(before, after)",
+    "brief": "写一个分代堆：新对象先进新生代，活过两轮才晋升，再从快照差值里定位泄漏。",
+    "goal": "一、createHeap({ youngMax, oldMax }) 返回 { alloc(size), pin(handle), scavenge(), stats() }。alloc(size) 分配一个 { id, size, age: 0 } 对象进新生代，id 从 1 开始递增，新生代占用累加 size；分配完成后占用严格大于 youngMax 就立刻自动执行一次 scavenge，再返回这个 handle；size 不是正整数时抛 'size must be positive'。pin(handle) 标记该对象这一轮存活。scavenge() 清理新生代：被 pin 的对象 age 加 1，age 到 2 的晋升到老生代（老生代占用加它的 size，并从新生代移除），没被 pin 的直接回收；pin 标记在本次 scavenge 结束后清空，下一轮要重新 pin 才存活；返回 { collected, promoted }，collected 是本次回收的字节数，promoted 是晋升对象 id 升序数组。stats() 返回 { youngBytes, oldBytes, oom }，oom 是 oldBytes 严格大于 oldMax。例：youngMax 为 100，alloc(60) 两次触发自动回收，此时两个对象都没被 pin，回收后 youngBytes 为 0、stats().oom 为 false。\n二、diffSnapshots(before, after)：两个快照都是 [{ name, size }] 数组，按 name 汇总 size（同名多条相加，缺项按 0）。返回 [{ name, before, after, delta }]，只保留 delta 大于 0 的项，按 delta 降序排列，delta 相同时按 name 字符升序；没有增长返回空数组。",
+    "start": "function createHeap({ youngMax, oldMax }) {\n  // 先想清楚两代各自的占用怎么记账，谁进谁出。\n  // 一个对象要活过几轮才够格晋升，pin 什么时候失效。\n  return {\n    alloc(size) {},\n    pin(handle) {},\n    scavenge() {},\n    stats() {}\n  }\n}\n\nfunction diffSnapshots(before, after) {\n  // 两次快照怎么比：先按名字聚合，再算差值\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "新对象先进新生代",
+      "short": "分配",
+      "summary": "分配只进新生代，占用超上限就立刻回收一轮，老生代只接收晋升上来的对象。",
+      "nodes": [
+        "fe.browser.v8.engine"
+      ],
+      "steps": [
+        "给每次分配发一个自增 id，记下 size 与 age",
+        "给新生代与老生代各记一份占用，别混在一起",
+        "超过 youngMax 就当场跑一次 scavenge"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "两轮存活才晋升",
+      "short": "晋升",
+      "summary": "被 pin 的对象活过一轮长一岁，连活两轮才进老生代；没被 pin 的直接回收。",
+      "nodes": [
+        "fe.browser.v8.engine"
+      ],
+      "steps": [
+        "把 pin 标记限定到下一次 scavenge，结束后清空",
+        "把 age 到 2 的对象移进老生代并累加 oldBytes",
+        "返回回收字节数与晋升 id 升序数组"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "两次快照找泄漏",
+      "short": "泄漏",
+      "summary": "两次堆快照按构造器名聚合后做差，只把还在涨的那几项按增量排出来。",
+      "nodes": [
+        "fe.browser.v8.memory"
+      ],
+      "steps": [
+        "先把每份快照按 name 汇总，同名条目相加",
+        "先算 after 减 before，再丢掉没有增长的项",
+        "按增量降序、同增量按名字升序输出"
+      ]
+    }
+  ]
+}

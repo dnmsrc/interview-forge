@@ -1,0 +1,56 @@
+{
+  "id": "cs-seceq-crypto",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写密码与证书",
+  "source": "密码学工程：算法选型审计、证书链验证与敏感数据脱敏",
+  "tagline": "审一遍算法配置、走一遍证书链，再把日志里的敏感字段抹掉。",
+  "difficulty": 3,
+  "stacks": ["seceq"],
+  "topics": ["crypto"],
+  "coach": {
+    "entry": "auditCrypto",
+    "signature": "auditCrypto(cfg) · verifyChain(chain, roots, now, host) · maskData(record, rules)",
+    "brief": "写密码学侧三段：算法与密钥配置审计、证书链信任判定、日志字段脱敏与敏感信息检查。",
+    "goal": "一、auditCrypto(cfg) 返回 { issues, verdict }。cfg 为 { passwordHash, hashIterations, saltPerUser, symmetric, keyLength, rsaBits, reuseKeyForSignAndEncrypt }。passwordHash 为 'md5' 或 'sha1' 记 'weak-password-hash'；hashIterations 小于 10000 记 'few-iterations'；saltPerUser 不为 true 记 'shared-salt'；symmetric 为 'ECB' 记 'ecb-mode'；keyLength 小于 128 记 'short-key'；rsaBits 小于 2048 记 'weak-rsa'；reuseKeyForSignAndEncrypt 为 true 记 'key-reuse'，issues 按这个顺序。含 'weak-password-hash'、'ecb-mode'、'weak-rsa' 任一为 'fail'；否则有 issue 为 'warn'；没有为 'ok'。\n二、verifyChain(chain, roots, now, host) 返回 { trusted, reason }。chain 从叶子到根，每项 { subject, issuer, notBefore, notAfter, san }，roots 是受信 CA 的 subject 数组，now 为毫秒时间戳。chain 为空 'empty-chain'；第 i 项 issuer 必须等于第 i+1 项 subject、最后一项 issuer 要在 roots 里，否则 'broken-chain'；任一证书 now 小于 notBefore 或大于 notAfter 为 'expired'；叶子自签且不在 roots 为 'self-signed'；host 不在叶子 san 里为 'host-mismatch'，'*.example.com' 只匹配一级子域（api.example.com 匹配，a.b.example.com 与裸 example.com 不匹配）。全过得 trusted true、'ok'。\n三、maskData(record, rules) 返回 { masked, findings }。rules 是字段名数组。phone 保留前 3 后 4、中间 4 个星号（'13812345678' 得 '138****5678'）；email 保留首字符与 @ 之后整段、中间 3 个星号；idCard 保留前 3 后 4、中间按原长度补星号；card 只留后 4、前面补到原长度；name 留首字、其余补星号。不在 rules 里的字段原样返回。键名含 apiKey、secret、password、token 的一律换成 '***' 并记 'plaintext-secret'。findings 按 record 键顺序去重，值为空串或 null 的不算命中。",
+    "start": "function auditCrypto(cfg) {\n  // 哈希、对称模式、密钥长度、签名与加密用同一个密钥，各有哪些底线。\n  // 哪些问题严重到不能上线，哪些只是建议。\n  return { issues: [], verdict: 'ok' }\n}\n\nfunction verifyChain(chain, roots, now, host) {\n  // 链的顺序、谁签谁、根在哪认，先理清楚再写循环。\n  // 有效期、自签、域名匹配各有各的失败理由。\n}\n\nfunction maskData(record, rules) {\n  // 每类字段留哪几位、补多长，先列出来。\n  // 规则没列到但一看就是密钥的字段怎么处理。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "审算法配置",
+      "short": "选型",
+      "summary": "按哈希强度、迭代次数、盐、加密模式、密钥长度、证书位数逐项打分，再给出可上线结论。",
+      "nodes": ["cs.seceq.crypto.sym-asym"],
+      "steps": [
+        "先列规则清单，每条对应一个 issue 字符串",
+        "严重问题单独归到 fail 一档，别和提示性建议混在一起",
+        "顺序输出 issues，便于直接对着配置逐条改"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "证书链走一遍",
+      "short": "证书",
+      "summary": "从叶子到根核对签发关系与根信任，再验有效期、自签与域名匹配，按固定顺序报第一个原因。",
+      "nodes": ["cs.seceq.crypto.tls-pki"],
+      "steps": [
+        "相邻两项比 issuer 与 subject，最后一顶要落在 roots 里",
+        "时间用传入的 now 比，不许读系统时间",
+        "通配符只放行一级子域，别写成后缀匹配"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "字段抹干净",
+      "short": "脱敏",
+      "summary": "按字段类型保留规定位数、其余补星号，同时把规则外但名字像密钥的字段也盖住。",
+      "nodes": ["cs.seceq.crypto.random-secret"],
+      "steps": [
+        "先写每类字段的保留位数与补长规则",
+        "规则外的键名再扫一遍 apiKey、secret、password、token",
+        "findings 按原对象键顺序去重，空值不算"
+      ]
+    }
+  ]
+}

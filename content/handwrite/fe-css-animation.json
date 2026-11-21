@@ -1,0 +1,72 @@
+{
+  "id": "fe-css-animation",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写动画合成",
+  "source": "CSS 动画与合成：transition、keyframes 与 transform",
+  "tagline": "排一段动画的时序与取值，算它走哪条流水线，再把变换折算成矩阵。",
+  "difficulty": 4,
+  "stacks": ["css"],
+  "topics": ["animation"],
+  "coach": {
+    "entry": "animFrame",
+    "signature": "animFrame(cfg, t) · animEvents(cfg, opts) · transformBox(box, ops)",
+    "brief": "写一个动画内核：按时间算出当前帧、排出该发的事件，再把变换折算成矩阵与绘制盒。",
+    "goal": "animFrame(cfg, t) 返回 { phase, iteration, progress, value, stages, promoted }，t 为毫秒时间点、时间只从 t 取（不读 Date.now），cfg 缺省 delay=0、iterations=1、fill='none'、easing='linear'。transition：t<delay 为 'before'（progress=0、value=from）；delay≤t<delay+duration 为 'running'，progress=ease((t-delay)/duration)、value=from+(to-from)*progress；之后 'after'（progress=1、value=to）。animation：iterations 为循环次数（-1 无限），delay 期为 'before'（progress=0、iteration=0，fill 为 'backwards' 或 'both' 时取首帧、否则 null），跑完为 'after'（iteration=iterations-1、progress=1，fill 为 'forwards' 或 'both' 时取末帧、否则 null），其内 iteration=floor((t-delay)/duration)、progress=ease(迭代内占比)、value 在 frames（[{at,value}] 升序）相邻点按 progress 线性插值。ease：linear=p、ease-in=p²、ease-out=1-(1-p)²。stages：transform/opacity 只 composite；width/height/top/left/margin 走 layout+paint；color/background-color 只 paint；willChange 含 'transform' 时 promoted 与 composite 均真。样例：opacity 0→1、delay 100、duration 200、ease-in，t=200 得 running、progress 0.25、value 0.25，t=300 得 after、value 1；animation 配 duration 100、iterations 2、fill forwards、frames [{at:0,value:10},{at:0.5,value:30},{at:1,value:20}]，t=50 得 progress 0.5、value 30，t=250 得 after、value 20。\n\nanimEvents(cfg, opts) 返回 [{type,at,bubbles:true}] 按 at 升序：transition 发 delay+duration 的 transitionend；animation 发 delay 的 animationstart、delay+k*duration 的 animationiteration（k<iterations）与 delay+iterations*duration 的 animationend。cancelAt≤delay 返回 []，否则丢弃 at≥cancelAt 的事件并补 transitioncancel 或 animationcancel。样例：delay=20、duration=100 的 transition 配 cancelAt=70 得 [{type:'transitioncancel',at:70,bubbles:true}]。\n\ntransformBox(box, ops) 返回 { matrix:[a,b,c,d,e,f], rect:{x,y,w,h} }，数值保留 3 位小数。box={x,y,w,h,origin}，origin 为相对左上角像素、缺省盒中心；ops 含 translate（x/y 支持 '50%'，按 box 宽高换算）、scale（sy 缺省 sx）、rotate（顺时针角度）。矩阵按列表从左往右左乘（右侧先作用于点）；rect 为四角先减 origin、乘矩阵、加回 origin 与 box.x/y 后的包络。样例：box {x:10,y:20,w:100,h:50}+translate 50%/10 得 matrix [1,0,0,1,50,10]、rect {x:60,y:30,w:100,h:50}；100×40、origin [0,0] 的盒 rotate 90 得 matrix [0,1,-1,0,0,0]、rect {x:-40,y:0,w:40,h:100}。",
+    "start": "function animFrame(cfg, t) {\n  // 先想：一条时间轴上有哪几个关键时间点，t 落在哪一段。\n  // 再想：缓动折算的是哪一层进度，关键帧又该在哪一步插值。\n}\n\nfunction animEvents(cfg, opts) {\n  // 先想：transition 与 animation 各会发哪几种事件，分别落在什么时刻。\n  // 再想：中途被移除和开始前就被移除，结果差在哪里。\n}\n\nfunction transformBox(box, ops) {\n  // 先想：百分比相对谁换算，变换原点缺省落在盒子的哪个位置。\n  // 再想：多个变换叠加时，谁先作用在点上。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "按时间算当前帧",
+      "short": "帧",
+      "summary": "把延迟、时长、缓动与循环折算成当前迭代的进度，再在关键帧之间插出这一帧的取值。",
+      "nodes": ["fe.css.animation.transition"],
+      "steps": [
+        "分清 transition 与 animation 两条时间轴",
+        "把 delay 与 duration 折算成当前迭代的 0~1 进度",
+        "折完缓动再拿去插关键帧",
+        "核对 t 正好落在末尾时算 'after'"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "走哪条流水线",
+      "short": "代价",
+      "summary": "按属性判断一次动画触发布局、绘制还是只走合成，并认出 will-change 带来的提升。",
+      "nodes": ["fe.css.animation.transition", "fe.css.animation.transform"],
+      "steps": [
+        "给属性分 layout、paint、composite 三档",
+        "把 transform 与 opacity 单独标成 composite",
+        "识别 will-change 的提升并把 promoted 与 composite 补上",
+        "核对 width 动画必须带 layout"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "事件发在什么时候",
+      "short": "事件",
+      "summary": "按时间轴排出 transition 与 animation 的事件，被移除时截断后续并改发取消事件。",
+      "nodes": ["fe.css.animation.transition"],
+      "steps": [
+        "排 transition 的 transitionend 与循环动画的 animationiteration",
+        "把末帧的 animationend 单独补一次",
+        "传 cancelAt 时截断其后事件并改发 cancel",
+        "核对开始前取消连 start 都不发"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "变换算成矩阵",
+      "short": "矩阵",
+      "summary": "把平移、缩放、旋转折算成 2D 矩阵，再绕变换原点算出变换后绘制盒的包络。",
+      "nodes": ["fe.css.animation.transform"],
+      "steps": [
+        "把原点平移到 box.origin",
+        "按元素自身宽高换算百分比 translate",
+        "按列表从左往右左乘各变换矩阵",
+        "取四角变换后的包络并保留 3 位小数"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "id": "ai-tools-tool-calling",
+  "version": 3,
+  "domain": "ai",
+  "title": "手写工具调用",
+  "source": "Function Calling 与 MCP：参数校验、JSON-RPC 分发与工具路由",
+  "tagline": "把模型的裸文本切成合法调用，按协议回话，再从清单里挑最省的几个。",
+  "difficulty": 3,
+  "stacks": ["tools"],
+  "topics": ["tool-calling"],
+  "coach": {
+    "entry": "parseToolCalls",
+    "signature": "parseToolCalls(text, tools) · handleMcp(msg, server, policy) · routeTools(task, tools, cfg)",
+    "brief": "写调用解析、协议分发和工具路由三个入口。",
+    "goal": "parseToolCalls(text, tools)：模型输出可能是裸 JSON、被代码围栏包着、或前后夹着别的话，取第一个能完整解析的 JSON 对象或数组。工具表给出名字与参数类型。调用形如 name 加 arguments：名字不在表里记 unknown-tool；缺参数记 missing 加参数名；类型不符记 type 加参数名。返回 calls 与 errors：calls 只收全过的调用，errors 每项带 index 与 reason，按出现顺序；文本里一个 JSON 都没有时 errors 只有一条 no-json。\n\nhandleMcp(msg, server, policy)：消息是 JSON-RPC 的 jsonrpc、id、method、params。server 带工具名与资源 uri，policy 带允许的工具名和结果长度上限。initialize 回能力声明；tools/list 回按字典序排的工具名；tools/call 在允许名单里才回 ok 加工具名，否则回错误码 -32001；resources/read 的 uri 不认识回 -32002；未知方法回 -32601。结果字符串超过上限要截断。返回完整响应对象，成功带 result、失败带 error。\n\nrouteTools(task, tools, cfg)：工具带名字、标签与描述。命中分是标签出现在任务标签里的个数乘 2，加上描述里命中任务文本单词的个数；命中为 0 的工具不选。按命中分降序、同分按名字字典序，累加描述长度，超出 cfg 预算的跳过并记进 skipped。返回 picked 与 skipped，picked 是工具名数组。",
+    "start": "function parseToolCalls(text, tools) {\n  // 模型输出里哪一段才是真正的调用参数，围栏和废话怎么绕开。\n  // 名字、缺参、类型三种错，怎么各自定位到是哪个调用。\n}\n\nfunction handleMcp(msg, server, policy) {\n  // 一个请求该被谁处理，响应里成功和失败各长什么样。\n  // 哪些调用必须先在白名单里过一遍。\n}\n\nfunction routeTools(task, tools, cfg) {\n  // 工具清单这么大，怎么只递最相关的几个进去。\n  // 预算不够时先放弃谁。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "把文本变调用",
+      "short": "解析",
+      "summary": "从模型裸输出里捞出 JSON，逐项校验名字、必填参数与类型，坏的调用不许往下传。",
+      "nodes": ["ai.tools.tool-calling.function-calling"],
+      "steps": [
+        "先找第一对能完整闭合的 JSON，围栏和前后废话都跳过",
+        "按工具表逐个查名字、缺参、类型，三种错分别落到 index 上",
+        "验证：夹着解释文字的输出也必须能捞出其中的调用"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "按协议回话",
+      "short": "协议",
+      "summary": "一个 JSON-RPC 入口分发四种方法，越权和认不出的资源都要给出明确错误码。",
+      "nodes": ["ai.tools.tool-calling.mcp-protocol"],
+      "steps": [
+        "先按方法名分流，未知方法立刻回 -32601",
+        "工具调用先过白名单，再拼结果，超长的截断",
+        "验证：不在白名单的工具必须回 -32001 而不是空结果"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "只递该递的工具",
+      "short": "路由",
+      "summary": "按命中分排序，在预算内挑出最小工具集，被预算挤掉的显式记下来。",
+      "nodes": ["ai.tools.tool-calling.tool-design-routing"],
+      "steps": [
+        "标签命中权重高于描述命中，两项相加得命中分",
+        "排序时同分回到名字，保证每次挑出来的一样",
+        "验证：描述长度超预算的那个工具名必须出现在 skipped"
+      ]
+    }
+  ]
+}

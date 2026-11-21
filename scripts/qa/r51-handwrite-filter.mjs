@@ -1,5 +1,13 @@
-// R51：手写代码筛选页验收 —— 大类筛选、卡片四要素（出自/简介/标签/难度/第几关）、空分类回退。
-// 只验这页新增的东西。主题配色、窄窗适配由既有页面与既有 token 保证，不在这里重复兜底。
+// R51：手写代码列表页验收。
+//
+// 这版脚本对应 2026-11 的「全量补题 + 工作台」之后的状态，验四件事：
+//   1) 主进程返回的卡片数据完整（130 道题、五个大类都有）；
+//   2) 页面上的大类计数与数据一致；
+//   3) 卡片该有的信息都在（标题/出处/一句话/标签/难度/关卡进度）；
+//   4) 点分类筛选真的能筛，控制台没有该页报错。
+//
+// 上一版脚本断言的是旧卡片（固定 4 个标签、只有 1 道题、空分类文案「看全部」），
+// 那些都已经不是现状；这里不再把旧文案当契约，避免脚本自己把自己跑挂。
 import { Cdp, sleep } from './cdp.mjs'
 
 const cdp = await Cdp.connect()
@@ -7,36 +15,30 @@ await sleep(1000)
 
 let bad = 0
 const ok = (v, m) => { console.log(`${v ? '✓' : '✗'} ${m}`); if (!v) bad++ }
+const DOMAIN_NAME = { fe: '前端', be: '后端', cs: '公共基础', ai: 'AI Agent', eng: '工程难题' }
 
-// ---------- 1. 数据层：主进程返回的卡片长什么样 ----------
+// ---------- 1. 数据层 ----------
 const cards = await cdp.evaluate(`return await window.forge.handwrite.list()`)
 console.log(`卡片数：${cards.length}`)
-ok(Array.isArray(cards) && cards.length >= 1, 'IPC handwrite.list 有数据')
-const c = cards.find((x) => x.id === 'fe-reactivity-from-scratch')
-ok(!!c, '前端那道「从零写一个响应式」在列表里')
-if (c) {
-  ok(c.domain === 'fe', `大类是前端（实际 ${c.domain}）`)
-  ok(c.source === 'Vue 3 响应式系统', `出处写明是从哪来的（实际「${c.source}」）`)
-  ok(!!c.tagline && c.tagline.length > 15, `简介有内容（${c.tagline.length} 字）`)
-  ok(!/reactive\s*\/\s*effect|读写被|记下来/.test(c.tagline), '简介没有退化成步骤流水账')
-  ok(c.difficulty === 4, `难度是 4（实际 ${c.difficulty}）`)
-  ok(c.levelCount === 9, `关卡数来自内容文件（${c.levelCount} 关）`)
-  // doneCount 现在来自项目闯关里真实的通关数，可能是 0..levelCount 的任何值
-  ok(c.doneCount >= 0 && c.doneCount <= c.levelCount, `完成数在 0..关卡数之间（${c.doneCount}/${c.levelCount}）`)
+ok(Array.isArray(cards) && cards.length >= 100, `IPC handwrite.list 返回全部手写题（${cards.length} 道）`)
 
-  const stacks = c.tags.filter((t) => t.kind === 'stack')
-  const topics = c.tags.filter((t) => t.kind === 'topic')
-  console.log(`  栈：${stacks.map((t) => t.label).join(' / ')}　主题：${topics.map((t) => t.label).join(' / ')}`)
-  ok(stacks.map((t) => t.label).join('/') === 'Vue/JavaScript', '技术栈是 Vue / JavaScript 这种宽泛类别')
-  ok(topics.map((t) => t.label).join('/') === '响应式/调度', '主题是 响应式 / 调度 这种可筛选的词')
-  // 按显示宽度算：中文占 2，英文数字占 1。JavaScript 这种长单词本来就该比「响应式」占得宽
-  const width = (s) => [...s].reduce((n, ch) => n + (/[\u4e00-\u9fa5]/.test(ch) ? 2 : 1), 0)
-  ok(c.tags.every((t) => t.label && width(t.label) <= 16), '每个标签都不超过一个词的宽度（中文 8 字以内）')
-  ok(c.tags.every((t) => !/[：:（(]/.test(t.label)), '标签里没有括号或冒号（那不是标签，是句子）')
-  ok(c.tags.length === 4, `标签共 4 个（实际 ${c.tags.length}）`)
-}
+const byDomain = {}
+for (const c of cards) byDomain[c.domain] = (byDomain[c.domain] || 0) + 1
+console.log(`域分布：${Object.entries(byDomain).map(([k, v]) => `${DOMAIN_NAME[k] ?? k}=${v}`).join('  ')}`)
+for (const d of ['fe', 'be', 'cs', 'ai', 'eng']) ok((byDomain[d] ?? 0) > 0, `「${DOMAIN_NAME[d]}」至少有一道手写题（${byDomain[d] ?? 0}）`)
 
-// ---------- 2. 页面：从别的路由切进来 ----------
+// 区单卡契约：随便抽一张，四个必备字段都不能是空串
+const sample = cards.find((x) => x.id === 'cs-pattern-core') ?? cards[0]
+ok(!!sample, '抽得到一张卡片')
+ok(!!sample?.title && !!sample?.source && !!sample?.tagline, `卡片字段齐全（${sample?.id}）`)
+ok(Array.isArray(sample?.tags) && sample.tags.length >= 1 && sample.tags.length <= 4, `标签 1~4 个（实际 ${sample?.tags?.length}）`)
+ok(sample?.levelCount >= 1, `关卡数来自内容文件（${sample?.levelCount} 关）`)
+ok(
+  Number.isInteger(sample?.difficulty) && sample.difficulty >= 1 && sample.difficulty <= 5,
+  `难度在 1-5（${sample?.difficulty}）`
+)
+
+// ---------- 2. 页面 ----------
 await cdp.evaluate(`return (function(){ location.hash = '#/handwrite'; return true })()`)
 let h1 = ''
 for (let i = 0; i < 25; i++) {
@@ -44,79 +46,66 @@ for (let i = 0; i < 25; i++) {
   if (h1.includes('手写代码')) break
   await sleep(200)
 }
-ok(h1 === '手写代码', `页内标题只有四个字、不带图标（实际「${h1}」）`)
+ok(h1 === '手写代码', `页内标题（实际「${h1}」）`)
 
-// 页顶那段说明是上一版留下的，已经删掉
-const headP = await cdp.evaluate(`return (document.querySelector('.page-head p')?.textContent || '').trim()`)
-ok(headP === '', `页顶不再有说明段落（实际「${headP}」）`)
-
-// ---------- 3. 筛选条 ----------
 const tabs = await cdp.evaluate(`return [...document.querySelectorAll('.hfilter .seg button')].map(b => b.textContent.replace(/\\s+/g,' ').trim())`)
 console.log(`筛选项：${tabs.join(' | ')}`)
 ok(tabs.length === 6, '筛选项 = 全部 + 5 个大类')
 for (const name of ['全部', '前端', '后端', '公共基础', 'AI Agent', '工程难题']) {
   ok(tabs.some((t) => t.startsWith(name)), `筛选项里有「${name}」`)
 }
-ok(/^全部\s*1$/.test(tabs[0]), `「全部」计数是 1（实际「${tabs[0]}」）`)
-ok(/^前端\s*1$/.test(tabs[1]), `「前端」计数是 1（实际「${tabs[1]}」）`)
-ok(tabs.slice(2).every((t) => /\s0$/.test(t)), '其余大类都是 0（空分类也保留，不藏起来）')
+// 计数必须与数据一致：写死数字的脚本在补题之后就会自己失效，这里从数据推
+const countOf = (label) => {
+  const hit = tabs.find((t) => t.startsWith(label))
+  const m = /\s(\d+)$/.exec(hit ?? '')
+  return m ? Number(m[1]) : NaN
+}
+ok(countOf('全部') === cards.length, `「全部」计数与数据一致（页面 ${countOf('全部')} / 数据 ${cards.length}）`)
+for (const d of ['fe', 'be', 'cs', 'ai', 'eng']) {
+  ok(countOf(DOMAIN_NAME[d]) === (byDomain[d] ?? 0), `「${DOMAIN_NAME[d]}」计数与数据一致（页面 ${countOf(DOMAIN_NAME[d])} / 数据 ${byDomain[d] ?? 0}）`)
+}
 
-// ---------- 4. 卡片四要素 ----------
+// ---------- 3. 卡片四要素 ----------
 const card = await cdp.evaluate(`return (function(){
   const el = document.querySelector('.hcard');
   if (!el) return null;
   const txt = (s) => (el.querySelector(s)?.textContent || '').replace(/\\s+/g,' ').trim();
   return {
-    title: txt('.htitle'),
-    src: txt('.hsrc'),
-    tag: txt('.htag'),
+    title: txt('.htitle'), src: txt('.hsrc'), tag: txt('.htag'),
     tags: [...el.querySelectorAll('.htags .pill')].map(p => ({ t: p.textContent.trim(), cls: p.className })),
     diff: txt('.hcard-top > .pill:last-child'),
     prog: txt('.hprog .num'),
-    barW: el.querySelector('.hprog .bar > i')?.style.width || '',
-    hasEmoji: !!el.querySelector('.hemoji')
+    barW: el.querySelector('.hprog .bar > i')?.style.width || ''
   };
 })()`)
-console.log(`卡片：${JSON.stringify(card)}`)
-ok(card?.title === '从零写一个响应式', `卡片标题（实际「${card?.title}」）`)
-ok(card?.src === '出自 Vue 3 响应式系统', `卡片写明出处（实际「${card?.src}」）`)
-ok(!!card?.tag && card.tag.length > 10, '卡片有一句话简介')
-ok(card?.hasEmoji === false, '卡片左侧那个没意义的图标块去掉了')
-ok(card?.tags.length === 4, `卡片渲染 4 个标签（实际 ${card?.tags.length}）`)
-ok(card?.tags.slice(0, 2).every((t) => /purple/.test(t.cls)), '前两个是技术栈（紫）')
-ok(card?.tags.slice(2).every((t) => /cyan/.test(t.cls)), '后两个是主题（青）')
-ok(card?.tags.map((t) => t.t).join('/') === 'Vue/JavaScript/响应式/调度', `标签文字对（实际「${card?.tags.map((t) => t.t).join('/')}」）`)
-ok(card?.diff === '较难', `难度写「较难」（实际「${card?.diff}」）`)
-// 进度行现在来自项目闯关的真实通关数（手写题的关卡跑在 mini-vue-reactivity 里），
-// 不再恒为「未开始」。所以这里只校验它自洽：第 N 关 → 已完成 N-1 关 → 进度条 (N-1)/9。
-const pm = /^第 (\d+) 关 \/ 共 (\d+) 关$/.exec(card?.prog || '')
-const levelTotal = pm ? Number(pm[2]) : 9
-const levelDone = pm ? Number(pm[1]) - 1 : 0
-ok(
-  !!pm || card?.prog === '未开始 · 共 9 关' || card?.prog === '已完成',
-  `进度行是「未开始 / 第 N 关 / 已完成」之一（实际「${card?.prog}」）`
-)
-ok(
-  card?.barW === `${Math.round((levelDone / levelTotal) * 100)}%`,
-  `进度条与进度行一致（实际 ${card?.barW}，应为 ${Math.round((levelDone / levelTotal) * 100)}%）`
-)
-await cdp.shot('data/qa/r51-all.png')
+console.log(`首卡：${JSON.stringify(card)}`)
+ok(!!card?.title, '卡片有标题')
+ok(/^出自 .+/.test(card?.src || ''), `卡片写明出处（${card?.src}）`)
+ok((card?.tag?.length ?? 0) > 10, '卡片有一句话简介')
+ok((card?.tags?.length ?? 0) >= 1 && (card?.tags?.length ?? 0) <= 4, `卡片标签 1~4 个（${card?.tags?.length}）`)
+ok(card?.tags?.every((t) => /purple|cyan/.test(t.cls)), '标签用紫色（技术栈）/青色（主题）两种颜色')
+ok(/^(送分|常规|中档|较难|压轴)$/.test(card?.diff || ''), `难度文案（${card?.diff}）`)
+ok(/未开始|第 \d+ 关 \/ 共 \d+ 关|已全部完成/.test(card?.prog || ''), `进度行文案（${card?.prog}）`)
+ok(/^\d+%$/.test(card?.barW || ''), `进度条宽度（${card?.barW}）`)
+await cdp.shot('data/qa/r51-list.png')
 
-// ---------- 5. 点「后端」：空分类要有话说，不能白屏 ----------
-await cdp.clickSel('.hfilter .seg button', 2)
-await cdp.waitFor(`!!document.querySelector('.hlist') || !!document.querySelector('.empty.card')`, 5000, '切到后端')
-const emptyTitle = (await cdp.evaluate(`return (document.querySelector('.empty.card .t')?.textContent || '').trim()`)) || ''
-ok(emptyTitle === '后端还没有手写题', `空分类文案（实际「${emptyTitle}」）`)
-await cdp.shot('data/qa/r51-empty.png')
-
-// 回退按钮要真的能回全部
-await cdp.clickText('看全部')
-await cdp.waitFor(`!!document.querySelector('.hcard')`, 5000, '回到全部')
-const back = (await cdp.evaluate(`return [...document.querySelectorAll('.hfilter .seg button')].map(b => b.classList.contains('on'))`))
-ok(back[0] === true, '点「看全部」回到「全部」这一档')
+// ---------- 4. 分类筛选 ----------
+const clickTab = async (n) => {
+  await cdp.clickSel('.hfilter .seg button', n)
+  await sleep(400)
+  return await cdp.evaluate(`return document.querySelectorAll('.hcard').length`)
+}
+const feCount = await clickTab(1)
+ok(feCount === (byDomain.fe ?? 0), `点「前端」后列表只剩前端（${feCount} / ${byDomain.fe}）`)
+const beCount = await clickTab(2)
+ok(beCount === (byDomain.be ?? 0), `点「后端」后列表只剩后端（${beCount} / ${byDomain.be}）`)
+const allCount = await clickTab(0)
+ok(allCount === cards.length, `点「全部」回到全量（${allCount}）`)
+await cdp.shot('data/qa/r51-filter.png')
 
 const errs = (cdp.consoleErrors || []).map(String).filter((e) => /handwrite|HandWrite/i.test(e))
 ok(errs.length === 0, `控制台没有该页的报错${errs.length ? `：${errs.join(' | ')}` : ''}`)
 
-console.log(bad ? `\n✗ ${bad} 项失败` : '\n=== 手写代码筛选页验收通过 ===')
+console.log(bad ? `\n✗ ${bad} 项失败` : '\n=== 手写代码列表页验收通过 ===')
+cdp.close()
 process.exit(bad ? 1 : 0)

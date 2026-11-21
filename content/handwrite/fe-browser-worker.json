@@ -1,0 +1,66 @@
+{
+  "id": "fe-browser-worker",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写 Worker 通道",
+  "source": "SharedWorker 消息广播与 Service Worker 请求拦截",
+  "tagline": "模拟共享 worker 广播去重，再排 Service Worker 拦截策略。",
+  "difficulty": 3,
+  "stacks": [
+    "browser"
+  ],
+  "topics": [
+    "worker"
+  ],
+  "coach": {
+    "entry": "createSharedWorker",
+    "signature": "createSharedWorker() · createServiceWorker(routes)",
+    "brief": "写两个 worker 内核：共享 worker 管多页广播与去重，Service Worker 管请求命中哪条缓存策略。",
+    "goal": "一、createSharedWorker() 返回 { connect(tabId), disconnect(tabId), post(from, msg), take(tabId) }，在线 tab 按连接顺序维护。connect 把 tab 加入在线集合，重复 connect 不重复加入，返回当前在线 tabId 数组；disconnect 移出该 tab 并清空它的收件队列。post(from, msg) 把消息投给除 from 之外的每个在线 tab：每个 tab 记住已投递的最大 msg.seq，seq 不大于它就跳过（同一条消息重发不会重复入队），投递成功的进该 tab 队列尾部；返回实际投递到的 tabId 数组，按连接顺序。from 不在线也允许调用 post，只是不投给自己。take(tabId) 按先进先出取一条消息，队列空返回 null，tabId 不在线抛 'unknown tab'。例：连接 1、2、3 后 post(1, { seq: 1 }) 返回 [2, 3]。\n二、createServiceWorker(routes) 返回 { handle(url, env) }，routes 是 [{ pattern, strategy }]，env 是 { cache, network }，两者都是 { 路径: 内容 }。匹配规则：先找 pattern 与 url 完全相等的路由；没有就找以 '/' 结尾的 pattern 里最长前缀命中的那条；都没命中直接走网络，网络有内容返回 { from: 'network', body, status: 200 }，没有返回 { from: 'network', body: null, status: 404 }。cache-first：缓存有内容返回 { from: 'cache', body, status: 200, revalidate: false }，否则同上面的网络分支。network-first：网络有内容返回 { from: 'network', body, status: 200, revalidate: false }；网络没有但缓存有返回 { from: 'cache', body, status: 200, revalidate: false }；都没有返回 { from: 'network', body: null, status: 503 }。stale-while-revalidate：缓存有内容返回 { from: 'cache', body, status: 200, revalidate: true }，缓存没有则走 network-first 剩下的两条分支，revalidate 均为 false。",
+    "start": "function createSharedWorker() {\n  // 谁在线、每个 tab 记住了什么、消息往哪儿投。\n  // 广播要跳过发送者；同一条消息第二次来凭什么判定已经投过。\n  return {\n    connect(tabId) {},\n    disconnect(tabId) {},\n    post(from, msg) {},\n    take(tabId) {}\n  }\n}\n\nfunction createServiceWorker(routes) {\n  // 一条请求先跟谁比：精确匹配还是最长前缀？\n  // 三种策略分别先看缓存还是先看网络，拿不到时回退到哪。\n  return {\n    handle(url, env) {}\n  }\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "广播时跳过自己",
+      "short": "广播",
+      "summary": "共享 worker 收到一条消息，只投给在线的其他页；发送者自己不收，投递顺序按连接顺序。",
+      "nodes": [
+        "fe.browser.worker.thread"
+      ],
+      "steps": [
+        "用数组或 Map 维护在线 tab 与连接顺序",
+        "在 post 里遍历在线集合，跳过 from 自己",
+        "让 take 按先进先出取，空队列返回 null"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "同一条消息只投一次",
+      "short": "去重",
+      "summary": "断线重连会重发消息，每个 tab 用收到的最大 seq 挡住重复投递，断开时清空队列。",
+      "nodes": [
+        "fe.browser.worker.thread"
+      ],
+      "steps": [
+        "给每个 tab 记一个已投递的最大 seq",
+        "遇到 seq 不大于它就跳过，不要重复入队",
+        "在 disconnect 里清掉收件队列，重连从空开始"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "请求走哪条策略",
+      "short": "拦截",
+      "summary": "按最长前缀找到路由，再按 cache-first、network-first、stale-while-revalidate 决定去缓存还是网络取。",
+      "nodes": [
+        "fe.browser.worker.thread"
+      ],
+      "steps": [
+        "先比 pattern 是否与 url 完全相等，再比前缀长度",
+        "写清三种策略的回退，缓存与网络失败时状态码要分开",
+        "命中缓存时把 revalidate 标成 true"
+      ]
+    }
+  ]
+}

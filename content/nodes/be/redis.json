@@ -40,7 +40,16 @@
     "estMinutes": 30,
     "summary": "要能讲 Bitmap 签到/布隆思想、HyperLogLog 基数统计（有误差、省内存）、Geo 基于 ZSet+GeoHash、Stream 作为带消费组的消息队列，以及 Redis 单线程为什么快（内存、IO 多路复用、避免锁竞争）、6.0 多线程只处理网络 IO 而命令仍单线程执行的边界"
   },
-
+  { "id": "be.redis.data.lua-transaction", "title": "Lua 脚本与事务：MULTI/EXEC 的边界", "level": 4, "domain": "be", "stack": "redis", "topic": "data",
+    "prerequisites": ["be.redis.data.structures"],
+    "related": ["be.redis.cache.distributed-lock","be.redis.data.advanced-types"],
+    "mustMaster": true, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 30,
+    "summary": "要能说清 Redis 事务只保证「命令打包顺序执行」而没有回滚（运行时错误前序命令仍生效）、WATCH 的乐观锁与失败重试、MULTI 队列里命令报错的两种阶段；Lua 脚本为什么能原子化（单线程内执行、脚本期间不插其他命令）、EVAL/EVALSHA 与脚本缓存、脚本里禁止慢操作与随机写（影响主从/AOF 一致性）；能给出「扣库存 + 记录」这类多命令原子需求用 Lua 的正确写法与 key 设计（同 slot）" },
+  { "id": "be.redis.data.pubsub", "title": "Pub/Sub 与 Stream：消息通道的两种用法", "level": 4, "domain": "be", "stack": "redis", "topic": "data",
+    "prerequisites": ["be.redis.data.structures"],
+    "related": ["be.mq.arch.kafka","be.redis.data.lua-transaction"],
+    "mustMaster": true, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 30,
+    "summary": "要能区分 Pub/Sub（发后即忘、无持久化、订阅者离线消息丢失、适合即时通知）与 Stream（追加日志、消费组 XREADGROUP、ACK 与 pending 列表、可回溯重放，接近轻量 MQ）；讲清消费组的多消费者分摊、XPENDING/XAUTOCLAIM 处理滞留消息、MAXLEN 裁剪与持久化成本；能按「能不能丢、要不要重放」选型，并说出用 Redis Stream 当 MQ 的容量与可靠性边界" },
   {
     "id": "be.redis.persist",
     "title": "持久化、过期淘汰与高可用",
@@ -82,7 +91,6 @@
     "estMinutes": 30,
     "summary": "要能讲主从复制（全量 RDB+增量 repl_backlog、读写分离）、Sentinel 哨兵的监控/选主/故障转移流程、Redis Cluster 的 16384 槽位与 CRC16 分片、为什么用槽位而非一致性哈希、跨槽 MOVED/ASK 重定向与 hash tag 强制同槽、脑裂风险与最小从节点配置"
   },
-
   {
     "id": "be.redis.cache",
     "title": "缓存模式与三大经典问题",

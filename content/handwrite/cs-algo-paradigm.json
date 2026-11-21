@@ -1,0 +1,68 @@
+{
+  "id": "cs-algo-paradigm",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写算法范式",
+  "source": "算法范式：滑动窗口、回溯、分治与动态规划",
+  "tagline": "从滑动窗口和回溯起手，用分治数逆序对，再让贪心跟动态规划对账。",
+  "difficulty": 4,
+  "stacks": ["algo"],
+  "topics": ["paradigm"],
+  "coach": {
+    "entry": "longestUnique",
+    "signature": "longestUnique(s) · enumerate(nums) · countInversions(nums) · minCoins(coins, amount)",
+    "brief": "写四个算法内核：滑动窗口、回溯枚举、分治数逆序对、贪心对照 DP。",
+    "goal": "一、longestUnique(s)：返回 s 里最长不含重复字符的连续子串长度。'' → 0；'abcabcbb' → 3；'bbbbb' → 1；'abba' → 2。\n二、enumerate(nums)：nums 是互不相同的整数数组（长度 0..5），返回 { subsets, permutations }。subsets 按位掩码 0..2^n-1 的顺序，第 j 位为 1 就取 nums[j]，子集内保持原顺序；permutations 按回溯时从左到右选剩余元素的顺序。示例 [1,2] → { subsets: [[], [1], [2], [1,2]], permutations: [[1,2], [2,1]] }；[] → { subsets: [[]], permutations: [[]] }。\n三、countInversions(nums)：返回逆序对个数（i<j 且 nums[i]>nums[j]，相等不算），要求用分治做到 O(n log n)。[2,4,1,3] → 3；[3,2,1] → 3；[1,2,3] → 0；[] → 0。\n四、minCoins(coins, amount)：返回 { greedy, dp }。greedy 每次取不超过剩余金额的最大面额，凑不出返回 -1；dp 是最少硬币数，凑不出返回 -1；amount=0 时两者都是 0。示例 coins=[1,3,4]、amount=6 → { greedy:3, dp:2 }；coins=[2]、amount=3 → { greedy:-1, dp:-1 }。",
+    "start": "function longestUnique(s) {\n  // 先想：右指针进一个字符，左指针什么时候才需要往右挪。\n  // 记住每个字符最后一次出现在哪，比每次重扫更省。\n}\n\nfunction enumerate(nums) {\n  // 先想：子集和全排列共用一个「当前选了哪些」的路径，只是收集的时机不同。\n}\n\nfunction countInversions(nums) {\n  // 先想：合并两段有序数组时，右边一个元素比左边剩下的都小，能一次数出多少对。\n}\n\nfunction minCoins(coins, amount) {\n  // 先想：贪心为什么在 [1,3,4] 上会多花一枚，动态规划表里每一格代表什么。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "窗口不重复",
+      "short": "滑窗",
+      "summary": "右指针扩、左指针收，让窗口里始终没有重复字符，边走边记最长长度。",
+      "nodes": ["cs.algo.paradigm.two-pointer-window"],
+      "steps": [
+        "右指针逐个吃字符并更新最后出现位置",
+        "左指针跳到冲突字符的下一位",
+        "每一步都用右减左加一更新最长长度"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "回溯收全排列",
+      "short": "回溯",
+      "summary": "用一条路径加一个已选集合，把子集和全排列按固定顺序收出来。",
+      "nodes": ["cs.algo.paradigm.backtracking"],
+      "steps": [
+        "选过的元素从候选里拿掉，递归完再放回去",
+        "子集按位掩码从小到大收，全排列按选择顺序收",
+        "核对空数组要返回只含空集的两种结果"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "分治数逆序对",
+      "short": "分治",
+      "summary": "写归并排序，合并两段时把「右边一个比左边剩下都小」的数量一次加上。",
+      "nodes": ["cs.algo.paradigm.greedy-divide"],
+      "steps": [
+        "递归把数组拆到单元素再合并",
+        "合并时右边元素小于左边当前元素就累加左边剩余个数",
+        "把原数组换成有序结果，保证整体 O(n log n)"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "贪心对照 DP",
+      "short": "贪心与DP",
+      "summary": "同一道凑硬币上跑两套：贪心按最大面额扣，动态规划填每一格的最少数。",
+      "nodes": ["cs.algo.paradigm.greedy-divide", "cs.algo.paradigm.dynamic-programming"],
+      "steps": [
+        "贪心从大面额往下扣，扣不动就返回 -1",
+        "dp 表按金额从 0 推到 amount",
+        "核对 [1,3,4] 凑 6 时贪心 3 枚、dp 2 枚"
+      ]
+    }
+  ]
+}

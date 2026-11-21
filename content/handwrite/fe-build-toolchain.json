@@ -1,0 +1,66 @@
+{
+  "id": "fe-build-toolchain",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写构建工具链",
+  "source": "Vite 依赖预构建、Webpack loader 与 pnpm 依赖提升",
+  "tagline": "改写裸模块路径、按倒序串起 loader，再决定多版本依赖谁上顶层。",
+  "difficulty": 4,
+  "stacks": [
+    "build"
+  ],
+  "topics": [
+    "toolchain"
+  ],
+  "coach": {
+    "entry": "rewriteImports",
+    "signature": "rewriteImports(code, deps, version) · runLoaders(file, loaders) · hoistPlan(packages)",
+    "brief": "写构建链上的三个零件：import 改写、loader 串行执行、依赖提升与嵌套。",
+    "goal": "一、rewriteImports(code, deps, version)：code 是含 import 的 JS 源码，deps 是预构建映射如 { vue: '/node_modules/.vite/deps/vue.js' }，version 是缓存版本串。说明符不以 '.' 或 '/' 开头算裸模块，命中 deps 就替换成 deps 里的路径加 '?v=' + version，没命中抛 'unknown dep: 模块名'；相对与绝对路径保留原路径并追加 '?t=' + version，本来已带 '?' 的不动；输出里所有说明符统一用单引号；只改 import ... from 'x' 与 import 'x'，代码里其他字符串原样保留。例：version 为 'abc' 时 \"import a from 'vue'; import './b.js'\" 变成 \"import a from '/node_modules/.vite/deps/vue.js?v=abc'; import './b.js?t=abc'\"。\n二、runLoaders(file, loaders)：file 的扩展名取最后一个点开始的小写后缀；loaders 是 [{ ext, name, transform }]，ext 为 '*' 匹配所有文件。只跑 ext 命中的 loader，按数组倒序执行，上一环 transform 的返回值喂给下一环；返回 { output, order }，order 是实际执行的 name 数组。没有命中的 loader 时 output 为原字符串、order 为空数组。例：loaders 依次是 { ext: '.js', name: 'a' }、{ ext: '.ts', name: 'b' }、{ ext: '.js', name: 'c' }，文件 x.js 的 order 为 ['c', 'a']。\n三、hoistPlan(packages)：packages 是 [{ name, deps }]，name 为 'app' 的那条是根包。返回 { 安装路径: 版本 }：根包直接依赖的版本一律放顶层 'node_modules/<包名>'；根包没直接依赖的包，按被依赖次数最多的大版本上顶层，次数并列取版本号大的（同一 major 视为兼容，取其中最高版本，版本号按数字段逐段比较）；其余大版本落到 'node_modules/<依赖者>/node_modules/<包名>'。没有依赖返回 {}。",
+    "start": "function rewriteImports(code, deps, version) {\n  // 两种 import 写法各长什么样，哪种说明符算裸模块。\n  // 已经带查询串的路径为什么不能再拼一个。\n}\n\nfunction runLoaders(file, loaders) {\n  // 先确定哪个后缀，再决定谁上阵；上的时候先后顺序是什么。\n}\n\nfunction hoistPlan(packages) {\n  // 顶层一个名字只能放一个版本，名额给谁；剩下的版本记到哪条路径下。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "把裸模块改成路径",
+      "short": "预构建",
+      "summary": "按说明符判断裸模块还是本地文件，分别换成预构建路径或加时间戳查询串。",
+      "nodes": [
+        "fe.build.toolchain.vite"
+      ],
+      "steps": [
+        "先写一个只认单双引号的 import 匹配，别误伤普通字符串",
+        "拿裸模块查 deps 表，查不到就抛错",
+        "给本地路径只追加 ?t=version，已带查询串的原样放过"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "loader 倒着跑",
+      "short": "loader",
+      "summary": "按扩展名挑出命中的 loader，再倒序串成一条转换链，把每一步的名字按顺序记下来。",
+      "nodes": [
+        "fe.build.toolchain.webpack"
+      ],
+      "steps": [
+        "从文件名取最后一个点之后的后缀，统一转小写",
+        "过滤出 ext 命中或为 * 的 loader",
+        "倒序执行 transform，把结果一路往下传"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "谁被提到顶层",
+      "short": "依赖",
+      "summary": "多版本依赖里只有一个能占顶层名额，其余按依赖者各自嵌套安装。",
+      "nodes": [
+        "fe.build.toolchain.package-manager"
+      ],
+      "steps": [
+        "先把每个包的直接依赖收集成包名到版本列表",
+        "让根包用到的版本先占顶层，其余按引用次数投票",
+        "落选的版本拼成 node_modules/依赖者/node_modules/包名"
+      ]
+    }
+  ]
+}

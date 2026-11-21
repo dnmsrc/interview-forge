@@ -1,0 +1,66 @@
+{
+  "id": "fe-build-module",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写模块解析器",
+  "source": "package.json exports 映射与 CJS/ESM 互操作",
+  "tagline": "exports 映射挑文件、CJS 装成 ESM、按目标浏览器决定该降哪条语法。",
+  "difficulty": 3,
+  "stacks": [
+    "build"
+  ],
+  "topics": [
+    "module"
+  ],
+  "coach": {
+    "entry": "resolveExport",
+    "signature": "resolveExport(exportsField, specifier, condition) · wrapCJS(moduleExports) · planTransform(code, targets, features)",
+    "brief": "写模块系统的三个零件：按条件解析 exports、把 CJS 模块装成 ESM 形态、按浏览器目标决定语法降级。",
+    "goal": "一、resolveExport(exportsField, specifier, condition)：exportsField 是 package.json 的 exports，specifier 形如 '.'、'./utils'，condition 是 'import' 或 'require'。先找键与 specifier 完全相等的；没有就用带 '*' 的键，把 specifier 对应那段替换进值里的 '*'，多个模式命中取前缀最长的；值是字符串直接返回，是对象先取 condition 键再取 default，都没有抛 'no condition: 条件名'；整张表没命中抛 'not exported: 说明符'。例：exports 为 { '.': { import: './esm/index.js', require: './cjs/index.cjs' }, './feature/*': { import: './esm/feature/*.js' } } 时，('.', 'require') 返回 './cjs/index.cjs'，('./feature/a', 'import') 返回 './esm/feature/a.js'。\n二、wrapCJS(moduleExports)：__esModule 为 true 时返回 { default: moduleExports.default }，再把其余自有可枚举键平铺进去，__esModule 本身不出现；其余情况（普通对象、函数、null）返回 { default: moduleExports } 并同样平铺自有可枚举键，default 键不重复展开。例 { __esModule: true, default: 42, name: 'x' } 返回 { default: 42, name: 'x' }；{ a: 1 } 返回 { default: { a: 1 }, a: 1 }；null 返回 { default: null }。\n三、planTransform(code, targets, features)：targets 形如 { chrome: 78, safari: 15 }，features 是 [{ name, token, chrome, safari, firefox }]，数字是该浏览器从哪个版本起原生支持。code 里出现某个 token 子串，且 targets 中任一浏览器在 features 里登记了支持版本、目标版本低于它，就把特性名放进结果，按 features 顺序输出并去重；targets 没写的浏览器忽略，features 没登记版本的浏览器不算命中。例 code 为 'a?.b'，targets 为 { chrome: 78 } 得到 ['optional-chaining']，{ chrome: 85 } 得到 []。",
+    "start": "function resolveExport(exportsField, specifier, condition) {\n  // 先精确匹配还是先通配？值是个对象时按什么顺序挑键。\n}\n\nfunction wrapCJS(moduleExports) {\n  // 带 __esModule 和不带，default 分别是什么；null 和函数怎么算。\n}\n\nfunction planTransform(code, targets, features) {\n  // 哪些语法在新浏览器里已经原生支持，哪些目标版本还够不着。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "按条件挑文件",
+      "short": "解析",
+      "summary": "按说明符和条件在 exports 映射里找文件：精确优先、通配兜底、条件再回退 default。",
+      "nodes": [
+        "fe.build.module.esm-cjs"
+      ],
+      "steps": [
+        "先查精确键，查不到再扫带 * 的模式键",
+        "命中多个模式时选前缀最长的那条",
+        "遇到对象值就按 condition 找，找不到回退 default，都没有就抛错"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "补齐默认导出",
+      "short": "互操作",
+      "summary": "require 回来的东西要交出一个 default，同时把具名导出平铺出来，__esModule 决定 default 指向谁。",
+      "nodes": [
+        "fe.build.module.esm-cjs"
+      ],
+      "steps": [
+        "先看 __esModule 是否为 true，它本身不进结果",
+        "取 __esModule 为 true 时的 moduleExports.default 当 default，否则整个模块当 default",
+        "让函数与 null 也能走通，别默认它是对象"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "哪些语法要降级",
+      "short": "转译",
+      "summary": "源码用到的语法逐个对照目标浏览器版本，只有落在支持版本以下的才需要降级。",
+      "nodes": [
+        "fe.build.module.transform"
+      ],
+      "steps": [
+        "先看 code 里有没有这个 token，没有就不用管",
+        "拿 targets 里的浏览器逐个比对，任一低于支持版本就算命中",
+        "输出时按 features 原顺序并去重"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "id": "fe-ts-type-system",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写类型兼容检查",
+  "source": "TypeScript 结构化类型与类型窄化",
+  "tagline": "把类型写成普通对象，判定谁能赋值给谁，再让守卫把联合类型收窄到更小的集合。",
+  "difficulty": 4,
+  "stacks": [
+    "ts"
+  ],
+  "topics": [
+    "type-system"
+  ],
+  "coach": {
+    "entry": "isAssignable",
+    "signature": "isAssignable(source, target) · narrowType(type, guard)",
+    "brief": "手写结构化赋值判定与类型收窄：两个类型描述能否兼容，一个守卫能把联合类型筛到多小。",
+    "goal": "类型描述统一写成普通对象：{ k:'string'|'number'|'boolean'|'null'|'undefined' }、{ k:'literal', v }、{ k:'any' }、{ k:'array', of }、{ k:'union', types }、{ k:'object', props: { 键: { type, optional? } } }。\nisAssignable(source, target)：任一方是 any 一律 true。primitive 之间 k 相同才 true；literal 可赋给 k 等于 typeof v 的 primitive，反过来不行，两个 literal 要 v 严格相等。object 对 object：target 的每个必填属性都要在 source.props 里存在、source 该属性不是 optional，且其 type 能赋给 target 该属性的 type；target 的可选属性 source 缺了也算过；source 多出的属性不影响；target.props 为空时任何对象都过。array 对 array 要 of 双向可赋。union：target 是 union 时 source 能赋给任一成员即 true；source 是 union 而 target 不是时每个成员都要能赋给 target。跨类别一律 false。例：source 有 a:number 与 b:string，赋给只要 a:number 的 target 为 true，反过来为 false。\nnarrowType(type, guard)：guard 为 { by:'typeof', value } 或 { by:'in', key }。把 type 按 union 成员逐个判：typeof 取运行时类型，literal 用 typeof v，object、array、null 都算 'object'；in 的通过者是 object 且 props 里含该键（可选也算）。留下的成员按原顺序：没有则 { k:'never' }，一个则它本身，多个则 { k:'union', types }；非 union 的 type 同规则返回原类型或 { k:'never' }。例：union 的 string 与 number 用 typeof 'number' 筛完得 { k:'number' }。",
+    "start": "function isAssignable(source, target) {\n  // 属性多的一方和少的一方，谁能赋给谁；可选属性算不算有。\n  // union 放在结构的哪一步判，any 为什么是例外。\n}\n\nfunction narrowType(type, guard) {\n  // 守卫一次能排除哪些成员；筛完剩零个、一个、多个分别怎么表示。\n  // typeof 对 null 和数组各给出什么，这题按哪种口径算。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "多一个属性没关系",
+      "short": "结构",
+      "summary": "按属性逐个比：目标要什么源就得有什么，源多出来的属性一律不管，空目标什么都能接。",
+      "nodes": [
+        "fe.ts.type-system.structural-typing"
+      ],
+      "steps": [
+        "先写 primitive 与 literal 的比较分支",
+        "走 target.props，逐个查源里有没有、类型接不接得上",
+        "把可选属性当「可能有」处理，别当成一定有"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "联合与可选属性",
+      "short": "联合",
+      "summary": "union 在两侧的判法不同：目标联合是「命中一个就行」，源联合是「每个都得过」。",
+      "nodes": [
+        "fe.ts.type-system.structural-typing"
+      ],
+      "steps": [
+        "先把 any 与跨类别两个短路分支写掉",
+        "遍历 target 的联合成员，任一个 true 就收",
+        "要求 source 联合的每个成员都能落到 target"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "typeof 筛成员",
+      "short": "窄化",
+      "summary": "把联合类型摊开，按 typeof 规则逐个看谁还通过；剩下的按原顺序重新合成一个类型。",
+      "nodes": [
+        "fe.ts.type-system.type-narrowing"
+      ],
+      "steps": [
+        "写一个把 union 摊平成成员数组的函数",
+        "写 typeof 分支：primitive 比 k，literal 比 typeof v",
+        "把通过者按 0 个、1 个、多个三种情况收口"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "in 守卫收窄",
+      "short": "收窄",
+      "summary": "in 守卫只看对象有没有这个键，非对象成员直接出局；全被筛掉时要如实返回 never。",
+      "nodes": [
+        "fe.ts.type-system.type-narrowing"
+      ],
+      "steps": [
+        "先剔掉 in 守卫里所有非 object 的成员",
+        "查 object 的 props 里有没有这个键，可选也算有",
+        "验证：primitive 过 in 守卫得到 { k:'never' }"
+      ]
+    }
+  ]
+}

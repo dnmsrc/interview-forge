@@ -1,0 +1,56 @@
+{
+  "id": "fe-html-foundation",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写文档骨架",
+  "source": "HTML 文档结构与语义化标签规范",
+  "tagline": "把页面描述整理成骨架，查缺 meta，再挑出该换语义标签的 div 和非法嵌套。",
+  "difficulty": 2,
+  "stacks": ["html"],
+  "topics": ["foundation"],
+  "coach": {
+    "entry": "auditPage",
+    "signature": "auditPage(page) · semanticize(node) · checkNesting(node)",
+    "brief": "写一个骨架审计器：查页头缺项、把带角色的 div 换成语义标签、报出非法嵌套。",
+    "goal": "auditPage(page) 返回 { skeleton, nesting } 两个数组，都按文档顺序；nesting 直接等于 checkNesting(page.body)，page.body 缺省按 { tag:'body', attrs:{}, children:[] } 处理。skeleton 依次查五项：page.doctype 忽略大小写不等于 'html' 报 'doctype-missing'；page.lang 为空报 'lang-missing'；page.head.charset 忽略大小写不等于 'utf-8' 报 'charset-missing'；page.head.viewport 不含 'width=device-width' 报 'viewport-missing'；page.head.title 为空报 'title-missing'。五项齐全时 skeleton 为 []；doctype 为 null、charset 为 'gbk' 时得到 ['doctype-missing','charset-missing']。\nsemanticize(node) 深拷贝 { tag, attrs, children } 树，把 attrs.role 换成语义标签并删掉 role 键：banner→header、navigation→nav、main→main、contentinfo→footer、complementary→aside、search→search、article→article、section→section、list→ul、listitem→li；没有 role 的节点保持原 tag，{ tag:'#text', text } 原样保留，attrs 缺省 {}。样例：{ tag:'div', attrs:{ role:'navigation', id:'top' }, children:[] } → { tag:'nav', attrs:{ id:'top' }, children:[] }。\ncheckNesting(node) 返回 '父>子' 形式的非法嵌套代码，前序排列：块级 div/p/ul/li/h1~h6/section/header/footer/nav/main/article/aside 出现在行内 span/a/strong/em 里；p 里出现块级；a 里出现 a 或 button；ul 的直接子元素不是 li（#text 忽略）。div>span、p>a、ul>li 不报，空 children 返回 []，attrs 里的其它键原样保留。",
+    "start": "function auditPage(page) {\n  // 先想：页头五项按什么顺序查，字段缺省、大小写、空值怎么归一。\n  // nesting 直接交给下面那个函数，别在这里重复遍历。\n}\n\nfunction semanticize(node) {\n  // 先想：哪些 role 有对应标签，未知 role 走哪条分支。\n  // 换完标签后 role 键留不留，文本节点要不要碰。\n}\n\nfunction checkNesting(node) {\n  // 先想：哪些标签算块级、哪些算行内，父子关系里哪几组是禁止的。\n  // ul 的直接子元素要单独判一次。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "补齐文档骨架",
+      "short": "骨架",
+      "summary": "按 doctype、lang、charset、viewport、title 五项逐条检查页头，缺哪项报哪个代码。",
+      "nodes": ["fe.html.foundation.semantic-tags"],
+      "steps": [
+        "列出五项检查，按文档顺序固定报错次序",
+        "把大小写、空字符串、缺字段统一归一后再判",
+        "拿齐全页头跑出空数组，再逐项删字段看报错"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "换成语义标签",
+      "short": "语义",
+      "summary": "建一张角色到标签的对照表，遍历整棵树替换 tag 并删掉 role，文本节点原样保留。",
+      "nodes": ["fe.html.foundation.semantic-tags"],
+      "steps": [
+        "先写角色到标签的对照表，未知角色保持原 tag",
+        "递归处理 children，替换 tag 后删掉 role 键",
+        "核对没有 role 的 div 与 #text 节点没被改动"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "挡住非法嵌套",
+      "short": "嵌套",
+      "summary": "区分块级、行内与交互标签，把 p 里塞块级、a 里塞按钮、ul 子项不合规这几种报出来。",
+      "nodes": ["fe.html.foundation.block-inline"],
+      "steps": [
+        "先给标签分成块级、行内、交互三组",
+        "沿树检查每对父子，命中禁止组合就记 '父>子'",
+        "对 ul 单独看直接子元素是不是 li"
+      ]
+    }
+  ]
+}

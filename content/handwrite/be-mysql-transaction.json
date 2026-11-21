@@ -1,0 +1,56 @@
+{
+  "id": "be-mysql-transaction",
+  "version": 3,
+  "domain": "be",
+  "title": "手写事务快照与死锁",
+  "source": "MySQL InnoDB 事务、MVCC 与锁",
+  "tagline": "沿 undo 版本链挑出该事务能看见的那一版，再把隔离级别和等待环各算一遍。",
+  "difficulty": 4,
+  "stacks": ["mysql"],
+  "topics": ["transaction"],
+  "coach": {
+    "entry": "readRow",
+    "signature": "readRow(versions, readView) · isolationMatrix(level) · detectDeadlock(waits)",
+    "brief": "写三件小事：按 ReadView 从版本链取快照、给出隔离级别能挡的异常、找出等待关系里的死锁环。",
+    "goal": "readRow(versions, readView)：versions 是 [{ trxId, value }] 的 undo 版本链，按 trxId 升序、末项最新；readView = { creator, trxIds, upLimit, lowLimit }。从末项往前找第一个可见版本并返回它的 value，都不不可见时返回 null。可见条件：trxId 等于 creator 可见；trxId 小于 lowLimit 可见；trxId 大于等于 upLimit 不可见；trxId 在 trxIds 里不可见；其余可见。样例 versions 为 [{trxId:10,value:'A'},{trxId:15,value:'B'},{trxId:20,value:'C'}]、readView 为 { creator: 99, trxIds: [15], upLimit: 21, lowLimit: 10 } 时得 'C'，upLimit 换成 15 后得 'A'。\nisolationMatrix(level)：level 取 'READ UNCOMMITTED'、'READ COMMITTED'、'REPEATABLE READ'、'SERIALIZABLE' 之一，返回 { dirtyRead, nonRepeatableRead, phantomRead }，true 表示该级别挡不住这种异常。按 SQL 标准：RU 三项全 true；RC 只有 dirtyRead 为 false；RR 只有 phantomRead 为 true；SERIALIZABLE 三项全 false。\ndetectDeadlock(waits)：waits 是 [{ trx, waitsFor }]，返回 { deadlock, cycle }。顺着 waitsFor 走能回到走过的事务时 deadlock 为 true，cycle 从环上字典序最小的事务出发、按等待方向写回自己：T1→T2、T2→T3、T3→T1 得 ['T1','T2','T3','T1']；无环时 cycle 为 []；自己等自己得 ['T1','T1']。",
+    "start": "function readRow(versions, readView) {\n  // 版本链从最新往回走：哪一版轮得到当前事务看见？\n  // 先把这个事务的 id 和 ReadView 的四条边界摆出来。\n}\n\nfunction isolationMatrix(level) {\n  // 四种级别各挡哪种异常，先把表列全，再写返回。\n}\n\nfunction detectDeadlock(waits) {\n  // 顺着 waitsFor 一直走，什么时候会踩回走过的节点？\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "沿版本链找快照",
+      "short": "快照读",
+      "summary": "ReadView 摆好四条边界，让版本链从新到旧逐个过筛，只放行当前事务能看见的那一版。",
+      "nodes": ["be.mysql.transaction.isolation-mvcc"],
+      "steps": [
+        "写可见判断：自己、lowLimit 以下、upLimit 以上、活跃列表",
+        "倒着遍历版本链，命中就停",
+        "用 RC 与 RR 两份 ReadView 各跑一次，确认结果不同"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "级别挡哪种异常",
+      "short": "隔离级别",
+      "summary": "四种隔离级别各允许哪种读异常，按 SQL 标准填成一张能断言的矩阵。",
+      "nodes": ["be.mysql.transaction.isolation-mvcc"],
+      "steps": [
+        "先把脏读、不可重复读、幻读三列列出来",
+        "再按 RU、RC、RR、SERIALIZABLE 逐行填",
+        "核对 RR 一行里幻读仍为 true"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "顺着等待找环",
+      "short": "死锁",
+      "summary": "等待关系是一张有向图，找到回环就等于找到死锁，再把环按事务 id 写清楚。",
+      "nodes": ["be.mysql.transaction.lock-deadlock"],
+      "steps": [
+        "先按 trx 建一张 waitsFor 映射",
+        "从每个事务出发顺着走到底，记下路径",
+        "遇到路径里已有的事务就截出环，起点取字典序最小"
+      ]
+    }
+  ]
+}

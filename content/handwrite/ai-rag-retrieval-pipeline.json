@@ -1,0 +1,68 @@
+{
+  "id": "ai-rag-retrieval-pipeline",
+  "version": 3,
+  "domain": "ai",
+  "title": "手写混合检索链",
+  "source": "RAG 全链路：切块、BM25 与向量融合、重排压缩与引用核验",
+  "tagline": "把长文切成块，两路检索融合名次，再挑出能支撑答案的证据。",
+  "difficulty": 4,
+  "stacks": ["rag"],
+  "topics": ["retrieval-pipeline"],
+  "coach": {
+    "entry": "chunkDocument",
+    "signature": "chunkDocument(text, cfg) · hybridSearch(query, docs, cfg) · groundedContext(query, answer, docs, cfg)",
+    "brief": "写切块、混合检索和引用核验三个入口。",
+    "goal": "chunkDocument(text, cfg)：cfg 带 maxChars、overlap 与 meta。按句号切成句子后顺序拼块，每块不超过 maxChars 个字符，相邻块重叠 overlap 个字符；单句本身超长时按字符硬切。返回数组，每项带 index、text、chars、meta：index 从 0 连续，chars 是这块的字符数，meta 原样带上。文本为空时返回空数组；块内不要把两个句号拼进来，超出边界的句子留给下一块。\n\nhybridSearch(query, docs, cfg)：文档带 id、text、vector，查询带文本与向量。关键词一路按空白切词算 BM25，要含词频、逆文档频率与文档长度归一化，k1 取 1.2、b 取 0.75；另一路算余弦相似度。两路各自排名后用 1 除以 rrfK 加名次，两值相加得融合分，rrfK 取 60，分数保留三位小数；再按降序取前 topN 条，同分按 id 字典序。cfg 带 tag 时只留元数据里 tag 相同的文档。返回 id 与 score 的数组。\n\ngroundedContext(query, answer, docs, cfg)：先按查询词重合数乘 2、答案词重合数排序，同分按 id 字典序；再从上往下累加文本字符，加上就超 budget 的整篇丢掉。返回 picked、citations、unsupported：答案里形如 [^doc1] 的标记算引用，被引的 id 存在且该篇选进了 picked 才算 citations，否则进 unsupported；两个数组去重后按字典序。",
+    "start": "function chunkDocument(text, cfg) {\n  // 一段长文怎么切成块，块与块之间哪里重叠。\n  // 切完之后每块还需要带上什么才能被检索到。\n}\n\nfunction hybridSearch(query, docs, cfg) {\n  // 关键词那一路怎么算分，向量那一路怎么算。\n  // 两路分数没法直接比，那就比名次。\n}\n\nfunction groundedContext(query, answer, docs, cfg) {\n  // 证据按什么排，预算不够时先丢哪篇。\n  // 答案说自己引用了某篇，怎么回去核对。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先切成块",
+      "short": "切块",
+      "summary": "按句子拼块，控制每块字符数与相邻重叠，元数据跟着块一起走。",
+      "nodes": ["ai.rag.retrieval-pipeline.chunking-strategies"],
+      "steps": [
+        "先按句号把文本切成句子，保留句子顺序",
+        "往当前块里塞句子，塞不下就封块并回溯 overlap 个字符",
+        "验证：maxChars 为 10、overlap 为 2 时相邻块必须有 2 个字符重合"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "两路各排一次",
+      "short": "融合",
+      "summary": "关键词与向量各出一份名次，用名次倒数相加融合，分数量纲不同就别混着加。",
+      "nodes": ["ai.rag.retrieval-pipeline.hybrid-retrieval"],
+      "steps": [
+        "先算 BM25：词频、文档频率与长度归一化三样都要进公式",
+        "再算余弦相似度，零向量的除零分支要挡住",
+        "两路名次融合后按降序取前 N，同分回到 id 比较"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "挑最该看的几篇",
+      "short": "重排",
+      "summary": "按与查询、答案的词重合重排，再把占预算太多的整篇丢掉。",
+      "nodes": ["ai.rag.retrieval-pipeline.rerank-compress"],
+      "steps": [
+        "排序时查询词权重高于答案词，权重别写反",
+        "按顺序累加字符，超预算的那篇整篇跳过而不是截半",
+        "验证：budget 只够第一篇时 picked 长度必须为 1"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "引用要有出处",
+      "short": "核验",
+      "summary": "答案里的每条引用都回去核对，查不到出处就记不支撑，门禁据此拦住。",
+      "nodes": ["ai.rag.retrieval-pipeline.generation-grounding"],
+      "steps": [
+        "把答案里的引用标记全部抽出来，重复的只留一个",
+        "逐个核对 id 是否既在文档里又被选进了 picked",
+        "验证：引用了被预算丢掉的那篇时，它必须出现在 unsupported"
+      ]
+    }
+  ]
+}

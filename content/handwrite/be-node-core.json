@@ -1,0 +1,56 @@
+{
+  "id": "be-node-core",
+  "version": 3,
+  "domain": "be",
+  "title": "手写时序与背压",
+  "source": "libuv 事件循环阶段与 Node Stream 背压",
+  "tagline": "排出微任务与宏任务的先后，再按水位模拟流的背压。",
+  "difficulty": 4,
+  "stacks": ["node"],
+  "topics": ["core"],
+  "coach": {
+    "entry": "loopOrder",
+    "signature": "loopOrder(events) · pipeFlow(ops, hwm)",
+    "brief": "写一个能排出微任务与宏任务先后的事件循环模型，再写一个带水位判定的流缓冲。",
+    "goal": "一、loopOrder(events)：events 是 [{ kind, label }]，kind 取 'sync'、'nextTick'、'promise'、'timeout'、'immediate'、'io'。返回 label 的执行顺序数组：先按声明顺序执行全部 sync；然后清空 nextTick 队列（执行中又排进来的 nextTick 继续插队，直到队列空）；再清空 promise 微任务队列；最后按 libuv 阶段顺序执行宏任务：timers（timeout）→ poll（io）→ check（immediate），每个阶段内部按声明顺序；每执行完一个宏任务都要把 nextTick 与 promise 队列清空，再取下一个。events=[] 返回 []；[{kind:'sync',label:'a'},{kind:'timeout',label:'t'},{kind:'immediate',label:'i'},{kind:'promise',label:'p'},{kind:'nextTick',label:'n'}] 返回 ['a','n','p','t','i']；两个 timeout 谁先声明谁先执行，且都在 immediate 之前。\n二、pipeFlow(ops, hwm)：模拟可写流背压。ops 是 [['write', v]]、[['read']]、[['drain']] 组成的顺序数组；缓冲是数字数组，hwm 是正整数水位。write 把 v 推入缓冲，推入后长度 >= hwm 返回 false（表示要等 drain），否则返回 true；read 弹出最早的一个值，缓冲为空返回 null；drain 清空缓冲、drains 加 1、返回清出的数量。返回 { results, peak, drains }：results 是每条操作的返回值，peak 是缓冲出现过的最大长度。hwm 小于 1 抛错。ops=[] 返回 { results: [], peak: 0, drains: 0 }；hwm=3、ops=[['write',1],['write',2],['write',1],['read'],['write',4]] 返回 results [true,true,false,1,false]、peak 3、drains 0；hwm=1、ops=[['write',5],['drain'],['write',6]] 返回 results [false,1,false]、peak 1、drains 1。",
+    "start": "function loopOrder(events) {\n  // 同步、微任务、宏任务三层：谁先清空，清完一层再去哪一层。\n  // 宏任务里 timers、poll、check 的先后怎么定。\n}\n\nfunction pipeFlow(ops, hwm) {\n  // write 的返回值在回答什么问题；缓冲里现在有几个值。\n  // 峰值和 drain 次数各在什么时候更新。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "微任务先插队",
+      "short": "微任务",
+      "summary": "同步代码跑完后 nextTick 先于 Promise 微任务清空，两层清空期间新排进来的任务继续插队。",
+      "nodes": ["be.node.core.eventloop"],
+      "steps": [
+        "先按声明顺序把 sync 全跑掉",
+        "清 nextTick 队列，清的过程中新加的还要继续执行",
+        "再清 promise 队列，同样清到空为止"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "宏任务按阶段走",
+      "short": "阶段",
+      "summary": "宏任务不是注册了就执行：timers、poll、check 三个阶段依次来，阶段内部按注册顺序。",
+      "nodes": ["be.node.core.eventloop"],
+      "steps": [
+        "把 timeout、io、immediate 分到三个阶段队列",
+        "排出 timers 到 poll 到 check 的阶段顺序，阶段内先注册先跑",
+        "跑完一个宏任务就清空两种微任务，再取下一个"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "水位到了就停",
+      "short": "背压",
+      "summary": "写端往里推、读端往外取，缓冲到了水位就先返回 false，等 drain 腾出空间再继续。",
+      "nodes": ["be.node.core.async-stream"],
+      "steps": [
+        "用一个数组当缓冲，write 之后立刻判水位",
+        "让 read 从头部取，空缓冲返回 null",
+        "让 drain 清空并计数，峰值记历史最大长度"
+      ]
+    }
+  ]
+}

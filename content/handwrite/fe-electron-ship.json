@@ -1,0 +1,56 @@
+{
+  "id": "fe-electron-ship",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写打包与集成",
+  "source": "electron-builder 发布管线与桌面系统集成",
+  "tagline": "算出打包要拆哪些文件、该不该重编原生模块，再把系统集成的坑逐条查出来。",
+  "difficulty": 3,
+  "stacks": ["electron"],
+  "topics": ["ship"],
+  "coach": {
+    "entry": "planPackage",
+    "signature": "planPackage(cfg) · auditIntegration(cfg)",
+    "brief": "写一个发布检查器：给出 asar 与拆包清单、查出 ABI 与签名问题、再审系统集成配置。",
+    "goal": "planPackage(cfg)：cfg 是 { nativeModules, writableDirs, electronMajor, rebuiltMajor, targets, signed, notarized }，返回 { asar, asarUnpack, issues }。asar 恒为 true；asarUnpack 先放 '**/*.node'（有原生模块才放），再按 writableDirs 顺序放 '目录/**'，去重；issues 按固定顺序收 abi-mismatch（有原生模块且 rebuiltMajor 不等于 electronMajor）、unsigned（signed 为 false）、not-notarized（targets 含 'dmg' 且 notarized 为 false）。样例：nativeModules ['better-sqlite3']、writableDirs ['userData']、electronMajor 31、rebuiltMajor 30、targets ['nsis','dmg']、signed 与 notarized 都为 false 得 { asar:true, asarUnpack:['**/*.node','userData/**'], issues:['abi-mismatch','unsigned','not-notarized'] }；没有原生模块、没有写入目录、两端 major 相同、signed 为 true、targets 只有 ['nsis'] 时得 { asar:true, asarUnpack:[], issues:[] }。\nauditIntegration(cfg)：cfg 是 { tray, globalShortcuts, notifications, appUserModelId, fileAssociations, handlesOpenFile, crashReporter }，返回问题码数组，固定顺序为 tray-hidpi、shortcut-duplicate、aumid-missing、open-file-not-handled、no-crash-reporter。规则：tray 非空且 tray.icon 不含 '@2x' 记 tray-hidpi；globalShortcuts 出现重复值记 shortcut-duplicate；notifications 为 true 且 appUserModelId 为空记 aumid-missing；fileAssociations 非空且 handlesOpenFile 为 false 记 open-file-not-handled；crashReporter 为 false 记 no-crash-reporter。样例：tray { icon:'tray.png' }、快捷键 ['CmdOrCtrl+K','CmdOrCtrl+K']、notifications true、appUserModelId null、文件关联 ['*.forge']、handlesOpenFile 与 crashReporter 都为 false，得五条全中且按上面的顺序；tray 为 null、图标名带 '@2x' 时 tray-hidpi 不出现。",
+    "start": "function planPackage(cfg) {\n  // 先想：asar 里哪些东西必须拆出来放外面，原生模块与运行时要写的目录各算什么。\n  // 再想：原生模块什么时候必须重编，签名缺了会在哪个环节卡住。\n}\n\nfunction auditIntegration(cfg) {\n  // 先想：托盘、快捷键、通知、文件关联、崩溃上报各有一个最容易漏的配置项。\n  // 再想：结果按什么顺序输出才稳定。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "包里的文件怎么摆",
+      "short": "asar",
+      "summary": "asar 恒开，原生模块的二进制与运行时写入的目录必须拆到包外；没有这两类东西就不带拆包清单。",
+      "nodes": ["fe.electron.ship.package"],
+      "steps": [
+        "先把 asar 固定成 true，别跟着输入变",
+        "有原生模块就加 '**/*.node'，只加一次",
+        "按 writableDirs 顺序补 '目录/**' 并去重"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "ABI 与签名门禁",
+      "short": "签名",
+      "summary": "Electron 大版本与重编时用的 ABI 不一致必须先重编；dmg 产物没公证、包没签名各记一条。",
+      "nodes": ["fe.electron.ship.package"],
+      "steps": [
+        "比较 rebuiltMajor 与 electronMajor，不等记 abi-mismatch",
+        "signed 为 false 记 unsigned",
+        "targets 里有 dmg 却没公证就记 not-notarized"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "系统集成的坑",
+      "short": "集成",
+      "summary": "托盘图标缺高分屏、全局快捷键重复、通知缺 AUMID、文件关联没人接、崩溃没上报，五条逐项查。",
+      "nodes": ["fe.electron.ship.native-os"],
+      "steps": [
+        "托盘图标名里查 '@2x' 判断有没有高清资源",
+        "快捷键数组查重复值",
+        "通知开与 AUMID 空、文件关联与 handlesOpenFile、crashReporter 各配一对"
+      ]
+    }
+  ]
+}

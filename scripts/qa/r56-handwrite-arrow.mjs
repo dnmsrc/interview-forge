@@ -1,4 +1,7 @@
 // 关卡地图 · 轨道：线是否穿过圆心（圆环中心，不是按钮中心）、切关时地图会不会上下跳。
+// ⏸ 暂停执行（2026-11-22）：项目闯关已暂时下线，手写列表卡片直接进工作台；
+// 本脚本针对的是旧关卡入口（/handwrite/:id/map 的通电台/地图），等旧模式恢复或整套替换后再跑。
+// 当前验收门禁见 docs/handwrite-authoring.md §6（r51 + r110 + coverage）。
 // 箭头已经删掉了（用户要求），这个脚本不再查箭头。
 // 用法：node scripts/qa/r56-handwrite-arrow.mjs
 import { Cdp, sleep } from './cdp.mjs'

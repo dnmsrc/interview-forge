@@ -1,0 +1,69 @@
+{
+  "id": "cs-db-core",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写迷你数据库",
+  "source": "MySQL InnoDB：关系约束、优化器选路与堆页槽位",
+  "tagline": "把表定义、执行计划和页内槽位写出来，让一行数据从约束落到磁盘。",
+  "difficulty": 4,
+  "stacks": [
+    "db"
+  ],
+  "topics": [
+    "db"
+  ],
+  "coach": {
+    "entry": "createTable",
+    "signature": "createTable(spec) · planQuery(query, meta) · createPage(opts)",
+    "brief": "写数据库内核三段：表怎么建、一条查询走哪条路、一行记录怎么落进页里。",
+    "goal": "一、createTable(spec) 返回 { pk, insert(row), update(pkValue, patch), all(), normForm }。spec = { name, columns: ['id', 'email', 'name', 'status'], pk: ['id'], unique: [['email']], notNull: ['name'], fds: [{ from: ['id'], to: 'email' }], derived: [{ column: 'label', from: ['name', 'status'], join: '/' }] }。insert(row)：row 里出现未声明的列抛错；缺 notNull 列或该列为 null 抛错；主键与已有行重复抛错；unique 组合冲突抛错；存下来的行按 columns 顺序含全部列（没给的可空列补 null），derived 列由 from 各段按 join 拼成（任一段缺就是 null）；all() 按插入顺序返回这些行。update(pkValue, patch)：找不到主键抛错，patch 里出现主键列抛错，改完重新过 notNull 与 unique 并把 derived 重算。例 insert({ id: 1, email: 'a@x', name: 'n', status: 'paid' }) 得到 label 为 'n/paid'，update(1, { name: 'm' }) 之后 label 是 'm/paid'。normForm 只按 pk 与 fds 判 '1NF' / '2NF' / '3NF'：pk 是多列且 fds 里有只由 pk 一部分决定的非主属性 → '1NF'；否则看有没有「非主属性决定非主属性」的传递依赖，有 → '2NF'，没有 → '3NF'。pk ['id'] 配 fds [{ from: ['id'], to: 'email' }] 是 '3NF'；pk ['id'] 配 [{ from: ['id'], to: 'b' }, { from: ['b'], to: 'c' }] 是 '2NF'；pk ['a','b'] 配 [{ from: ['a'], to: 'c' }] 是 '1NF'。\n二、planQuery(query, meta) 返回 { access, index, estRows, join }。query = { table: 'order', where: [{ col: 'id', op: '=', value: 7 }], join: { table: 'customer', left: 'userId', right: 'id' } }，没有 join 时该字段为 null。meta = { tables: { order: { rows: 200000, indexes: [{ name: 'pk_order', columns: ['id'], unique: true }], distinct: { status: 5 } }, customer: { rows: 500, indexes: [] } } }。access 规则：where 的 op 是 '=' 且命中唯一索引首列 → 'pk'、estRows 为 1；命中普通索引首列 → 'index'、estRows 为 Math.round(rows / distinct[col])；op 是 '>' / '<' / '>=' / '<=' 且命中索引首列 → 'index'、estRows 为 Math.round(rows * 0.3)；其余情况（无 where、没命中索引、只命中索引第二列）→ 'scan'、index 为 null、estRows 为 rows。join 不为 null 时：驱动表取 rows 少的那张，相等取 query.table；被驱动表的 right 列在 meta 里有索引 → method 为 'nested-loop'，否则为 'hash'；join 为 null 时 join 字段是 null。\n三、createPage(opts) 返回 { insert(record), remove(slot), read(slot), freeSpace(), compact() }。opts = { pageSize, headerSize, slotSize }，record = { id, size }，size 是该记录占的字节数。insert 需要 size + slotSize 字节可用，不够返回 -1；够则分配从 0 递增的 slot 号（删掉的号不再复用）并返回它。remove(slot) 成功返回 true，越界或重复删除返回 false；read 已删除或越界的 slot 返回 null。freeSpace() = pageSize - headerSize - 已分配 slot 数 * slotSize - 所有记录（含已删除）的 size 之和；compact() 回收已删除记录占的字节并返回回收后的 freeSpace。例 pageSize 1024、headerSize 24、slotSize 4，插三条 size 100 后 freeSpace 是 688；删 slot 1 后仍是 688；compact() 后是 788，这时还能插一条 size 700 的记录（700 + 4 ≤ 788）。",
+    "start": "function createTable(spec) {\n  // 一行数据要过哪几道关：列名认不认识、非空、主键与唯一、冗余列要不要重算。\n  // 范式不是数据检查，是按 pk 和 fds 判断表结构本身缺了什么。\n  return {\n    pk: spec.pk,\n    insert(row) {\n\n    },\n    update(pkValue, patch) {\n\n    },\n    all() {\n\n    },\n    normForm: ''\n  }\n}\n\nfunction planQuery(query, meta) {\n  // 先给 where 里的条件找可用的索引，再看统计信息怎么估行数。\n  // 有 join 时谁是驱动表、被驱动的那侧值不值得走索引。\n}\n\nfunction createPage(opts) {\n  // 页头、slot 目录各占多少字节？一条记录进来要扣几笔。\n  // 删除是立刻还空间，还是先留着等一次整理。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先把表建起来",
+      "short": "关系",
+      "summary": "按列、主键、唯一与非空建表，插入和更新都过一遍约束；冗余列跟着源列重算，顺手判出范式等级。",
+      "nodes": [
+        "cs.db.core.relational"
+      ],
+      "steps": [
+        "先把列校验写掉：未声明的列、缺的非空列、重复主键都要抛错",
+        "把 derived 列在 insert 与 update 之后重新算一遍",
+        "update 改到的行重新过唯一与非空，并拒绝改主键",
+        "按 pk 与 fds 判 1NF / 2NF / 3NF"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "查询该走哪条路",
+      "short": "优化器",
+      "summary": "用 where 条件与索引统计算出访问方式与预估行数；有 join 时选驱动表和连接算法。",
+      "nodes": [
+        "cs.db.core.query-plan"
+      ],
+      "steps": [
+        "给每条 where 条件找命中的索引首列，记下 op 与是否唯一",
+        "按规则估行数：唯一命中给 1，普通等值给 rows 除 distinct",
+        "join 时驱动表取行数少的那张，平手取左表",
+        "被驱动表的连接列有索引走 nested-loop，否则走 hash"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "一页能放几行",
+      "short": "存储",
+      "summary": "按页头、slot 目录与记录大小算空闲字节，删除先留碎片，compact 才把字节还回来。",
+      "nodes": [
+        "cs.db.core.storage"
+      ],
+      "steps": [
+        "先把页头与 slot 目录的固定开销从 pageSize 里扣掉",
+        "insert 前判断 size + slotSize 够不够，不够返回 -1",
+        "删除只做标记，slot 号不复用，read 返回 null",
+        "compact 回收已删记录的字节，再核对一次 freeSpace"
+      ]
+    }
+  ]
+}

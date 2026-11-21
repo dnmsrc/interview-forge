@@ -1,0 +1,56 @@
+{
+  "id": "fe-network-realtime",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写实时通道",
+  "source": "实时通信：WebSocket 握手重连与 SSE 事件流",
+  "tagline": "用状态机模拟一条长连接：验握手、判心跳、拆事件流，再给场景选对通道。",
+  "difficulty": 4,
+  "stacks": ["network"],
+  "topics": ["realtime"],
+  "coach": {
+    "entry": "wsStep",
+    "signature": "wsStep(state, now) · sseParse(text) · pickChannel(req)",
+    "brief": "写一个实时通信内核：推进一步 WebSocket 连接状态、解析 SSE 文本流、给需求挑通道。",
+    "goal": "wsStep(state, now) 按 state.status 返回动作对象，不修改入参。state 是 { status, handshake, lastPingAt, lastPongAt, attempts, heartbeatMs, timeoutMs, baseMs, capMs, jitterRatio, random }。status 为 'connecting' 时校验 state.handshake（缺省按 {}）：method 不是 'GET'→{ action:'reject', code:'method' }；headers 里 upgrade 忽略大小写不是 'websocket'→code 'upgrade'；connection 按逗号拆开后不含 upgrade→'connection'；sec-websocket-key 不匹配 /^[A-Za-z0-9+/]{22}==$/→'key'；sec-websocket-version 不等于 '13'→'version'；全过→{ action:'open' }。status 为 'open' 时：now-lastPongAt 大于等于 timeoutMs 走重连；否则 now-lastPingAt 大于等于 heartbeatMs→{ action:'ping' }；否则 { action:'idle' }。status 为 'closed' 也走重连。重连返回 { action:'reconnect', attempt, delay }：attempt 为 attempts+1，base 取 min(baseMs * 2 ** (attempt-1), capMs)，delay 为 base + Math.floor(base * jitterRatio * random())，jitterRatio 缺省 0.3、random 缺省 ()=>0。样例：status 'open'、lastPongAt 0、now 30000、timeoutMs 20000、attempts 0、baseMs 1000 → { action:'reconnect', attempt:1, delay:1000 }；attempts 1 → { action:'reconnect', attempt:2, delay:2000 }。\nsseParse(text) 返回 { events, lastEventId, retryMs }：按 '\\n' 切行并去掉行尾 '\\r'，空行派发缓冲；':' 开头是注释忽略；字段名取行内第一个 ':' 之前，冒号后最多去一个空格。data 行多行用 '\\n' 拼接；event 行设事件名（缺省 'message'）；id 行记当前 id；retry 行更新 retryMs（非整数忽略）。有 data 行才派发 { event, data, id }，id 是派发时最近的 id（没有为 null），派发后 data 与 event 复位、id 保留；lastEventId 只在派发时更新，retryMs 立即生效。样例：'data: hi\\n\\n'→{ events:[{ event:'message', data:'hi', id:null }], lastEventId:null, retryMs:null }；'event: update\\nid: 9\\ndata: x\\ndata: y\\n\\n'→events 一条 { event:'update', data:'x\\ny', id:'9' }、lastEventId '9'；没有结尾空行时最后一段不派发。\npickChannel(req) 返回 'websocket' | 'sse' | 'polling'，req 是 { binary, clientCanSend, serverPush, longConnectionOk }，按顺序判：binary 为 true→'websocket'；clientCanSend 为 true→'websocket'；longConnectionOk 为 false→'polling'；serverPush 为 true→'sse'；否则 'polling'。样例：{ binary:false, clientCanSend:false, serverPush:true, longConnectionOk:true }→'sse'（大模型流式）；{ serverPush:true, longConnectionOk:false }→'polling'。",
+    "start": "function wsStep(state, now) {\n  // 先想：连接现在处在哪个阶段，每个阶段只看哪些字段。\n  // 握手失败先报哪条；重连退避怎么随次数放大、又怎么封顶。\n}\n\nfunction sseParse(text) {\n  // 先想：一行怎么拆成字段名和值，什么信号算「一个事件结束」。\n  // 多行 data 怎么接，id 与 retry 各自活多久。\n}\n\nfunction pickChannel(req) {\n  // 先想：双向、二进制、长连接可用性，哪个条件先决定结论。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "握手与心跳",
+      "short": "连接",
+      "summary": "连接阶段逐项验握手，打开后按上次 pong 与 ping 的时间差决定发心跳还是重连，退避按尝试次数放大。",
+      "nodes": ["fe.network.realtime.websocket"],
+      "steps": [
+        "先按顺序验握手五项，返回第一条失败的 code",
+        "把 open 阶段拆成超时重连、该发 ping、继续等三种",
+        "算出重连的 attempt 与 delay，验证指数退避和上限"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "拆事件流",
+      "short": "事件流",
+      "summary": "把一段 text/event-stream 文本拆成事件：多行 data 拼接、event 命名、注释与空行分支各走各路。",
+      "nodes": ["fe.network.realtime.sse"],
+      "steps": [
+        "先按行扫描，处理 CRLF 与注释行",
+        "攒 data、event、id 三个缓冲，空行时决定派不派发",
+        "跑一遍多行 data 与没有结尾空行的样例"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "续传与选型",
+      "short": "续传",
+      "summary": "让解析结果带上最后的 id 与 retry 供断线续传，再按双向、二进制、长连接能力给场景选通道。",
+      "nodes": ["fe.network.realtime.websocket", "fe.network.realtime.sse"],
+      "steps": [
+        "把 lastEventId 与 retryMs 的更新时机分开：一个随派发、一个立即生效",
+        "用 id 保留规则核对连续多个事件",
+        "按选型顺序表给流式输出、协同编辑、低频查询各挑一种通道"
+      ]
+    }
+  ]
+}

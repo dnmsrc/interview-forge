@@ -1,0 +1,66 @@
+{
+  "id": "fe-browser-storage",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写前端存储层",
+  "source": "Cookie 解析与浏览器本地存储",
+  "tagline": "解析 Cookie 串、给本地存储加过期与容量上限，再合并多标签页的写入。",
+  "difficulty": 3,
+  "stacks": [
+    "browser"
+  ],
+  "topics": [
+    "storage"
+  ],
+  "coach": {
+    "entry": "parseCookie",
+    "signature": "parseCookie(cookieStr) · createStore({ quotaBytes }) · mergeStorage(state, events)",
+    "brief": "写三层存储能力：解析 Cookie 头、带过期和容量上限的本地存储、跨标签页按序合并。",
+    "goal": "一、parseCookie(cookieStr)：'a=1; b=2; c' 返回 { a: '1', b: '2' }。没有等号的项（c）丢掉；键和值首尾空白都去掉；值里的等号要保留，'token=abc=def' 返回 { token: 'abc=def' }；值做 decodeURIComponent，'a=%E4%B8%AD' 返回 { a: '中' }，编码非法时保留原文；同名键取第一次出现的；空串或纯空白返回 {}。\n二、createStore({ quotaBytes }) 返回 { set(key, value, ttlMs, now), get(key, now), usedBytes(now) }，时间由调用方传 now。set 的 value 必须是字符串，否则抛 'value must be string'；容量按 value.length 累加，写入后超过 quotaBytes 返回 false 且不写入，覆盖已有 key 先扣旧值；ttlMs 大于 0 表示 now + ttlMs 之后过期，小于等于 0 表示永不过期；成功返回 true。get 在 key 不存在或已过期时返回 undefined，过期条目顺手删掉。usedBytes 只统计未过期条目的字符数。例：quotaBytes 为 5，set('a', '12345') 为 true，再 set('b', 'x') 为 false。\n三、mergeStorage(state, events)：state 是 { lastSeq, data }，events 是 [{ seq, key, value }]，value 为 null 表示删除。返回新的 { lastSeq, data } 且不改动入参；seq 不大于 state.lastSeq 的事件跳过，同一 seq 只应用一次，lastSeq 取已应用的最大 seq；删除不存在的 key 不报错。",
+    "start": "function parseCookie(cookieStr) {\n  // 一条 Cookie 头里，分隔符是谁？哪些项其实没有值？\n  // 值里还能不能再出现等号、百分号要还原成什么。\n}\n\nfunction createStore({ quotaBytes }) {\n  // 容量怎么算、什么时候算过期、覆盖旧键时容量怎么扣。\n  return {\n    set(key, value, ttlMs, now) {},\n    get(key, now) {},\n    usedBytes(now) {}\n  }\n}\n\nfunction mergeStorage(state, events) {\n  // 多标签页各写各的，靠什么判断一条事件已经处理过。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "把 Cookie 串拆开",
+      "short": "Cookie",
+      "summary": "解析一条 Cookie 头：按分号切项，没有等号的丢掉，值里的等号与百分号编码要还原。",
+      "nodes": [
+        "fe.browser.storage.local"
+      ],
+      "steps": [
+        "先按分号切段，再按第一个等号切键值",
+        "把值单独 decodeURIComponent，失败就保留原文",
+        "同名键只留第一次出现的那个"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "过期与容量",
+      "short": "配额",
+      "summary": "给键值存储加上 ttl 与容量上限：写入前先扣旧值，读的时候过期就删。",
+      "nodes": [
+        "fe.browser.storage.local"
+      ],
+      "steps": [
+        "给每条记录存下写入时间与 ttl，过期判断用传入的 now",
+        "覆盖时先把旧长度从占用里减掉，再算新值",
+        "写入后超配额返回 false，并且不让新值落地"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "多标签页按序合并",
+      "short": "合并",
+      "summary": "另外几个标签页写进来的事件要按 seq 合并进本地状态，旧事件与重复事件都不能重放。",
+      "nodes": [
+        "fe.browser.storage.local"
+      ],
+      "steps": [
+        "先复制一份 data，别在入参上直接改",
+        "跳过 seq 不大于 lastSeq 的事件，同一个 seq 只应用一次",
+        "把 value 为 null 当删除，删不存在的键也算成功"
+      ]
+    }
+  ]
+}

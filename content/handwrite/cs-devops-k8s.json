@@ -1,0 +1,56 @@
+{
+  "id": "cs-devops-k8s",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写编排与调度",
+  "source": "Kubernetes：声明式调和、调度探针与滚动发布",
+  "tagline": "把期望对象调成实际状态，再把 Pod 落到节点、按约束发布。",
+  "difficulty": 4,
+  "stacks": ["devops"],
+  "topics": ["k8s"],
+  "coach": {
+    "entry": "reconcile",
+    "signature": "reconcile(desired, actual, pods) · schedule(pod, nodes, now) · rollout(deploy, opts)",
+    "brief": "写编排内核三段：对象差量、Service 与 Ingress 的连接面、Pod 调度与探针、一次发布是否健康。",
+    "goal": "一、reconcile(desired, actual, pods) 返回 { create, delete, patch, endpoints, routes, rebuild }。对象键是 kind + '/' + name：多出的进 create、缺的进 delete、spec 深比较不等的进 patch（{ key, diff }，只列顶层）。endpoints 里 type 缺省 'ClusterIP'，targets 取 pods 中 labels 全等且 ready 的 name、保持 pods 顺序；routes 把 Ingress 的 rules 展开成 { host, path, backend }；rebuild 是 spec.envFrom 引用了被改 ConfigMap/Secret 的 Deployment 名。desired 为空时只出 delete。\n二、schedule(pod, nodes, now) 返回 { node, ready, reason }。先按 nodeSelector 逐键比对 labels、allocatable 减 used 不小于 requests、NoSchedule 污点必须有同 key 同 effect 的 toleration 三条过滤；多节点取 cpu 余量最大、并列取名字小；全被过滤时 node 为 null、reason 'unschedulable'。ready：启动期没过为 false/'starting'，liveness.fails 达阈值（缺省 3）为 'restart'，readiness.failing 为 'not-ready'，否则 true/'ok'。\n三、rollout(deploy, opts) 返回 { maxSurge, maxUnavailable, healthy, rollbackTo, hpaReplicas }。maxSurge/maxUnavailable 支持数字与 '25%'，百分比按 replicas 算、surge 向上取整、unavailable 向下取整。healthy 需 ready >= replicas - maxUnavailable 且 total - replicas <= maxSurge；failed 且不健康时 rollbackTo 为 revision - 1、否则 null；metrics 存在时 hpaReplicas 为 ceil(replicas * cpu / target) 夹在 min、max 间，否则 null。",
+    "start": "function reconcile(desired, actual, pods) {\n  // 先给每个对象一个稳定的键，才有「多了谁、少了谁、谁变了」。\n  // Service 挑到哪些 Pod、Ingress 的规则怎么变成路由，各靠哪个字段。\n  return { create: [], delete: [], patch: [], endpoints: [], routes: [], rebuild: [] }\n}\n\nfunction schedule(pod, nodes, now) {\n  // 先过三道筛：标签、资源余量、污点。\n  // 多个节点都行时用哪个排第一；探针各有各的失败含义。\n}\n\nfunction rollout(deploy, opts) {\n  // 百分比和数字两种写法先折算成个数，再判这次发布健不健康。\n  // 回滚目标、水平扩容后的副本数各从哪个字段来。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "调出对象差异",
+      "short": "调和",
+      "summary": "按对象键对比期望与实际，分出新建、删除、改哪些；再把 Service 的端点和 Ingress 的路由派生出来。",
+      "nodes": ["cs.devops.k8s.arch-object", "cs.devops.k8s.network-config"],
+      "steps": [
+        "先定对象键：kind 加名字，缺 kind 也算不同对象",
+        "逐对象比较 spec，值变了才进 patch，diff 只留顶层字段",
+        "让 Service 按 selector 从 pods 挑就绪端点，让 Ingress 按规则展开路由"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "Pod 落哪个节点",
+      "short": "调度",
+      "summary": "先按标签、资源余量和污点筛掉节点，再按余量挑一个；最后用三类探针算出它到底就绪没有。",
+      "nodes": ["cs.devops.k8s.schedule-probe"],
+      "steps": [
+        "把 nodeSelector、requests、taints 三条过滤写成三段，缺一不可",
+        "并列时比较 cpu 余量，再比较节点名字",
+        "探针分别对应启动中、重启、未就绪，ready 与 reason 要对得上"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "发布健不健康",
+      "short": "发布",
+      "summary": "把百分比和数字两种策略换算成允许的超出与不足个数，判断当前副本状态是否健康，并给出回滚目标与扩容结果。",
+      "nodes": ["cs.devops.k8s.release-ops"],
+      "steps": [
+        "先把 maxSurge 和 maxUnavailable 统一折算成副本个数",
+        "用 ready、total、replicas 三个量判断健康，别只看 ready",
+        "失败且不健康才回滚到上一版；metrics 在时才算扩容目标"
+      ]
+    }
+  ]
+}

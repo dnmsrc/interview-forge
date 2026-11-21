@@ -1,0 +1,56 @@
+{
+  "id": "cs-devops-docker",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写容器运行时",
+  "source": "Docker 容器：镜像分层、namespace/cgroup 隔离与网络卷",
+  "tagline": "一份 Dockerfile 拆成缓存层，再算出容器的隔离、限额与网络挂载。",
+  "difficulty": 4,
+  "stacks": ["devops"],
+  "topics": ["docker"],
+  "coach": {
+    "entry": "buildImage",
+    "signature": "buildImage(text, previous) · isolationPlan(spec) · runtimeSpec(spec)",
+    "brief": "写容器内核的三段：Dockerfile 切成镜像层、容器隔离与限额、网络与卷的运行时参数。",
+    "goal": "一、buildImage(text, previous) 返回 { instructions, stages, layers, firstMiss }。instructions 为 [{ cmd, args }]：cmd 大写、注释行与空行丢弃、行尾反斜杠的续行合并（'RUN a\\n  && b' 得 args 'a && b'）。只有 FROM/RUN/COPY/ADD 进 layers，从 1 编号 { index, cmd, args, key, hit }，key 只要求同内容相同。hit 当且仅当同 index 的 previous 层文本相同且前一层也 hit；previous 为 [] 时全 false；firstMiss 是首个 false 的 index、全命中为 null。stages 按 FROM 切分（{ name, layers }，name 取 AS 别名），只有末个 stage 进最终镜像。\n二、isolationPlan(spec) 返回 { namespaces, hostShared, cgroup: { cpuQuota, memLimitBytes }, issues }，spec 为 { pid, net, rootfs, cpu, mem }。pid 私有才有 'pid'，net 为 host 时无 'net'，mnt/ipc/uts 恒在。cpu 0.5 得 50000（周期 100000），mem '1g' 得 1073741824、'512k' 得 524288。issues 记 'mutable-rootfs'（rootfs 为 rw）与 'no-cpu-limit'（cpu 缺失或 0）。\n三、runtimeSpec(spec) 返回 { ip, published, mounts, issues }，spec 为 { net, ports: [[8080, 80]], mounts }。bridge 得 '172.17.0.2' 与 ['8080:80']，host 得 '127.0.0.1'、published 空、issues 含 'ports-ignored'，none 的 ip 为 null。mounts 规范化为 { source, target, mode }（ro 为 true 即 'ro'），bind 的 source 须绝对路径、target 须以 / 开头、volume 名限小写字母数字连字符，违规记 'bad-source' 并保留该项；空 mounts 得 []。",
+    "start": "function buildImage(text, previous) {\n  // 先想清楚一行 Dockerfile 拆成哪几段，注释、续行、带 AS 的 FROM 各落在哪。\n  // 层的缓存是链式的：前一层没命中，后面内容一样也不再算命中。\n  return { instructions: [], stages: [], layers: [], firstMiss: null }\n}\n\nfunction isolationPlan(spec) {\n  // 哪些隔离项要独立、哪些能跟宿主共用，判断依据是 spec 的哪个字段。\n  // CPU 的配额和内存的字节各跟 100000、多少进制有关。\n}\n\nfunction runtimeSpec(spec) {\n  // 三种网络模式各能拿到什么地址、端口映射还算不算数。\n  // 卷的来源有几种写法，哪种写法该被挡住。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先拆镜像层",
+      "short": "分层",
+      "summary": "把 Dockerfile 读成指令序列，再按 FROM/RUN/COPY/ADD 切层，算出缓存从哪一层开始失效。",
+      "nodes": ["cs.devops.docker.image-dockerfile"],
+      "steps": [
+        "先做指令解析：去掉注释、合并续行、统一大写指令名",
+        "只把 FROM/RUN/COPY/ADD 记成层，其余指令留在 instructions 里",
+        "顺着层链判缓存：同内容且前一层命中才算命中，别只看自己这一层"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "划开隔离与限额",
+      "short": "隔离",
+      "summary": "按 spec 决定哪些 namespace 新建、哪些与宿主共享，再把 cpu 与 mem 换算成 cgroup 的配额和字节。",
+      "nodes": ["cs.devops.docker.namespace-cgroup"],
+      "steps": [
+        "操作符是 pid、net、rootfs 三个字段，分别决定 pid、net 和挂载点是否独立",
+        "cpu 按 100000 周期折算配额，mem 按 1024 逐级换算成字节",
+        "把 rootfs 可写、没给 cpu 限额这两类问题记进 issues"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "网络和卷定下来",
+      "short": "网络卷",
+      "summary": "三种网络模式各给出地址与端口映射结果，再规范化挂载项并挡住非法来源。",
+      "nodes": ["cs.devops.docker.network-volume"],
+      "steps": [
+        "先分三支：bridge 分地址、host 共享宿主、none 断网",
+        "host 模式下把端口映射记成问题而不是悄悄忽略",
+        "校验卷来源：bind 要绝对路径、volume 要合法卷名，违规的保留但打标"
+      ]
+    }
+  ]
+}

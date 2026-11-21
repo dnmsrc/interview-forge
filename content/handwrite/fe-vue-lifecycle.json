@@ -1,0 +1,83 @@
+{
+  "id": "fe-vue-lifecycle",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写生命周期时序",
+  "source": "Vue 3 组件生命周期与 KeepAlive（挂载时序、缓存复用）",
+  "tagline": "挂上、更新、卸掉各在什么时候喊一声；被缓存下来的组件再回来时，只喊一半。",
+  "difficulty": 3,
+  "stacks": [
+    "vue"
+  ],
+  "topics": [
+    "lifecycle"
+  ],
+  "coach": {
+    "entry": "createApp",
+    "signature": "createApp(def) · createKeepAlive(cfg)",
+    "brief": "写一棵组件树的生命周期执行器，外加一个 KeepAlive 缓存：谁的钩子先跑、缓存命中后还差哪一步。",
+    "goal": "createApp(def)：def 是组件树 { name, onBeforeMount, onMounted, onBeforeUpdate, onUpdated, onBeforeUnmount, onUnmounted, children }，返回 { mount(), update(), unmount() }，钩子统一往一个数组 push 名字。\nmount()：父 onBeforeMount → 子递归完整挂载 → 父 onMounted，A 带子 B 得 ['A beforeMount', 'B beforeMount', 'B mounted', 'A mounted']；update()：父 onBeforeUpdate → 子 onBeforeUpdate → 子 onUpdated → 父 onUpdated，调两次追加一轮；unmount()：父 onBeforeUnmount → 子 onBeforeUnmount → 子 onUnmounted → 父 onUnmounted。\ncreateKeepAlive(cfg)（include 是允许缓存的名字数组，空或没传算全缓存；max 缺省 Infinity；onCreate / onActivate / onDeactivate 三个回调）返回 { enter(name, build), leave(name), cachedNames(), cacheSize() }：enter 时 name 不在 include 就 build 返回、不缓存不回调，已缓存返回同一个实例（===）只调 onActivate，没缓存 build 一次入缓存并先 onCreate 再 onActivate；leave(name) 调 onDeactivate 但实例仍留在缓存；超过 max 淘汰最久没被访问的那个并调 onDeactivate，cachedNames() 按访问先后从旧到新。\n样例：include ['list','detail']、max 2，build 每次计数加一：第一次 enter('list') 后 builds 1、onCreate 与 onActivate 各一次、cacheSize 1；第二次 enter('list') builds 仍 1 且同一对象；leave('list') 后 cacheSize 仍 1；enter('other') 不进缓存；include ['a','b','c']、max 2 依次 enter a、b、c 时淘汰 a。",
+    "start": "function createApp(def) {\n  // 先想：一棵组件树挂上去，是先喊父还是先喊子。\n  // 再想：卸载的顺序为什么和挂载是反着来的。\n  return {\n    mount() {\n    },\n    update() {\n    },\n    unmount() {\n    }\n  }\n}\n\nfunction createKeepAlive(cfg) {\n  // 先想：缓存表里存的是什么，凭什么判断「它又回来了」。\n  // 再想：满了以后淘汰谁、淘汰时该喊哪一声。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "挂上时的次序",
+      "short": "挂载",
+      "summary": "父的 onBeforeMount 先走，子组件整套挂完后才轮到父的 onMounted：进和出的方向是反的。",
+      "nodes": [
+        "fe.vue.lifecycle.mount-unmount"
+      ],
+      "steps": [
+        "先给父跑 onBeforeMount，再递归处理 children",
+        "子组件的 onMounted 在它自己的子树挂完之后、父 onMounted 之前跑",
+        "验证 A 带 B 时日志是 A beforeMount、B beforeMount、B mounted、A mounted"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "更新与卸载的次序",
+      "short": "卸载",
+      "summary": "更新是父先进、子后出；卸载是父先出、子先进：三套时序各记清楚。",
+      "nodes": [
+        "fe.vue.lifecycle.mount-unmount"
+      ],
+      "steps": [
+        "update 里父 onBeforeUpdate 先跑，返回时补父 onUpdated",
+        "unmount 里父 onBeforeUnmount 先跑，子全部卸完再跑父 onUnmounted",
+        "连续调两次 update，日志按轮次追加",
+        "验证卸载时子组件的 onUnmounted 比父早一步"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "缓存起来别销毁",
+      "short": "缓存",
+      "summary": "命中缓存就直接拿回同一个实例，不重建；首次进缓存先 onCreate 再 onActivate，切走只 deactivate。",
+      "nodes": [
+        "fe.vue.lifecycle.keepalive"
+      ],
+      "steps": [
+        "用名字当键维护一张缓存表",
+        "没缓存就 build 一次并登记，已有就直接返回",
+        "首次进缓存调 onCreate + onActivate，命中只调 onActivate",
+        "leave 只调 onDeactivate，别把实例从缓存里删掉"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "白名单与容量",
+      "short": "淘汰",
+      "summary": "include 决定谁配被缓存，max 决定缓存满时淘汰最久没露面的那一个。",
+      "nodes": [
+        "fe.vue.lifecycle.keepalive"
+      ],
+      "steps": [
+        "include 非空时先判名字在不在名单里",
+        "不在名单的直接 build 返回，不进缓存",
+        "超过 max 时按最近访问时间淘汰最旧的一个",
+        "淘汰时对它调 onDeactivate，再更新缓存顺序"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "id": "fe-eco-desktop",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写桌面能力网关",
+  "source": "Tauri 2 能力权限清单与系统 WebView",
+  "tagline": "照窗口的权限清单放行命令，再按平台回答它跑在哪个系统 WebView 上。",
+  "difficulty": 3,
+  "stacks": ["eco"],
+  "topics": ["desktop"],
+  "coach": {
+    "entry": "checkCommand",
+    "signature": "checkCommand(caps, req) · webviewOf(platform) · chooseRuntime(need)",
+    "brief": "写一个桌面端能力网关：按窗口权限清单放行命令、查平台自带的 WebView、给需求挑容器。",
+    "goal": "checkCommand(caps, req)：caps 是 [{ window, permission, scope? }]，req 是 { window, cmd, path }，返回 { allow, reason? }。窗口不在 caps 里得 { allow:false, reason:'no-window' }；该窗口没有 permission 等于 cmd 的条目得 'no-permission'；条目带 scope 且 path 不以任何一条去掉结尾 '**' 的前缀开头得 'out-of-scope'；没有 scope 就视为整个窗口可用。样例：caps 只有 {window:'main', permission:'fs:read', scope:['$APP/data/**']} 时，path '$APP/data/a.txt' 得 allow:true，'$APP/etc/passwd' 得 out-of-scope，req.window 'tray' 得 no-window，cmd 'fs:write' 得 no-permission。\nwebviewOf(platform)：windows 得 { engine:'WebView2' }，windows7 得 { engine:'WebView2', issue:'bootstrapper' }，macos 与 ios 得 { engine:'WKWebView' }，linux 得 { engine:'WebKitGTK', issue:'version-skew' }，android 得 { engine:'AndroidWebView' }，其他平台得 { engine:null }。\nchooseRuntime(need)：need 是 { consistentRendering, reuseNodeModules, mobile, sizeSensitive }。consistentRendering 或 reuseNodeModules 为真得 'electron'；否则 mobile 或 sizeSensitive 为真得 'tauri'；都没命中得 'electron'。样例：{ mobile:true } 得 'tauri'，{ consistentRendering:true, sizeSensitive:true } 得 'electron'。",
+    "start": "function checkCommand(caps, req) {\n  // 先想：一次调用该按哪个窗口、哪条 permission 去对。\n  // 再想：权限有了，路径还要不要再过一遍允许范围。\n}\n\nfunction webviewOf(platform) {\n  // 每个平台自带的是哪个 WebView，哪几个平台会额外给你埋一个坑。\n}\n\nfunction chooseRuntime(need) {\n  // 先想：哪些需求只有 Electron 接得住。\n  // 再想：哪些需求换到 Tauri 才划算。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "按清单放行命令",
+      "short": "权限",
+      "summary": "先按窗口和命令名找到权限条目，再看过路径范围；三种拒绝原因各自对应哪一步没对上。",
+      "nodes": ["fe.eco.desktop.tauri"],
+      "steps": [
+        "先按 req.window 过滤权限条目，找不到直接拒并报 no-window",
+        "再按 cmd 找 permission 完全相等的那一条",
+        "带 scope 的条目把 path 跟每个前缀比一遍，落在里面才放行"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "WebView 边界",
+      "short": "选型",
+      "summary": "说清每个平台自带哪个 WebView、哪两个平台会额外出问题，再按需求在 Electron 与 Tauri 之间取舍。",
+      "nodes": ["fe.eco.desktop.tauri"],
+      "steps": [
+        "先把五个平台的 engine 值列全，linux 与 windows7 单独记坑",
+        "再按一致性与 Node 生态优先判 Electron",
+        "最后把移动端与体积敏感的需求让给 Tauri"
+      ]
+    }
+  ]
+}

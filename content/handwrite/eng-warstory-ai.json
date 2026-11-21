@@ -1,0 +1,56 @@
+{
+  "id": "eng-warstory-ai",
+  "version": 3,
+  "domain": "eng",
+  "title": "手写大模型护栏",
+  "source": "AI 应用事故：上下文窗口超限治理与幻觉门禁",
+  "tagline": "上下文塞不下就按优先级裁，答案没出处就拦在上线之前。",
+  "difficulty": 3,
+  "stacks": ["ai"],
+  "topics": ["ai-warstory"],
+  "coach": {
+    "entry": "fitWindow",
+    "signature": "fitWindow(messages, budget) · trustGate(claims, evidence, cfg)",
+    "brief": "写上下文裁剪和可信度门禁两个入口。",
+    "goal": "fitWindow(messages, budget)：消息带 role、content 与可选的 pin，每条 token 数按内容长度除 4 向上取整，budget 是总量上限。system 消息永远留，pin 为真的也优先留，其余从最老的开始丢，直到总量不超预算。返回 kept、dropped、tokens，kept 保持原顺序。全是 system 或 pin 时即使超预算也原样保留、dropped 为 0；messages 为空时 kept 为空数组、tokens 为 0。一条 40 字符的消息算 10 个 token。\n\ntrustGate(claims, evidence, cfg)：主张带 id、文本与引用列表，证据带 id 与文本，cfg 带最少重合词数与允许的不支撑条数。支撑度是主张引用的证据里、与主张文本共享词数达到下限的条数，支撑度为 0 记不支撑。返回 passed、unsupported、score：unsupported 按主张顺序收 id；score 是 1 减不支撑条数除以主张条数，保留三位小数；passed 表示不支撑条数不超允许值。主张为空时 score 为 1、passed 为 true。",
+    "start": "function fitWindow(messages, budget) {\n  // 一段上下文里哪几条绝对不能动，剩下的按什么顺序砍。\n  // 换算 token 的口径要统一，不然后面对不上账。\n}\n\nfunction trustGate(claims, evidence, cfg) {\n  // 一条结论凭什么算有出处，引用对不上时怎么记。\n  // 门槛卡在比例上，还是卡在绝对条数上。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先算清 token",
+      "short": "预算",
+      "summary": "按统一口径把每条消息折算成 token，超预算之前先知道差多少。",
+      "nodes": ["eng.warstory.ai.context-overflow"],
+      "steps": [
+        "先写一个换算口径，全篇只用这一个，别处不许另算",
+        "把总量与上限做差，差值为正才进入裁剪",
+        "验证：一条 40 字符的消息必须折成 10 个 token"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "裁也要有先后",
+      "short": "裁剪",
+      "summary": "固定消息不动，从最老的开始丢，宁可少给历史也不动系统提示。",
+      "nodes": ["eng.warstory.ai.context-overflow"],
+      "steps": [
+        "先把 system 与 pin 的挑出来算进底数，剩多少再分给普通消息",
+        "从队头删，删一条减一次总量，直到不超预算",
+        "验证：预算只够系统提示加最后一条时，kept 只有这两条"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "没出处不许上线",
+      "short": "门禁",
+      "summary": "逐条主张回去核对引用，算不支撑比例，超过门槛整批拦下。",
+      "nodes": ["eng.warstory.ai.hallucination"],
+      "steps": [
+        "按词而不是按字符比重合，避免长词凑出假支撑",
+        "引用指向不存在的证据直接算不支撑，不要跳过",
+        "验证：三条主张里一条没支撑时 score 为 0.667"
+      ]
+    }
+  ]
+}

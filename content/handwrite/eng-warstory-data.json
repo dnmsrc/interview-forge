@@ -1,0 +1,68 @@
+{
+  "id": "eng-warstory-data",
+  "version": 3,
+  "domain": "eng",
+  "title": "手写数据层取证",
+  "source": "数据与缓存事故：深分页、缓存三兄弟、消息积压与分布式锁失效",
+  "tagline": "把深分页的代价算出来，分辨三种缓存失效，再核对锁有没有被抢走。",
+  "difficulty": 4,
+  "stacks": ["data"],
+  "topics": ["data-warstory"],
+  "coach": {
+    "entry": "planPage",
+    "signature": "planPage(cfg) · guard(events) · drainPlan(cfg)",
+    "brief": "写深分页代价、缓存与锁取证、积压追平三个入口。",
+    "goal": "planPage(cfg)：cfg 带表名、主键、offset、limit、mode 与 lastId。offset 模式 sql 拼成按主键排序加 LIMIT 与 OFFSET，扫描行数是 offset 加 limit；keyset 模式 sql 带上主键大于 lastId 的条件，扫描行数是 limit。返回 sql 与 scanned，offset 为 0 时两种模式扫描行数都等于 limit。\n\nguard(events)：事件按时间顺序给出 t、key、owner、now，t 取 miss、hit、lock、renew。同一 key 连续 miss 三次判穿透；相邻两次 miss 间隔不到 1000 毫秒且累计五次判击穿；同一秒 miss 的不同 key 达到十个判雪崩；出现 hit 时对应计数归零。锁部分：owner 抢到锁后超过 ttl 没有 renew，下一个 owner 接手后旧 owner 再来写，记进 staleWriters。返回 penetration、breakdown、avalanche、staleWriters：penetration 是 key 数组按字典序，中间两个是布尔，staleWriters 是 owner 数组。\n\ndrainPlan(cfg)：cfg 带积压条数、单消费者每秒条数、生产速率、消费者数与消费者上限。净消化速率是消费者乘单消费者速率再减生产速率；不大于 0 时 status 为 diverging、清空时间为 null。目标消费者数是生产速率一点五倍除以单消费者速率向上取整，超过上限时按上限给并把 status 置 capped。返回 status、minutesToClear、targetConsumers，清空时间按积压除净速率再除 60 向上取整，单位是分钟。",
+    "start": "function planPage(cfg) {\n  // 翻到后面几页时数据库实际走了多少行，代价从哪来。\n  // 换成记住上一页最后一条，条件该怎么写。\n}\n\nfunction guard(events) {\n  // 三种失效看着都像命中率掉，各自的特征是什么。\n  // 锁过期了但活没干完，怎么发现有人插队。\n}\n\nfunction drainPlan(cfg) {\n  // 消费追不追得上，先看净速率是正还是负。\n  // 要加几个消费者才稳，加过头又卡在哪。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "翻到第一万页",
+      "short": "分页",
+      "summary": "两种翻页写法各自扫描多少行，把代价直接写进返回值里对比。",
+      "nodes": ["eng.warstory.data.deep-pagination"],
+      "steps": [
+        "先按 mode 分出两条拼 sql 的分支，别混用同一个模板",
+        "扫描行数跟着分支各算一遍，别只返回 sql",
+        "验证：offset 为 10000、limit 为 20 时 offset 模式扫描行数是 10020"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "三种失效分得清",
+      "short": "缓存",
+      "summary": "连续空查、集中失效、同一秒大批不同 key 失踪，特征不同，处置办法也不同。",
+      "nodes": ["eng.warstory.data.cache-trio"],
+      "steps": [
+        "按 key 各留一个计数器，命中就清零，别全局共用一个",
+        "击穿要看相邻两次的时间差，雪崩看同一秒的 key 种类数",
+        "验证：连续 miss 四个不同 key 时 penetration 必须为空"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "锁被谁续走了",
+      "short": "锁",
+      "summary": "过期未续期的锁会被别人接手，旧持有者再来写就是超卖的源头。",
+      "nodes": ["eng.warstory.data.lock-fail"],
+      "steps": [
+        "记住每个 owner 拿锁的时刻，续期时校验还是不是它",
+        "换手之后旧 owner 的写操作单独归档，别只记最后一次",
+        "验证：ttl 之后旧 owner 再 renew 不能成功"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "积压追得平吗",
+      "short": "积压",
+      "summary": "先算净消化速率，为负就加消费者，加过头又会撞上限。",
+      "nodes": ["eng.warstory.data.mq-backlog"],
+      "steps": [
+        "净速率先算出来，是负数就直接给 diverging",
+        "目标消费者数按一点五倍余量倒推，再与上限取小",
+        "验证：生产 100 条每秒、单消费者 10 条每秒时需要 15 个消费者"
+      ]
+    }
+  ]
+}

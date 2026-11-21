@@ -1,0 +1,80 @@
+{
+  "id": "fe-js-scope",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写作用域与闭包",
+  "source": "JavaScript 作用域链、变量提升与闭包",
+  "tagline": "让声明按提升和死区的规矩生效，再让闭包把创建时的变量一起带走。",
+  "difficulty": 3,
+  "stacks": [
+    "js"
+  ],
+  "topics": [
+    "scope"
+  ],
+  "coach": {
+    "entry": "runBlock",
+    "signature": "runBlock(stmts) · makeCounter(start) · loopFns(n)",
+    "brief": "手写一个小作用域执行器，再写两段闭包：一个私有计数器、一组各自记住下标的函数。",
+    "goal": "runBlock(stmts)：每条是 { op:'declare', kind:'var'|'let'|'const', name, value }、{ op:'assign', name, value } 或 { op:'read', name }，按顺序执行，返回 { values: 最终值表, reads: 每次 read 的结果 }。var 提升：声明之前 read 得 undefined；let/const 声明之前 read 记字符串 '!TDZ'；读未声明的名字记 '!ReferenceError'；const 再 assign 记 '!TypeError' 且值不变；var 重复 declare 不报错、后值覆盖；values 里留下每个名字最终的值，失败的那次赋值不能改动它。样例：[{op:'read',name:'a'},{op:'declare',kind:'var',name:'a',value:1}] 的 reads 为 [undefined, 1]。\nmakeCounter(start)：返回 { inc(step), dec(step), get() }，step 缺省 1，计数状态私有；两个计数器的状态互不影响；makeCounter(0) 后 inc(5) 再 get() 得 5。\nloopFns(n)：返回长度 n 的函数数组，第 i 个函数调用返回它创建时的下标 i；loopFns(0) 返回 []；n=3 时三个函数分别返回 0、1、2；这些函数和计数器都把变量留在各自的作用域里，互不串味。",
+    "start": "function runBlock(stmts) {\n  // 声明还没执行时，哪些名字已经存在、存在的是什么值。\n  // var 与 let/const 的差别体现在读、写、重复声明哪几处。\n}\n\nfunction makeCounter(start) {\n  // 状态放哪才不会被外面改到；返回的几个方法凭什么共享它。\n}\n\nfunction loopFns(n) {\n  // 循环变量在每轮里是不是同一个；函数记住的是值还是位置。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "提升与暂时性死区",
+      "short": "提升",
+      "summary": "同一次执行里 var 与 let 在声明前后的读法不一样：一个已经是 undefined，一个还在死区。",
+      "nodes": [
+        "fe.js.scope.hoisting"
+      ],
+      "steps": [
+        "先扫一遍声明，把名字登记下来再说值",
+        "让 var 先占成 undefined，let/const 只登记名字",
+        "读的时候先判名字在不在、值有没有就绪"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "读写与重复声明",
+      "short": "读写",
+      "summary": "赋值与读都按名字找绑定：未声明、const 再写、var 重复声明各自给出确定结果。",
+      "nodes": [
+        "fe.js.scope.hoisting"
+      ],
+      "steps": [
+        "把 assign 与 read 分别写成两个分支",
+        "写 const 第二次时记录错误码，别把值改掉",
+        "验证：var 声明两次保留最后一次的值"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "闭包存住状态",
+      "short": "闭包",
+      "summary": "计数器把状态关在函数作用域里，返回的 inc/dec/get 共用同一份，外部拿不到也改不了。",
+      "nodes": [
+        "fe.js.scope.closure"
+      ],
+      "steps": [
+        "把计数变量声明在工厂函数里，让返回的方法都引用它",
+        "让 inc 与 dec 接受 step，缺省按 1 算",
+        "验证：两个计数器各数各的"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "循环里各记各的",
+      "short": "捕获",
+      "summary": "循环里创建的函数要记住自己那一轮的下标，不能到最后全指向同一个变量。",
+      "nodes": [
+        "fe.js.scope.closure"
+      ],
+      "steps": [
+        "先写 var 版本，观察为什么最后都返回 n",
+        "再让每一轮拥有独立的绑定",
+        "验证：n=0 返回空数组，n=3 返回 0、1、2"
+      ]
+    }
+  ]
+}

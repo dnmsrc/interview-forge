@@ -1,0 +1,80 @@
+{
+  "id": "fe-css-layout",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写布局引擎",
+  "source": "CSS Flex/Grid 布局与 position 定位",
+  "tagline": "算 flex 主轴分配、定位基准，再用 fr 排出网格列宽与坐标。",
+  "difficulty": 4,
+  "stacks": [
+    "css"
+  ],
+  "topics": [
+    "layout"
+  ],
+  "coach": {
+    "entry": "flexLayout",
+    "signature": "flexLayout(container, items) · resolvePosition(style, ctx) · gridLayout(cfg)",
+    "brief": "写布局解算的三个零件：主轴空间怎么分、定位元素相对谁算坐标、网格列宽与摆放怎么定。",
+    "goal": "一、flexLayout(container, items)：container 是 { width, gap, justify }，gap 默认 0，justify 取 'flex-start'、'center'、'space-between' 之一且默认前者；items 是 [{ id, basis, grow }]，grow 默认 0。固定占用为 basis 之和加 gap 乘 (项数-1)，剩余空间为容器宽减固定占用。剩余空间大于 0 且 grow 之和大于 0 时，每个 grow 大于 0 的项先加 floor(剩余空间 * grow / grow 之和)，余数按 items 顺序每项补 1；起点从 0 开始，justify 不生效。没有 grow 分空间时按 justify：flex-start 起点 0；center 起点 floor(剩余空间 / 2)；space-between 在项数大于 1 且剩余空间大于 0 时，相邻间距额外加 floor(剩余空间 / (项数-1))。剩余空间小于 0 不压缩，各项保持 basis 依次排列、允许溢出。返回 [{ id, x, width }] 按 items 原顺序，空数组返回 []。\n二、resolvePosition(style, ctx)：style 是 { position, top, left, zIndex }，ctx 是 { normalFlow, containingBlock, viewport, scrollTop }。返回 { x, y, zIndex }。static 用 normalFlow，zIndex 恒为 0 且忽略传入值；relative 用 normalFlow 加 top/left；absolute 用 containingBlock 的左上角加 top/left，缺失的方向回到 normalFlow；fixed 用 left、top 直接对视口算、缺省 0，且不受 scrollTop 影响；sticky 的 y 取 normalFlow.y 与 scrollTop + top 中的较大者，x 为 normalFlow.x + left。除 static 外 zIndex 取传入值，缺失按 0。\n三、gridLayout(cfg)：cfg 是 { width, columns, gap, items }，columns 是空格分隔的 px 与 fr 轨道串。先扣固定轨道总宽，剩余空间为 width 减固定总宽再减 gap 乘 (列数-1)；fr 每份取 floor(剩余空间 / 总份数)，余数按列顺序给前几个 fr 列各补 1；剩余空间为负时 fr 列宽取 0。items 按行优先填充，row 为 floor(i / 列数)、col 为 i % 列数，x 为该列之前所有列宽与 gap 之和。返回 [{ id, row, col, x, width }]，空数组返回 []。",
+    "start": "function flexLayout(container, items) {\n  // 容器里还剩多少空间？这些空间按什么比例分给谁。\n  // 分不尽的零头怎么处理；没得分的时侯对齐方式才起作用。\n}\n\nfunction resolvePosition(style, ctx) {\n  // 五种 position 各自以谁的左上角为原点，滚动对谁没影响。\n}\n\nfunction gridLayout(cfg) {\n  // 先算列宽再摆元素：固定列先扣，fr 分剩下的。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "剩余空间怎么分",
+      "short": "主轴",
+      "summary": "先扣掉 basis 与 gap 得到剩余空间，再按 grow 比例分给各项，除不尽的余数逐项补。",
+      "nodes": [
+        "fe.css.layout.flex"
+      ],
+      "steps": [
+        "先算固定占用：basis 之和加 gap 乘间隔数",
+        "按 grow 占比向下取整分剩余空间",
+        "补余数：按顺序每项补 1 直到补完"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "居中与两端对齐",
+      "short": "对齐",
+      "summary": "没有 grow 吃掉空间时，才由 justify 决定起点和额外间距，三种取值各有一种起点。",
+      "nodes": [
+        "fe.css.layout.flex"
+      ],
+      "steps": [
+        "判断是否有 grow 真正分到了空间",
+        "算 center 起点：剩余空间的一半取整",
+        "把剩余空间摊到 space-between 的相邻间隔上"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "绝对定位靠谁算",
+      "short": "定位",
+      "summary": "五种 position 各有自己的参照：正常流、最近定位祖先、视口，滚动只影响其中一部分。",
+      "nodes": [
+        "fe.css.layout.position"
+      ],
+      "steps": [
+        "让 static 忽略 zIndex，其余按传入值取",
+        "让 absolute 用 containingBlock、fixed 用视口且不看 scrollTop",
+        "让 sticky 在 normalFlow 与 scrollTop + top 之间取大者"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "fr 和固定列怎么排",
+      "short": "网格",
+      "summary": "解析列模板算出每列宽，再按行优先把元素摆进网格并给出坐标。",
+      "nodes": [
+        "fe.css.layout.grid"
+      ],
+      "steps": [
+        "先累加 px 轨道与 gap，得到可供 fr 分配的空间",
+        "给 fr 每份取整后，把余数按列顺序补上",
+        "按 row = 下标 / 列数、col = 下标 % 列数 摆放"
+      ]
+    }
+  ]
+}

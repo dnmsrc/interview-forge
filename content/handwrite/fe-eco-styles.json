@@ -1,0 +1,56 @@
+{
+  "id": "fe-eco-styles",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写原子化样式",
+  "source": "Tailwind CSS v4 JIT 与设计令牌",
+  "tagline": "从源码里扫出类名、按设计令牌生成声明，再把互相冲突的工具类合并掉。",
+  "difficulty": 3,
+  "stacks": ["eco"],
+  "topics": ["styles"],
+  "coach": {
+    "entry": "scanCandidates",
+    "signature": "scanCandidates(sources) · generateCSS(classes, theme) · mergeClasses(list)",
+    "brief": "写一套原子化 CSS 的内核：扫源码出候选类、查令牌出声明、合并冲突的工具类。",
+    "goal": "scanCandidates(sources)：sources 是文件内容字符串数组，只认 class=\"…\" 里的内容，按空白切成类名，跨文件按首次出现顺序去重。含 '${' 的类名不算候选，单独收进 unresolved。返回 { candidates, unresolved }。样例：['<div class=\"p-4 hover:bg-red\"></div>', '<span class=\"bg-${c} text-sm\"></span>'] 得 candidates ['p-4','hover:bg-red','text-sm']、unresolved ['bg-${c}']；没有 class 属性时两个数组都为空。\ngenerateCSS(classes, theme)：theme 有 spacing、fontSize、colors 三张表。返回数组，每项 { cls, variant, decls }，按输入顺序、只收认得的类，variant 取 'hover'|'md'|null。认这些写法：p-4 得 padding 取 spacing['4']，px-2 得 padding-left 与 padding-right，py-2 得 padding-top 与 padding-bottom，m-4 同理出 margin，bg-red 得 background-color 取 colors.red，text-sm 得 font-size 取 fontSize.sm。样例：spacing 为 {'2':'0.5rem','4':'1rem'}、colors.red 为 '#ef4444' 时，generateCSS(['p-4','hover:bg-red','nope'], theme) 得 [{cls:'p-4',variant:null,decls:{padding:'1rem'}},{cls:'hover:bg-red',variant:'hover',decls:{'background-color':'#ef4444'}}]。\nmergeClasses(list)：只在同组内互斥，后面的类覆盖前面的。组：padding（p 覆盖 px、py、pt、pr、pb、pl；px 覆盖 pl、pr；py 覆盖 pt、pb）、margin（同构）、bg-* 一组、text-* 一组。返回留下来的类，按各自最后一次出现的顺序。样例：['p-2','px-4'] 两个都留（px 只盖左右，p 的上下还在），['px-4','p-2'] 得 ['p-2']，['px-2','py-4'] 两个都留，['text-sm','bg-red'] 两个都留，['bg-red','bg-blue'] 得 ['bg-blue']，空数组得空数组。",
+    "start": "function scanCandidates(sources) {\n  // 先想：一段文件内容里，哪些字符之间才是类名。\n  // 再想：哪种类名是构建期拼不出来、必须单独记下来的。\n}\n\nfunction generateCSS(classes, theme) {\n  // 先想：一个工具类名怎么拆成「前缀 + 取值」，取值到哪张令牌表里找。\n  // 再想：变体前缀跟工具类本身要不要分开记。\n}\n\nfunction mergeClasses(list) {\n  // 先想：哪些类会互相覆盖，谁覆盖谁。\n  // 再想：覆盖关系是只看最后出现的那个，还是整串都要顺序扫一遍。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "扫出候选类名",
+      "short": "扫描",
+      "summary": "只从 class 属性里取类名，按空白切开；带模板插值的类名扫不出来，要单独收进 unresolved。",
+      "nodes": ["fe.eco.styles.tailwind"],
+      "steps": [
+        "先按 class=\" 找到属性值的起止位置",
+        "把属性值按空白切成一个个类名",
+        "含 '${' 的扔进 unresolved，其余按首次顺序去重"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "按令牌生成声明",
+      "short": "令牌",
+      "summary": "把工具类拆成前缀与取值，查 spacing / fontSize / colors 三张表，变体前缀单独记字段。",
+      "nodes": ["fe.eco.styles.tailwind"],
+      "steps": [
+        "先认 padding 与 margin 六个前缀，各自落到哪些 CSS 属性",
+        "再认 bg 与 text，分别查 colors 与 fontSize",
+        "认不出来的类直接跳过，不要塞空声明"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "合并冲突的类",
+      "short": "合并",
+      "summary": "同组工具类只留最后一个，宽的覆盖窄的：p 盖 px，px 盖 pl；不同组的类各留各的。",
+      "nodes": ["fe.eco.styles.tailwind"],
+      "steps": [
+        "先给每个类标出它属于哪一组、覆盖范围多大",
+        "顺序扫一遍，后面的类把前面被它覆盖的类标掉",
+        "按留下来的类最后一次出现的顺序输出"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "id": "be-java-dsa-algorithms",
+  "version": 3,
+  "domain": "be",
+  "title": "手写堆排与滑窗",
+  "source": "JDK PriorityQueue、TimSort 与滑动窗口套路",
+  "tagline": "堆化后弹出前 k 大、多键稳定排序，再用滑窗找最短覆盖子串。",
+  "difficulty": 4,
+  "stacks": ["java"],
+  "topics": ["dsa"],
+  "coach": {
+    "entry": "heapTopK",
+    "signature": "heapTopK(values, k) · sortRecords(records, keys) · minWindow(s, t)",
+    "brief": "用堆挑出前 k 大、按多个字段稳定排序，再用滑动窗口找最短覆盖子串。",
+    "goal": "一、heapTopK(values, k)：先把 values 建成最大堆，再连续弹 k 次堆顶。返回 { popped, topK }：popped 是降序弹出序列，topK 是 popped 反转后的升序结果。k<=0 返回 { popped: [], topK: [] }；k 大于等于长度时返回全部元素（popped 降序、topK 升序）；values=[] 返回两个空数组；重复值与负数照常参与。[3,1,4,1,5] 且 k=3 返回 popped [5,4,3]、topK [3,4,5]；k=1 返回 popped [5]、topK [5]；[-2,7,0] 且 k=2 返回 popped [7,0]、topK [0,7]；k=0 返回两个空数组。\n二、sortRecords(records, keys)：records 是对象数组，keys 是 [字段, 'asc'|'desc'] 组成的多键规则，按 keys 顺序逐级比较，返回排好序的新数组、不改动原数组。同键值时必须稳定：保持它们在原数组里的先后。keys=[] 返回原顺序的副本；records=[] 返回 []；方向不是 asc/desc 时抛错；字段在对象里不存在时按 null 处理并排在最后（升序降序都排最后）。[{n:'a',s:2},{n:'b',s:2},{n:'c',s:1}] 按 [['s','asc']] 返回 c、a、b（a 在 b 前面），按 [['s','desc']] 返回 a、b、c。\n三、minWindow(s, t)：返回 s 里包含 t 全部字符（出现次数也要够）的最短子串，长度相同的多个答案取最靠左的那个，不存在返回 ''。t 为空、s 为空、s 比 t 短都返回 ''。minWindow('ADOBECODEBANC','ABC') 返回 'BANC'；minWindow('a','aa') 返回 ''；minWindow('aa','aa') 返回 'aa'；minWindow('ab','b') 返回 'b'。",
+    "start": "function heapTopK(values, k) {\n  // 数组当堆用：父和子的下标怎么算，堆化从哪个位置开始。\n  // 弹一次堆顶要动几个位置，弹完 k 次怎么凑出升序。\n}\n\nfunction sortRecords(records, keys) {\n  // 多个字段怎么排优先级；同键值的那几条怎么保住原来的先后。\n  // 字段缺失、keys 为空各返回什么。\n}\n\nfunction minWindow(s, t) {\n  // 一个窗口什么时候算「已经覆盖」；覆盖之后左边的哪些字符可以扔掉。\n  // t 里字符有重复时，怎么知道窗口里的量够不够。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "堆顶永远是最大",
+      "short": "堆",
+      "summary": "把数组原地堆化，再靠上浮下沉把每次弹出的堆顶维持住，最后攒出前 k 大。",
+      "nodes": ["be.java.dsa.heap"],
+      "steps": [
+        "用数组下标算父子：(i-1)>>1 是父，2i+1 与 2i+2 是子",
+        "把堆化的起点定在最后一个非叶节点，逐个下沉",
+        "弹一次就把堆尾换到堆顶再下沉，弹够 k 次后反转顺序"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "多键排序还得稳",
+      "short": "排序",
+      "summary": "把多键比较写成逐级取值再比，同键值的那几条靠稳定排序保住原顺序。",
+      "nodes": ["be.java.dsa.sort"],
+      "steps": [
+        "把多键规则拆成一次取一个字段、逐级比较的函数",
+        "让同键值的那几条不换位置，靠稳定排序留住原顺序",
+        "试一遍空 keys、空数组与字段缺失"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "窗口只进出一个",
+      "short": "滑窗",
+      "summary": "双指针框出一个已经覆盖 t 的窗口，再从左往右缩，缩不动了才扩右边。",
+      "nodes": ["be.java.dsa.complexity"],
+      "steps": [
+        "用左右两个指针扩张到刚好覆盖 t，记下当前窗口",
+        "缩左边，缩到不再覆盖才停，顺手更新最短答案",
+        "验证长度相同时取最左，以及 t 里字符重复的样例"
+      ]
+    }
+  ]
+}

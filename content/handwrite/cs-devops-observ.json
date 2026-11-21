@@ -1,0 +1,44 @@
+{
+  "id": "cs-devops-observ",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写可观测内核",
+  "source": "可观测性：结构化日志与链路采样、SLI/SLO 与告警分级",
+  "tagline": "把日志读成字段再按链路决定留不留，然后用错误预算判断告该报几级。",
+  "difficulty": 3,
+  "stacks": ["devops"],
+  "topics": ["observ"],
+  "coach": {
+    "entry": "ingest",
+    "signature": "ingest(lines, opts) · evalSlo(cfg, obs)",
+    "brief": "写可观测内核两段：日志行解析成结构化记录并按链路采样，再用 SLI 与错误预算决定告警级别。",
+    "goal": "一、ingest(lines, opts) 返回 { records, dropped }。lines 每条形如 '2024-05-01T10:00:00Z INFO order-svc trace=a1 dur=120 msg=ok'：第 1 段是 ts、第 2 段是 level（输出转小写）、第 3 段是 service，后面的 k=v 对解析成 traceId、durationMs（数字）、msg。opts 为 { rate, slowMs }。保留规则：level 为 'error' 的记录必须留；durationMs 不小于 slowMs 的必须留；其余按 traceId 决定，traceId 每个字符的 charCode 累加和 % 100 小于 rate * 100 才留，同一 traceId 的记录决定必须一致。records 按输入顺序只放留下的记录，dropped 是被丢掉的条数。rate 为 1 时全留、rate 为 0 时只有 error 与慢请求留；lines 为空得 records 为 []、dropped 为 0。durationMs 缺失的记录按 0 算、不做慢请求处理。\n二、evalSlo(cfg, obs) 返回 { sli, burnRate, budgetLeft, alerts }。cfg 为 { sli: 'availability'|'latency', target, windowTotal }，obs 为 { requests, errors, slowRequests }。availability 的 SLI 是 (requests - errors) / requests，latency 的是 (requests - slowRequests) / requests；requests 为 0 时 sli 为 1。错误预算允许的坏请求是 requests * (1 - target)，budgetLeft 是 1 减去实际坏请求除以允许坏请求，坏请求超出时为负数；burnRate 是实际坏请求比例除以 (1 - target)。alerts 是级别数组：burnRate 不小于 14.4 出 'P1'，不小于 6 出 'P2'，不小于 1 出 'P3'，否则为空数组；只输出命中的最高一级，不要同时列低级别。",
+    "start": "function ingest(lines, opts) {\n  // 一行日志里时间、级别、服务、键值对分别怎么切出来。\n  // 哪些记录必须留，其余的按什么算出一个 0-100 的数来比。\n  return { records: [], dropped: 0 }\n}\n\nfunction evalSlo(cfg, obs) {\n  // 先算这条 SLI 的达成率，再看允许坏多少、现在坏多少。\n  // 烧穿速度跟目标值是什么关系，几档阈值对应几级告警。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "日志拆开再采样",
+      "short": "日志",
+      "summary": "把一行文本切成时间、级别、服务和键值字段，再按错误、慢请求和链路哈希三条规则决定留不留。",
+      "nodes": ["cs.devops.observ.three-pillars"],
+      "steps": [
+        "先按空格切段，固定前三段，剩下的按等号拆成字段",
+        "把 durationMs 转成数字，缺失按 0 处理",
+        "error 与慢请求直接留，其余用 traceId 的字符码和算一个比例"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "算清预算再报警",
+      "short": "告警",
+      "summary": "按请求量与错误数算 SLI、允许的坏请求和烧穿速度，再按阈值只报最高那一级。",
+      "nodes": ["cs.devops.observ.alert-slo"],
+      "steps": [
+        "先算 SLI，注意 requests 为 0 时直接取 1",
+        "允许坏请求、剩余比例、烧穿速度三个量都要能互相推出",
+        "按 14.4、6、1 三档判断级别，命中高的就不列低的"
+      ]
+    }
+  ]
+}

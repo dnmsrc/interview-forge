@@ -1,0 +1,84 @@
+{
+  "id": "be-node-framework",
+  "version": 3,
+  "domain": "be",
+  "title": "手写中间件框架",
+  "source": "Node Web 框架内核：Express/Koa 中间件与 NestJS 请求链路",
+  "tagline": "把中间件串成一条链，让错误有人接，再给请求排好守卫、管道和拦截器的顺序。",
+  "difficulty": 4,
+  "stacks": [
+    "node"
+  ],
+  "topics": [
+    "framework"
+  ],
+  "coach": {
+    "entry": "runChain",
+    "signature": "runChain(handlers, ctx, mode) · createApp(config)",
+    "brief": "写一个框架内核：Express 的线性链、Koa 的洋葱，再加一层带守卫和拦截器的请求管线。",
+    "goal": "runChain(handlers, ctx, mode)：handlers 是同步函数数组，顺序靠 handler 往 ctx.trace 里 push 标签观察，返回 ctx。'koa'（默认）下 handler 收到 (ctx, next)，next() 立即跑完后继链条再返回、之后本层代码继续：「push a1、next()、push a2」与「push b1、next()、push b2」的 trace 是 ['a1', 'b1', 'b2', 'a2']；内层抛错先过外层 try/catch，没人接时 runChain 抛出。'express' 下 next() 只表示继续，下一个 handler 等本次返回后才跑，同样两个中间件 trace 是 ['a1', 'a2', 'b1', 'b2']；throw 或 next(err) 进入错误模式，跳过 arity 2 的 handler、找第一个 arity 3 的 (err, ctx, next) 错误处理器，再 next(err2) 继续找、正常返回则结束，一个都没有就把错误抛出；handlers 为空返回 ctx。\n\ncreateApp(config)：config 含 modules、controller、lifecycle，返回 { get(moduleName, token), handle(req) }。modules 是 [{ name, providers, imports, exports }]，providers 形如 { service: { deps: ['repo'], build: (repo) => ({ repo }) } }，deps 按顺序解析成实例传给 build，imports 是模块名数组、exports 是 token 数组。本模块 provider 永远可解析；跨模块必须该模块在 imports 里且 token 在对方 exports 里，否则 get 抛错；同一容器里同一 provider 只 build 一次，两次 get 必须 same。controller = { module, token }，build 返回 (ctx) => body。\n\nhandle(req)：ctx = { ...req, trace: [] }，钩子往 trace 里 push 标签、最后原样带回。顺序固定：① 中间件按 koa 洋葱跑（复用 runChain）；② 守卫 guard(ctx) 逐个调用，任一返回 false 立即返回 { status: 403, body: null, trace }、后面全不跑；③ 管道 pipe(body) 依次替换 ctx.body；④ 拦截器 interceptor(ctx, next) 由外到内包住控制器、next() 返回后继续本层；⑤ 控制器 controller(ctx) 的返回值是 body、status 为 200。任一阶段抛错交给 filters 里第一个 filter(err, ctx)、用它的 { status, body } 当响应，没有 filter 或它也抛错则返回 { status: 500, body: 错误信息 }。例：中间件 push 'mw'、守卫 push 'guard' 返回 true、管道 push 'pipe'、拦截器 push 'before' 后 next() 再 push 'after'、控制器 push 'controller' 返回 'ok'，trace 是 ['mw', 'guard', 'pipe', 'before', 'controller', 'after']。",
+    "start": "function runChain(handlers, ctx, mode) {\n  // 先想：两种模型的 next() 差别在哪，返回时机完全不同。\n  // 错误在链里怎么走？靠参数个数把普通处理器和错误处理器分开。\n}\n\nfunction createApp(config) {\n  // 先想：模块边界靠 imports/exports 卡住，谁先建、谁只能看谁的 exports。\n  // 再想：一次请求依次穿过哪几层，哪一层能提前结束它。\n  return {\n    get(moduleName, token) {\n\n    },\n    handle(req) {\n\n    }\n  }\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先把链串起来",
+      "short": "线性链",
+      "summary": "按顺序跑处理器，next() 只表示继续；抛错或 next(err) 跳到三参数错误处理器，普通处理器全跳过。",
+      "nodes": [
+        "be.node.framework.middleware"
+      ],
+      "steps": [
+        "按调用顺序跑 handlers，next() 标记继续而不是递归调用",
+        "用 fn.length 认出三参数错误处理器",
+        "出错时跳过剩余普通处理器，落到第一个错误处理器",
+        "验一次错误处理器之后不再跑普通处理器"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "洋葱包住请求",
+      "short": "洋葱模型",
+      "summary": "next() 立刻跑完内层再返回，前后两句夹住整条链；内层抛错由外层 try/catch 接住，没人接就抛给调用方。",
+      "nodes": [
+        "be.node.framework.middleware"
+      ],
+      "steps": [
+        "让 next() 递归跑完剩余链条再返回本层",
+        "handler 里抛错原样往上抛，由外层自己决定接不接",
+        "验 trace 顺序是 a1、b1、b2、a2",
+        "数组为空时直接返回 ctx"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "模块之间怎么借",
+      "short": "依赖注入",
+      "summary": "建一个模块容器：provider 按 deps 构造注入、每个只建一次；取别人模块的东西要先 import 且对方导出。",
+      "nodes": [
+        "be.node.framework.nest"
+      ],
+      "steps": [
+        "按 deps 递归解析，build 之后把实例缓存住",
+        "本模块的 provider 无条件可取",
+        "跨模块只能取 imports 且 exports 里的 token，否则抛错",
+        "验两次 get 拿到同一个对象"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "请求穿过一条管线",
+      "short": "请求生命周期",
+      "summary": "把中间件、守卫、管道、拦截器、控制器和异常过滤器按固定顺序排好，短路和抛错各走一条出口。",
+      "nodes": [
+        "be.node.framework.nest"
+      ],
+      "steps": [
+        "先按固定顺序过中间件和守卫",
+        "守卫返回 false 立即结束成 403",
+        "管道改完 body 再交给被拦截器包住的控制器",
+        "抛错时交给第一个过滤器，没有过滤器就 500"
+      ]
+    }
+  ]
+}

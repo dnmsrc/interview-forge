@@ -1,0 +1,59 @@
+{
+  "id": "cs-net-dns",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写DNS解析",
+  "source": "DNS 递归解析与 HTTPDNS",
+  "tagline": "从缓存问到权威服务器，再按地域与污染情况决定最终返回哪个 IP。",
+  "difficulty": 3,
+  "stacks": ["net"],
+  "topics": ["dns-overview"],
+  "coach": {
+    "entry": "resolve",
+    "signature": "resolve(cfg, name, now) · smartResolve(cfg, client)",
+    "brief": "写一个解析器：先查缓存，再逐级问下去跟 CNAME，最后按污染与地域挑出口 IP。",
+    "goal": "一、resolve(cfg, name, now)：cfg={cache:{name:{ip,at,ttl}}, records:[{name,type,value,ttl}]}。先查缓存：now-at<ttl*1000 时返回 {ip, source:'cache', steps:['cache'], cnameChain:[], ttlLeft:ttl-floor((now-at)/1000)}。未命中或过期就递归：steps 固定为 ['root', 一级域, …, 完整名字]（www.example.com 得到 ['root','com','example.com','www.example.com']）；沿途遇到 CNAME 就顺 value 往下走，最多 5 跳，超出返回 {ip:null, source:'loop', ttlLeft:0}；cnameChain 记走过的名字；同一名字既有 CNAME 又有 A 时先走 CNAME，链上任何一跳找不到记录都算 nxdomain。终点 type 为 'A' 或 'AAAA' 时 ip 取 value、source='recursive'、ttlLeft 取链上最小 ttl；找不到终点返回 {ip:null, source:'nxdomain', ttlLeft:0}。样例：records=[{name:'www.example.com',type:'CNAME',value:'example.com',ttl:60},{name:'example.com',type:'A',value:'93.184.216.34',ttl:300}]、now=0 → ip='93.184.216.34'、cnameChain=['www.example.com','example.com']、ttlLeft=60。\n二、smartResolve(cfg, client)：cfg={localAnswer, httpdns:{enabled,answer}, authoritative:[ip], nodes:[{id,region,ip,healthy}]}，client={region}。polluted 指 localAnswer 非空且不在 authoritative 里。polluted 且 httpdns.enabled 且 answer 非空时取 answer、source='httpdns'；polluted 但 httpdns 没开，或未污染且 localAnswer 为空时按节点选、source='node'：先取 region 等于 client.region 的第一个 healthy 节点，没有就取第一个 healthy，全不健康则 ip=null、source='none'；未污染且 localAnswer 非空时直接用它、source='local'。返回 {ip, source, polluted}。样例：localAnswer='6.6.6.6'、authoritative=['1.1.1.1']、httpdns 可用且 answer='2.2.2.2' → polluted=true、source='httpdns'、ip='2.2.2.2'。",
+    "start": "function resolve(cfg, name, now) {\n  // 先想：命中和过期的分界在哪里，过期了要不要清掉。\n  // 名字从右往左拆成几级，CNAME 跟丢了算哪种结果。\n}\n\nfunction smartResolve(cfg, client) {\n  // 先想：本地拿到的地址和权威的列表对不上，意味着什么。\n  // 同地域优先，地域里没有健康的该退到哪一步。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先看缓存",
+      "short": "缓存",
+      "summary": "算清缓存的剩余寿命：没到 TTL 直接返回，过期就当作没命中重新解析。",
+      "nodes": ["cs.net.dns.resolve"],
+      "steps": [
+        "用 now-at 与 ttl 比大小，注意单位是毫秒对秒",
+        "命中时把 source 写成 cache、steps 只留一个 'cache'",
+        "ttlLeft 用 ttl 减已过去的整秒数",
+        "过期条目不要复用，继续往下走"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "顺着域名树问",
+      "short": "记录",
+      "summary": "从根开始把各级域名拼进 steps，遇到 CNAME 跟着跳，直到拿到 A 或 AAAA 记录。",
+      "nodes": ["cs.net.dns.resolve"],
+      "steps": [
+        "先把 name 拆成各级后缀，按 root 到完整的顺序铺进 steps",
+        "每跳先看当前名字有没有 CNAME 记录",
+        "跟到终点记录时取 value 与最小 ttl",
+        "超过 5 跳或没有终点记录时分别返回 loop、nxdomain"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "污染与智能解析",
+      "short": "高可用",
+      "summary": "用权威列表识破被污染的本地答案，绕过它走 HTTPDNS，再按地域和健康状态挑节点。",
+      "nodes": ["cs.net.dns.advanced"],
+      "steps": [
+        "先判断本地答案是否落在权威列表里",
+        "被污染时优先用 HTTPDNS 的答案",
+        "没答案或 HTTPDNS 不可用时按地域挑健康节点",
+        "地域没有健康节点就退到全局第一个，全挂返回 none"
+      ]
+    }
+  ]
+}

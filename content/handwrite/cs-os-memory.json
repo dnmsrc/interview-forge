@@ -1,0 +1,59 @@
+{
+  "id": "cs-os-memory",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写虚拟内存",
+  "source": "x86 分页内存管理与页面置换",
+  "tagline": "把虚拟地址翻成物理地址：多级页表、TLB 与缺页，再比较三种页面置换算法。",
+  "difficulty": 3,
+  "stacks": ["os"],
+  "topics": ["memory"],
+  "coach": {
+    "entry": "mmu",
+    "signature": "mmu(cfg, seq) · pageFaults(refs, frameCount, algo)",
+    "brief": "写一个内存管理单元和一排页面置换算法：地址翻译、TLB 命中、缺页统计、淘汰策略。",
+    "goal": "一、mmu(cfg, seq)：cfg={pageSize, levels, table, tlbSize}。pageSize 是 2 的幂；levels 是各级页索引位数，如 [1,1] 表示页号先取高位 1 位再取低位 1 位；table 是与 levels 同形状的嵌套数组，叶子是物理页号或 null。seq=[{vaddr}]，依次算页号、页内偏移与物理地址 frame*pageSize+offset：TLB 命中不查表；未命中查多级页表并写回 TLB，TLB 满时淘汰最久未用的项；叶子为 null 记一次缺页，frame 与 physical 为 null。返回 {log:[{vaddr,page,frame,physical,hit,fault}], hits, misses, faults}，hits+misses 等于 seq 长度，缺页计入 misses；seq 为空时全 0，vaddr 为负抛错。样例：pageSize=4、levels=[1,1]、table=[[0,null],[null,1]]、tlbSize=2，seq 依次 1、1、13、5 → hits=1、misses=3、faults=1，最后一条 physical=null。\n二、pageFaults(refs, frameCount, algo)：按 'FIFO'/'LRU'/'OPT' 走过页号序列，返回 {faults, faultPages, rate}，faultPages 是每次缺页的页号，rate=faults/refs.length 保留 3 位小数；refs 为空返回 0 与 []，frameCount<1 或 algo 不认识抛错。样例：refs=[1,2,3,4,1,2,5,1,2,3,4,5]，FIFO 3 帧 faults=9、4 帧 faults=10（Belady），LRU 3 帧 faults=10。",
+    "start": "function mmu(cfg, seq) {\n  // 先想：一个虚拟地址怎么拆成页号和页内偏移。\n  // 多级页表每一级各取哪几位，TLB 里存什么、满了淘汰谁。\n}\n\nfunction pageFaults(refs, frameCount, algo) {\n  // 先想：三种算法各自淘汰哪一页，依据是什么。\n  // 同一个序列帧数变多反而缺页更多，哪种算法会这样。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "把地址翻译过去",
+      "short": "翻译",
+      "summary": "拆出页号与页内偏移，按多级页表逐级查下去，算出物理页号与物理地址。",
+      "nodes": ["cs.os.memory.virtual-memory"],
+      "steps": [
+        "先算出页内偏移位数，把 vaddr 拆成页号加偏移",
+        "按 levels 从高位到低位取出每一级的索引",
+        "顺着嵌套数组查到底，叶子是页号就乘 pageSize 再加偏移",
+        "叶子为空时把 frame 与 physical 都留成 null"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "TLB 先兜一层",
+      "short": "TLB",
+      "summary": "给翻译加一层 TLB：命中跳过查表，未命中查完写回，满了按最久未用淘汰。",
+      "nodes": ["cs.os.memory.tlb-pagefault", "cs.os.memory.virtual-memory"],
+      "steps": [
+        "维护一个带使用顺序的 TLB 列表，命中时把它挪到末尾",
+        "未命中才走多级页表，查到页号后追加进 TLB",
+        "超过 tlbSize 就从头部淘汰一项",
+        "把缺页单独计数，缺页的那次不要写进 TLB"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "淘汰哪一页",
+      "short": "置换",
+      "summary": "用 FIFO、LRU、OPT 跑同一串页号，数缺页次数，并用帧数变化验证 Belady 异常。",
+      "nodes": ["cs.os.memory.page-replacement"],
+      "steps": [
+        "先写 FIFO：按进入顺序排一个队列",
+        "再写 LRU：每次访问把页挪到最近使用的一端",
+        "最后写 OPT：要淘汰时看后面谁最晚才用",
+        "统计 faultPages 与 rate，比较 3 帧和 4 帧的差别"
+      ]
+    }
+  ]
+}

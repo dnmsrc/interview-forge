@@ -1,0 +1,56 @@
+{
+  "id": "fe-html-form",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写表单内核",
+  "source": "HTML 表单：控件取值、label 关联与原生校验",
+  "tagline": "把一棵控件树变成一个提交对象，再按原生规则校验、给每个控件找到它的 label。",
+  "difficulty": 3,
+  "stacks": ["html"],
+  "topics": ["form"],
+  "coach": {
+    "entry": "collectForm",
+    "signature": "collectForm(nodes) · validateForm(nodes) · labelMap(nodes)",
+    "brief": "写一个表单内核：从控件树收集提交数据、跑原生校验、把每个控件的 label 文字找出来。",
+    "goal": "collectForm(nodes) 深度优先遍历控件树（label、fieldset 可带 children），返回提交数据对象：只收有 name 且未 disabled 的 input/textarea/select；input 的 type 缺省 text，submit/button/reset 跳过；checkbox 与 radio 只在 checked 为 true 时收 value（缺省 'on'）；textarea 取 text（缺省 ''）；select 取 selected option 的 value，没有 selected 就取第一个 option，options 为空取 ''；所有值保持字符串；同名控件第二个起并成数组，按文档顺序。样例三只 input（city 一个、tag 两个）得到 { city:'北京', tag:['a','b'] }。\nvalidateForm(nodes) 返回 { valid, invalid }，invalid 为 [{ name, code }]，按控件文档顺序、每控件最多一条：required 且 trim 后为空（checkbox/radio 组看整组有没有 checked）→'value-missing'；非必填空值跳过；type email 不匹配 /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/→'type-mismatch'；type number 且 Number(value) 为 NaN→'type-mismatch'；pattern 不匹配→'pattern-mismatch'；number 小于 min→'range-underflow'、大于 max→'range-overflow'；非 number 长度小于 minlength→'too-short'、大于 maxlength→'too-long'。全部合规时 { valid:true, invalid:[] }。\nlabelMap(nodes) 返回 { 控件 name: label 文字|null }，按控件文档顺序：label.attrs.for 等于控件 attrs.id 算关联，控件是 label 的后代也算关联（取 label.text，缺省 ''）；多个 label 关联取文档顺序第一个；没有关联记 null；disabled 与没 name 的控件跳过。",
+    "start": "function collectForm(nodes) {\n  // 先想：哪些控件会产生提交数据，同名控件怎么并成一个数组。\n  // label 与 fieldset 只是容器，值到底从哪个字段取。\n}\n\nfunction validateForm(nodes) {\n  // 先想：原生校验的先后顺序，一个控件同时犯几条错时先报哪条。\n  // required 对 checkbox/radio 是「整组有没有勾」，不是单个控件。\n}\n\nfunction labelMap(nodes) {\n  // 先想：label 关联的两种写法，嵌套与 for 哪个先命中。\n  // 拿不到文字时返回什么，别用空字符串冒充「已关联」。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "收集提交数据",
+      "short": "取值",
+      "summary": "遍历控件树，按 type 决定 input 取 value 还是取勾选状态，把同名控件并成数组。",
+      "nodes": ["fe.html.form.form-basics"],
+      "steps": [
+        "先列出会被跳过的控件：disabled、没 name、submit/button",
+        "按 type 分支处理 checkbox、radio、select 与 textarea",
+        "处理同名控件，第二个起改成数组并保持文档顺序"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "跑一遍原生校验",
+      "short": "校验",
+      "summary": "按 required、type、pattern、min/max、minlength/maxlength 逐条判，每个控件只留第一条错误。",
+      "nodes": ["fe.html.form.form-basics"],
+      "steps": [
+        "先判 required，再判 type 与 pattern，最后判范围和长度",
+        "空值且非必填直接放过，不要继续报错",
+        "把 invalid 按控件文档顺序输出，valid 看 invalid 是否为空"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "找到标签关联",
+      "short": "关联",
+      "summary": "用 for 属性与嵌套两种方式建立控件到 label 的映射，找不到就如实返回 null。",
+      "nodes": ["fe.html.form.form-basics"],
+      "steps": [
+        "先扫一遍 label，建 for 到 label 文字的索引",
+        "再处理嵌套：控件落在 label 的后代里也算关联",
+        "多个 label 时保留文档顺序第一个，别覆盖成最后一个"
+      ]
+    }
+  ]
+}

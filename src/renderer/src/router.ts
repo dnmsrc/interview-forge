@@ -11,13 +11,16 @@ export const router = createRouter({
     // 留着是因为那套内容（每步的测试、诊断）还是这些题的资料库，删了等于把素材扔掉。
     { path: '/handwrite/:id/map', name: 'handwrite-detail', component: () => import('./views/HandWriteDetailView.vue'), meta: { title: '关卡地图', icon: '⌨️' } },
     { path: '/handwrite/:id/:levelId', name: 'handwrite-level', component: () => import('./views/HandWriteLevelView.vue'), meta: { title: '通电台', icon: '⌨️' } },
-    // 项目闯关：先给用户一个「直接动手写」的入口，和做题体系并行存在
-    { path: '/projects', name: 'projects', component: () => import('./views/ProjectView.vue'), meta: { title: '项目闯关', icon: '⚡' } },
-    { path: '/projects/:projectId', name: 'project', component: () => import('./views/ProjectBoardView.vue'), meta: { title: '项目闯关', icon: '⚡' } },
-    // 关卡情报（详情页）：进关之前先看这一关是什么、要带哪些前置知识。
-    // 放在关卡路由之前：段数不同本不冲突，但读起来「先情报后动手」更清楚。
-    { path: '/projects/:projectId/:levelId/guide', name: 'project-guide', component: () => import('./views/ProjectLevelGuideView.vue'), meta: { title: '关卡情报', icon: '⚡' } },
-    { path: '/projects/:projectId/:levelId', name: 'project-level', component: () => import('./views/ProjectLevelView.vue'), meta: { title: '关卡', icon: '⚡' } },
+    // 项目闯关：**暂时下线**（2026-11-22）。保留下面四条被注释的路由与视图文件，
+    // 后期可能整套替换，删掉等于把做过的关卡内容与课件一起扔掉。
+    // 现在保留一条前缀重定向：旧链接、书签、详情页里的进关按钮点过来都会回到首页，
+    // 而不是落到 404 —— 让人以为应用坏了。
+    { path: '/projects/:pathMatch(.*)*', redirect: '/' },
+    // { path: '/projects', name: 'projects', component: () => import('./views/ProjectView.vue'), meta: { title: '项目闯关', icon: '⚡' } },
+    // { path: '/projects/:projectId', name: 'project', component: () => import('./views/ProjectBoardView.vue'), meta: { title: '项目闯关', icon: '⚡' } },
+    // // 关卡情报（详情页）：进关之前先看这一关是什么、要带哪些前置知识。
+    // { path: '/projects/:projectId/:levelId/guide', name: 'project-guide', component: () => import('./views/ProjectLevelGuideView.vue'), meta: { title: '关卡情报', icon: '⚡' } },
+    // { path: '/projects/:projectId/:levelId', name: 'project-level', component: () => import('./views/ProjectLevelView.vue'), meta: { title: '关卡', icon: '⚡' } },
     { path: '/placement', name: 'placement', component: () => import('./views/PlacementView.vue'), meta: { title: '入门摸底', icon: '🧭' } },
     { path: '/practice', name: 'practice', component: () => import('./views/PracticeView.vue'), meta: { title: '练习', icon: '📝' } },
     { path: '/mistakes', name: 'mistakes', component: () => import('./views/WrongBookView.vue'), meta: { title: '错题本', icon: '📕' } },

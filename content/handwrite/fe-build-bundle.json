@@ -1,0 +1,66 @@
+{
+  "id": "fe-build-bundle",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写分包与摇树",
+  "source": "Rollup/Vite 分包策略与 Tree-shaking",
+  "tagline": "按路径把依赖拆成独立分包，算出失效传播范围，再决定哪些导出可以删。",
+  "difficulty": 3,
+  "stacks": [
+    "build"
+  ],
+  "topics": [
+    "bundle"
+  ],
+  "coach": {
+    "entry": "planChunks",
+    "signature": "planChunks(modules) · invalidateCache(graph, changed) · treeShake(entries, used)",
+    "brief": "写打包产物侧的三个计算：怎么分包、改动后哪些产物缓存失效、哪些导出能被摇掉。",
+    "goal": "一、planChunks(modules)：modules 是 [{ id, path, size }]。path 含 'node_modules/<包名>/' 的模块进名为 'vendor-<包名>' 的分包，包名取 node_modules/ 之后第一段，形如 @scope/name 时连斜杠一起取；其余模块进 'index'。返回 { chunks, sizes }，chunks 每个值是模块 id 数组并保持输入顺序，sizes 是该分包 size 之和。例：[{ id: 'a', path: '/src/a.js', size: 10 }, { id: 'v', path: '/node_modules/vue/dist/vue.js', size: 90 }] 返回 { chunks: { index: ['a'], 'vendor-vue': ['v'] }, sizes: { index: 10, 'vendor-vue': 90 } }；空数组返回 { chunks: {}, sizes: {} }。\n二、invalidateCache(graph, changed)：graph 是 [{ id, deps }]，deps 是它直接 import 的模块 id。直接或间接依赖了变更模块的模块都要失效，变更模块自己也算。返回失效模块 id 数组，字典序升序且去重；图里不存在的 changed 项忽略；存在环不能无限展开。例：a 依赖 b、b 依赖 c，changed 为 ['c'] 时返回 ['a', 'b', 'c']。\n三、treeShake(entries, used)：entries 是 [{ name, sideEffects }]，used 是入口真正用到的导出名。被 used 用到的保留；没被用到但 sideEffects 为 true 的也保留；其余删掉。返回 { kept, removed }，两个数组都保持 entries 原顺序。例：entries 为 [{ name: 'a', sideEffects: false }, { name: 'b', sideEffects: true }, { name: 'c', sideEffects: false }]、used 为 ['a'] 时返回 { kept: ['a', 'b'], removed: ['c'] }。",
+    "start": "function planChunks(modules) {\n  // 一个模块该进哪个分包：靠路径里的哪一段来分。\n  // 分包体积怎么累加。\n}\n\nfunction invalidateCache(graph, changed) {\n  // 谁变了、谁引用了它、引用者的引用者算不算。\n}\n\nfunction treeShake(entries, used) {\n  // 没被用到的导出，什么情况下还不能删。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "依赖拆成独立包",
+      "short": "分包",
+      "summary": "按模块路径判断它是业务代码还是第三方依赖，第三方按包名各成一个 vendor 分包。",
+      "nodes": [
+        "fe.build.bundle.caching"
+      ],
+      "steps": [
+        "在路径里找 node_modules/ 这一段，再取紧随其后的一段包名",
+        "把带 @ 的包名连斜杠后面那截一起取上",
+        "让分包里的 id 保持输入顺序，体积逐项累加"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "改动沿引用链扩散",
+      "short": "缓存",
+      "summary": "一个模块内容变了，所有依赖它的模块的产物 hash 都会变，要把整条引用链找全。",
+      "nodes": [
+        "fe.build.bundle.caching"
+      ],
+      "steps": [
+        "先把 deps 关系翻成反向引用表",
+        "从变更模块出发做一次遍历，把引用者一路收进来",
+        "输出按字典序升序并去重，环不能把遍历卡死"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "哪种导出能删",
+      "short": "摇树",
+      "summary": "没被入口用到的导出，只有确实没有副作用时才能从产物里删掉。",
+      "nodes": [
+        "fe.build.bundle.optimization"
+      ],
+      "steps": [
+        "先留下被 used 命中的导出",
+        "留下没命中但 sideEffects 为 true 的导出",
+        "让两个数组都按 entries 原顺序输出"
+      ]
+    }
+  ]
+}

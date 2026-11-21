@@ -1,0 +1,56 @@
+{
+  "id": "cs-algo-complexity",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写复杂度分析",
+  "source": "算法复杂度分析：增长阶、均摊代价与主定理",
+  "tagline": "从一组步数反推增长阶，算清扩容的均摊账，再用主定理解递归式。",
+  "difficulty": 3,
+  "stacks": ["algo"],
+  "topics": ["complexity"],
+  "coach": {
+    "entry": "classifyGrowth",
+    "signature": "classifyGrowth(samples) · amortizedPush(n) · solveRecurrence({ a, b, f })",
+    "brief": "写一个复杂度分析器：认增长阶、算均摊复制、用主定理解递归式。",
+    "goal": "一、classifyGrowth(samples)：samples 是长度 ≥2 的 [{ n, steps }]，n 从 4 起按 2 的幂递增。用首点定比例 c = steps[0] / f(n[0])，按 f = 1、log2 n、n、n·log2 n、n^2 的顺序取第一个让所有点满足 |steps − c·f(n)| < 0.5 的，返回 'O(1)'/'O(log n)'/'O(n)'/'O(n log n)'/'O(n^2)'。示例 [{ n:4, steps:8 }, { n:8, steps:24 }, { n:16, steps:64 }] → 'O(n log n)'；steps 全相同 → 'O(1)'。\n二、amortizedPush(n)：容量 0 起步，满了翻倍、逐个复制旧元素再放新元素；返回 { copies, amortized }，amortized = copies / n 保留两位小数。n=5 → { copies: 7, amortized: 1.4 }，n=1 → { copies: 0, amortized: 0 }。\n三、solveRecurrence({ a, b, f })：解 T(n) = a·T(n/b) + f(n)，f 取 '1'|'n'|'n^2'；返回 { exponent, hasLog } 表示 Θ(n^exponent·log n?)：exponent = max(log_b a, f 的幂) 保留三位小数，两者相等时 hasLog=true，否则 false。a=2,b=2,f='n' → { exponent: 1, hasLog: true }；a=2,b=2,f='n^2' → { exponent: 2, hasLog: false }；a=3,b=2,f='1' → { exponent: 1.585, hasLog: false }。",
+    "start": "function classifyGrowth(samples) {\n  // 先想：每个候选 f 都能用首点反推一个比例，怎么判断它跟后面每个点对不对得上。\n  // 候选的先后顺序，决定了一组数同时满足两个候选时报哪个。\n}\n\nfunction amortizedPush(n) {\n  // 先想：容量在什么时候翻倍，翻倍那一次复制了几个元素。\n  // 总复制次数算出来以后，均摊到每次 push 是多少。\n}\n\nfunction solveRecurrence({ a, b, f }) {\n  // 先想：f(n) 是 n 的几次方，log_b a 又是多少，两个幂摆在一起怎么比。\n  // 相等那一种为什么要多带一个 log 因子。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先认增长阶",
+      "short": "增长阶",
+      "summary": "从一组「规模—步数」反推它属于哪一档增长：用首点定比例，再用其余点验证五个候选。",
+      "nodes": ["cs.algo.complexity.big-o-amortized"],
+      "steps": [
+        "用首点算出候选比例 c，作为每个候选的基准",
+        "按 1、log2 n、n、n·log2 n、n^2 的顺序逐个试",
+        "遇到第一个所有点偏差都小于 0.5 的候选就停"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "算清均摊代价",
+      "short": "均摊",
+      "summary": "模拟一个翻倍扩容的动态数组，数出总复制次数，再摊到每次 push 上。",
+      "nodes": ["cs.algo.complexity.big-o-amortized"],
+      "steps": [
+        "从容量 0 开始，逐次 push 到第 n 个元素",
+        "只在容量不够、需要翻倍时累加复制次数",
+        "把总复制数除以 n，四舍五入到两位小数"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "套住递归式的界",
+      "short": "主定理",
+      "summary": "读 a、b、f，算出 log_b a 与 f 的幂，按主定理三种情形给出指数和 log 因子。",
+      "nodes": ["cs.algo.complexity.master-theorem"],
+      "steps": [
+        "先求 log_b a，保留三位小数备用",
+        "按 f 的幂比它小、相等、大三种情形分支",
+        "相等时置 hasLog 为真，指数取两边的公共幂"
+      ]
+    }
+  ]
+}

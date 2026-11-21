@@ -1,0 +1,56 @@
+{
+  "id": "be-redis-persist",
+  "version": 3,
+  "domain": "be",
+  "title": "手写持久化与分片",
+  "source": "Redis RDB/AOF、过期淘汰与 Cluster 分片",
+  "tagline": "重放快照与 AOF，清过期键、按策略淘汰，再算 key 落在哪个槽位。",
+  "difficulty": 4,
+  "stacks": ["redis"],
+  "topics": ["persist"],
+  "coach": {
+    "entry": "recover",
+    "signature": "recover(snapshot, aof, opts) · clusterRoute(key, cluster, opts)",
+    "brief": "写两段内核：从快照加 AOF 恢复数据并处理过期淘汰，再按槽位给 key 找节点、主挂了就切从节点。",
+    "goal": "recover(snapshot, aof, opts)：snapshot 为 {key:{value,expireAt}}，aof 为 [{at,op,key,value?,expireAt?}] 按 at 升序，op 取 'set'、'del'、'expire'；opts 为 {now,maxKeys,policy}。返回 {data,expired,evicted}，data 为 {key:value}，后两个都是按键名字典序的键数组。先复制 snapshot 作底，再按顺序重放 aof（set 覆盖值并清空 expireAt，del 删除，expire 只改 expireAt），然后删掉 now>=expireAt 的键记入 expired；剩余键数超过 maxKeys 时按 policy 淘汰到 maxKeys：'noeviction' 一个不淘汰，'allkeys-lru' 淘汰最后操作时间最早的键（snapshot 里的键记 0，aof 里的键记最后一次 at，时间相同按键名），'volatile-ttl' 只在有 expireAt 的键里淘汰 expireAt 最早的那个。样例：snapshot 为 {a:{value:'1',expireAt:null},b:{value:'2',expireAt:50}}、aof 为 [{at:10,op:'set',key:'c',value:'3'}]、opts 为 {now:100,maxKeys:10,policy:'noeviction'} 时得 data={a:'1',c:'3'}、expired=['b']、evicted=[]。\nclusterRoute(key, cluster, opts)：cluster 为 {slots:[[start,end,master]], masterHealthy:{master:bool}, slaveOf:{master:slave}}，opts 为 {readFrom:'master'|'replica'}。返回 {slot,node,failover,readonly}。槽位用 CRC16-CCITT（poly 0x1021、初值 0、不反转）算 key 后取模 16384；key 里第一对 {} 之间有内容时只对花括号里的内容算，所以 '{user}:1' 与 '{user}:2' 同槽，'foo' 的槽位是 12182。在 slots 里找覆盖该槽的主节点：主健康时 node 是它，主不健康时用 slaveOf 里的从节点顶替并置 failover=true；opts.readFrom='replica' 且主健康时走从节点、readonly=true。",
+    "start": "function recover(snapshot, aof, opts) {\n  // 恢复顺序：先铺快照再重放日志；过期判断放在重放之后。\n  // 淘汰和过期是两回事，别把两种删除混成一个数。\n}\n\nfunction clusterRoute(key, cluster, opts) {\n  // 先把 hash tag 剥出来算槽位，再判断主节点健康不健康。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "重放快照与 AOF",
+      "short": "恢复",
+      "summary": "先取 RDB 快照当底，再把 AOF 里的 set、del、expire 按顺序重放，最后用 now 清掉过期键。",
+      "nodes": ["be.redis.persist.rdb-aof-expire"],
+      "steps": [
+        "把 snapshot 整个复制成底子",
+        "按 at 顺序重放三类 AOF 命令",
+        "用 now 和 expireAt 清过期键并记入 expired"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "内存满了淘汰谁",
+      "short": "淘汰策略",
+      "summary": "按策略决定超出 maxKeys 时先淘汰哪些键：全量 LRU，还是只挑有 TTL 的。",
+      "nodes": ["be.redis.persist.rdb-aof-expire"],
+      "steps": [
+        "先算出超出多少个键",
+        "noeviction 一个都不动",
+        "按最后操作时间或 expireAt 排序淘汰"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "算槽位与故障转移",
+      "short": "分片",
+      "summary": "把 key 算成 16384 槽里的一个位置，找到负责它的主节点；主节点挂了让从节点顶上。",
+      "nodes": ["be.redis.persist.cluster"],
+      "steps": [
+        "剥掉 hash tag 后再算 CRC16 取模",
+        "在 slots 区间里找覆盖该槽的主节点",
+        "主不健康就换从节点并标记 failover"
+      ]
+    }
+  ]
+}

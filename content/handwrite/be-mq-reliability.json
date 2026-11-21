@@ -1,0 +1,56 @@
+{
+  "id": "be-mq-reliability",
+  "version": 3,
+  "domain": "be",
+  "title": "手写可靠投递",
+  "source": "MQ 可靠投递、幂等与积压治理",
+  "tagline": "写一段至少一次投递循环，用业务键去重，再算要加多少消费者才能把积压追平。",
+  "difficulty": 3,
+  "stacks": ["mq"],
+  "topics": ["reliability"],
+  "coach": {
+    "entry": "deliver",
+    "signature": "deliver(messages, opts) · dedupe(events, seen) · catchUp(stats)",
+    "brief": "写三段：至少一次投递与死信、按业务键去重、按速率差估算需要多少消费者。",
+    "goal": "deliver(messages, opts)：messages 为 [{id,key,payload}] 按投递顺序，opts 为 {failOn:[id],retries}。返回 {acked,failed,deferred}。逐条处理，每条最多尝试 retries+1 次；成功的进 acked，重试用尽仍失败的进 failed 并当作死信；同 key 前一条已经进了 failed 时，该 key 后面的消息本轮进 deferred、不消费。样例 messages 为 m1(key u1)、m2(key u1)、m3(key u2)，failOn=['m1']、retries=1 时 acked=['m3']、failed=['m1']、deferred=['m2']。\ndedupe(events, seen)：events 为 [{id,bizId}]，seen 为 {bizId:true}。返回 {applied,skipped,seen}，seen 是合并后的新对象，不改传入的那个。bizId 已经在 seen 里、或在本批次前面已处理过的记录进 skipped，其余进 applied 并把 bizId 写进新 seen。样例 events 为 [{id:'e1',bizId:'o1'},{id:'e2',bizId:'o1'},{id:'e3',bizId:'o2'}]、seen 为 {} 时得 applied=['e1','e3']、skipped=['e2']、seen={o1:true,o2:true}。\ncatchUp(stats)：stats 为 {lag,produceRate,perConsumerRate,partitions,currentConsumers}。返回 {consumersNeeded,bounded,catchUpSeconds}。consumersNeeded 取 currentConsumers 与 ceil(produceRate/perConsumerRate)+1 的较大值；bounded 表示这个数超过 partitions；实际可用消费者取 min(consumersNeeded,partitions)，净速率 = 实际数*perConsumerRate-produceRate，净速率大于 0 时 catchUpSeconds=ceil(lag/净速率)，否则为 -1。样例 lag=600、produceRate=100、perConsumerRate=60、partitions=4、currentConsumers=1 得 consumersNeeded=3、bounded=false、catchUpSeconds=8。",
+    "start": "function deliver(messages, opts) {\n  // 消费成功才 ack；失败重投，重投到上限之后这条消息去哪。\n  // 同 key 的后一条能不能越过前一条先消费？\n}\n\nfunction dedupe(events, seen) {\n  // 去重看业务键不是消息 id；判重要发生在写集合之前。\n}\n\nfunction catchUp(stats) {\n  // 先让消费速率超过生产速率，再谈追平要多久。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "三段都不丢",
+      "short": "投递保障",
+      "summary": "生产确认、Broker 落盘、消费后手动 ack：任何一段没确认，消息都要能重投而不是消失。",
+      "nodes": ["be.mq.reliability.delivery"],
+      "steps": [
+        "先写 at-least-once 的投递循环",
+        "只有消费成功才记 ack",
+        "重试到上限的消息送进死信并记账"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "重复与有序",
+      "short": "幂等与顺序",
+      "summary": "至少一次就会重复，消费端用业务键去重；同一个 key 前一条没成功，后面的消息先别消费。",
+      "nodes": ["be.mq.reliability.idempotent"],
+      "steps": [
+        "用 bizId 建已处理集合",
+        "同批次重复的从第二条起跳过",
+        "前一条失败时把同 key 后续消息挂起"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "积压怎么追平",
+      "short": "积压治理",
+      "summary": "算清要多少消费者才能让消费速率超过生产速率，再看分区数允不允许这么多。",
+      "nodes": ["be.mq.reliability.idempotent"],
+      "steps": [
+        "先算消费速率要超过生产速率多少",
+        "算需要的消费者数并与分区数比",
+        "按净速率估追平所需时间"
+      ]
+    }
+  ]
+}

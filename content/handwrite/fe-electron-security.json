@@ -1,0 +1,56 @@
+{
+  "id": "fe-electron-security",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写安全基线审计",
+  "source": "Electron 安全基线与 CSP 导航治理",
+  "tagline": "把一份不安全的窗口配置逐条挑出问题，再判断一次导航该不该放行。",
+  "difficulty": 4,
+  "stacks": ["electron"],
+  "topics": ["security"],
+  "coach": {
+    "entry": "auditConfig",
+    "signature": "auditConfig(cfg) · hardenWebPreferences(opts) · checkNavigation(req, policy)",
+    "brief": "写一个安全基线检查器：审窗口配置、给出加固后的默认值、判断导航与外链能不能走。",
+    "goal": "auditConfig(cfg)：cfg 是 { webPreferences: { nodeIntegration, contextIsolation, sandbox }, csp }。返回问题码数组，固定顺序为 node-integration、context-isolation、sandbox、csp-missing、csp-unsafe-eval，只收命中的项：nodeIntegration 为 true 记 node-integration；contextIsolation 为 false 记 context-isolation；sandbox 为 false 记 sandbox；csp 为 null 或空串记 csp-missing；csp 里含 'unsafe-eval' 记 csp-unsafe-eval。样例：{ nodeIntegration:true, contextIsolation:false, sandbox:false } 配 csp:null 得 ['node-integration','context-isolation','sandbox','csp-missing']；三项都加固后配 csp:\"default-src 'self'\" 得 []。\nhardenWebPreferences(opts)：返回新对象，nodeIntegration 强制 false、contextIsolation 与 sandbox 强制 true，其余键（如 preload）原样保留，不许改入参对象。样例：{ preload:'/p.js', nodeIntegration:true, contextIsolation:false, sandbox:false } 得 { preload:'/p.js', nodeIntegration:false, contextIsolation:true, sandbox:true }。\ncheckNavigation(req, policy)：policy 是 { appOrigin, externalSchemes }，req 是 { kind, url }，返回 { allow, action }。kind 为 navigate 时，url 以 appOrigin 开头得 { allow:true, action:'navigate' }，否则 { allow:false, action:'deny' }；kind 为 open 一律 deny；kind 为 external 时取冒号前的 scheme，在白名单里得 { allow:true, action:'open-external' }，否则 deny；kind 为 protocol 时先 decodeURIComponent 再查有没有 '..'，有就 deny，没有得 { allow:true, action:'serve' }；其他 kind 抛 unknown-kind。样例：policy 为 { appOrigin:'app://app', externalSchemes:['https','mailto'] } 时，external:'javascript:alert(1)' 得 deny，external:'mailto:a@b.c' 得 open-external，protocol:'app://assets/a.png' 得 serve，protocol:'app://assets/%2e%2e/etc/passwd' 得 deny。",
+    "start": "function auditConfig(cfg) {\n  // 先想：三层防线各对应配置里的哪个开关，默认值错在哪一层。\n  // 再想：CSP 缺了算不算问题，内容里哪种写法等于自己开后门。\n}\n\nfunction hardenWebPreferences(opts) {\n  // 先想：加固是把三个开关改掉，还是连别的一起扔了。\n  // 再想：入参对象能不能直接改，调用方还要用它。\n}\n\nfunction checkNavigation(req, policy) {\n  // 先想：四类动作各自由哪个钩子管。\n  // 再想：外链的 scheme 怎么取，自定义协议里的路径穿越长什么样。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先把三个开关摆正",
+      "short": "基线",
+      "summary": "按固定顺序审出 nodeIntegration、contextIsolation、sandbox 三处问题，再给出不改入参的加固结果。",
+      "nodes": ["fe.electron.security.csp"],
+      "steps": [
+        "先把三个布尔开关各自对应的病名与触发条件列出来",
+        "审计结果按固定顺序输出，不要按对象键序",
+        "加固函数返回新对象，preload 这类无关键原样带过去"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "CSP 两处毛病",
+      "short": "CSP",
+      "summary": "没配 CSP 是缺项，配了但放行 unsafe-eval 等于把注入执行回来；两条各记一个码。",
+      "nodes": ["fe.electron.security.csp"],
+      "steps": [
+        "csp 为 null 或空串记 csp-missing",
+        "csp 里搜 'unsafe-eval'，命中记 csp-unsafe-eval",
+        "验证加固后的配置只剩空数组"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "导航外链与协议穿越",
+      "short": "导航",
+      "summary": "站内跳转放行、站外一律拦；window.open 全部拒绝；外链只认白名单 scheme，自定义协议解码后查穿越。",
+      "nodes": ["fe.electron.security.csp"],
+      "steps": [
+        "navigate 用 appOrigin 做前缀判断，open 直接 deny",
+        "external 取 scheme 跟白名单比，javascript: 必须落到 deny",
+        "protocol 先 decodeURIComponent 再查 '..'，别只看原串"
+      ]
+    }
+  ]
+}

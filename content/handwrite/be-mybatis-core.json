@@ -1,0 +1,84 @@
+{
+  "id": "be-mybatis-core",
+  "version": 3,
+  "domain": "be",
+  "title": "手写SQL映射层",
+  "source": "MyBatis 3 数据访问层：映射绑定、动态 SQL 与缓存分页",
+  "tagline": "把 Mapper 方法翻成预编译 SQL，拼出动态条件，会话自己管缓存与分页。",
+  "difficulty": 4,
+  "stacks": [
+    "mybatis"
+  ],
+  "topics": [
+    "mybatis"
+  ],
+  "coach": {
+    "entry": "createMapper",
+    "signature": "createMapper(mapping) · buildDynamicSql(spec, ctx) · createSession(mapping, execute, opts)",
+    "brief": "写一个最小 MyBatis：Mapper 方法翻成 SQL、动态条件拼成语句、会话自己管两级缓存与分页。",
+    "goal": "createMapper(mapping)：mapping 带 namespace 和 methods（方法名 → { sql, resultMap? }），返回 { ns, call(name, params), mapRow(name, row) }。call 返回 { statementId: 'user.findById', sql, args }：#{} 换成 ? 并按出现顺序收值进 args（id 为 7 时 args 是 [7]），#{id} 出现两次收两个 7，#{user.name} 走点路径，params 是非对象时所有 #{} 都取它，取不到值抛错；${} 原样拼进 sql、不进 args，同一个 '1 OR 1=1' 走 #{} 只落 args、走 ${} 只落 sql。mapRow 按 resultMap 改名、没列到的列保留原名，没配时 user_name 转 userName；返回新对象。\n\nbuildDynamicSql(spec, ctx)：select 形态带 kind/table/columns/where/orderBy，where 每项是 { if, field, op }。if 对应的 ctx 值为 undefined、null、空串或空数组时整条丢掉，没写 if 的保留；剩下按顺序用 AND 连、首条不带 AND，一条不剩不写 WHERE。op 支持 eq（= ?）、gt（> ?）、in（IN (?, ?, ?)，摊平）、like（值两边补 %）。orderBy 追加 ' ORDER BY <field> <DIR>'，dir 只认 asc/desc（不分大小写、输出大写），其它抛错。返回 { sql, args, fullScan }：条件是 like 且值以 % 或 _ 开头、或 field 含 '('（如 'DATE(created_at)'）时 fullScan 为 true。insert 形态按 rows 拼多值 SQL（'VALUES (?, ?), (?, ?)'），args 按行摊平，rows 空返回 null。\n\ncreateSession(mapping, execute, opts)：execute(name, params, sql) 返回行数组。返回 { query(name, params), update(name, params), page(pageNum, pageSize) }，query 返回 { rows, fromCache }。opts.local 默认 true：同 session 同 statementId、同参数结构（键序无关）的第二次 query 不调 execute、fromCache 为 true、rows 同一个数组。opts.namespace 为 true 时二级缓存按 mapping.namespace 跨 session 共享。update 清本会话一级缓存和该 namespace 的二级缓存。page(2, 10) 挂起一次：紧接着的 query 传给 execute 的 sql 末尾追加 ' LIMIT 10, 10'、不读不写缓存、fromCache 为 false；下一次 query 恢复原 sql。",
+    "start": "function createMapper(mapping) {\n  // 先想清楚：一条 SQL 里 #{} 和 ${} 是两个完全不同的东西，值放哪、SQL 长什么样。\n  // 点路径怎么取值，取不到时该发生什么；列名回到对象时怎么改名。\n  return {\n    call(name, params) {\n\n    },\n    mapRow(name, row) {\n\n    }\n  }\n}\n\nfunction buildDynamicSql(spec, ctx) {\n  // 先想：哪些条件该被丢掉，丢掉之后 where 和连通词怎么收尾。\n  // in 的数组怎么变成一串占位符；批量插入的 rows 为空时返回什么。\n}\n\nfunction createSession(mapping, execute, opts) {\n  // 先想：缓存键由什么组成，一级和二级各活多久。\n  // page 挂起之后，只该影响哪一次查询。\n  return {\n    query(name, params) {\n\n    },\n    update(name, params) {\n\n    },\n    page(pageNum, pageSize) {\n\n    }\n  }\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "翻出占位与参数",
+      "short": "映射",
+      "summary": "扫一遍 SQL，把 #{} 换成 ? 并按顺序收参数，${} 原样拼进 SQL；再让 Mapper 方法调出 statementId。",
+      "nodes": [
+        "be.mybatis.core.mapper"
+      ],
+      "steps": [
+        "写出 #{} 与 ${} 两种占位各自的扫描分支",
+        "把 #{} 的值按出现顺序压进 args，支持 #{user.id} 这种点路径",
+        "缺参数时抛错，别把 undefined 拼进 SQL",
+        "拿 '1 OR 1=1' 验一遍两种占位各自落在哪"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "把列名映回属性",
+      "short": "结果映射",
+      "summary": "配了 resultMap 就按表改名，没配就把下划线列名转成驼峰；返回新对象，别动查出来的行。",
+      "nodes": [
+        "be.mybatis.core.mapper"
+      ],
+      "steps": [
+        "先按 resultMap 建一张列名到属性名的映射",
+        "没配 resultMap 时把 user_name 转成 userName",
+        "映射表里没列到的列原样保留",
+        "返回新对象，断言原 row 没被改"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "条件按需拼接",
+      "short": "动态 SQL",
+      "summary": "按 if 开关把条件筛掉，拼出 where；in 摊成占位符、批量插入拼成多值，顺手标出会全表扫的条件。",
+      "nodes": [
+        "be.mybatis.core.dynamic-sql"
+      ],
+      "steps": [
+        "先按 if 过滤条件，空数组、空串、null 都算没值",
+        "首条条件不带 AND，一条不剩就不写 WHERE",
+        "把 in 数组展开成 (?, ?)，批量插入拼 VALUES (...),(...)",
+        "用前导 % 和函数包裹的列验 fullScan 变 true"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "会话管缓存分页",
+      "short": "缓存分页",
+      "summary": "会话先查自己的缓存再看共享缓存，写操作把两层清掉；分页只压到紧接着的那条查询上。",
+      "nodes": [
+        "be.mybatis.core.cache-page"
+      ],
+      "steps": [
+        "用 statementId 加参数结构做缓存键",
+        "把二级缓存挂在 namespace 上，跨 session 共享",
+        "update 之后清本会话与该 namespace 的缓存",
+        "page 之后只改写一次 SQL，验第二次恢复原样"
+      ]
+    }
+  ]
+}

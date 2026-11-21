@@ -1,0 +1,56 @@
+{
+  "id": "be-mq-arch",
+  "version": 3,
+  "domain": "be",
+  "title": "手写消息队列架构",
+  "source": "Kafka / RabbitMQ / RocketMQ 架构模型",
+  "tagline": "写三种 MQ 的最小内核：分区与水位、交换机路由、提交日志与事务消息。",
+  "difficulty": 4,
+  "stacks": ["mq"],
+  "topics": ["arch"],
+  "coach": {
+    "entry": "kafkaProduce",
+    "signature": "kafkaProduce(events, cfg) · amqpRoute(exchange, bindings, msg) · rocketStore(messages)",
+    "brief": "写三种 MQ 的内核：Kafka 分区与高水位、RabbitMQ 交换机路由、RocketMQ 提交日志与事务消息。",
+    "goal": "kafkaProduce(events, cfg)：events 为 [{key,value}]，cfg 为 {topic,partitions,replicas,isr,acks}。返回 {records,committed,hw}，records 为 [{topic,partition,offset}]。key 是字符串时 partition 为字符码之和 % partitions；key 为 null 或 undefined 时按无 key 条目的序号 % partitions 轮询。offset 在每个分区内从 0 递增。acks='0' 时 committed 为 []；'1' 时 committed 为全部 offset；'all' 且 isr===replicas 时也是全部，isr 小于 replicas 时为 []。hw 在 committed 非空时取各分区最大 offset+1 的最小值，否则为 0。keys 为 ['a','b','c','a']、partitions=3 时分区为 [1,2,0,1]、offset 为 [0,0,0,1]，acks='all'、replicas=2、isr=2 时 hw=1。\namqpRoute(exchange, bindings, msg)：exchange 为 {type:'direct'|'fanout'|'topic',name}，bindings 为 [{queue,key}]，msg 为 {routingKey}。返回队列名数组：fanout 时全部队列都收；direct 只收 key 完全相等的；topic 按点切段，* 匹配一段、# 匹配零或多段。结果按 bindings 顺序、同一队列只留一次。bindings 为 [{'q1':'a.*'},{'q2':'a.#'},{'q3':'*.b.c'}]、routingKey='a.b.c' 时得 ['q2','q3']。\nrocketStore(messages)：messages 为 [{id,topic,body,tx}]，tx 取 null、'commit'、'rollback'。返回 {commitlog,consumeQueue,pending,rolledBack}。commitlog 按输入顺序追加，元素为 {id,offset,size}，offset 从 0 累加，size 为 body.length+20；tx 为 null 的半消息进 pending 且不可见，'commit' 才进 consumeQueue（按 topic 分组的 id 数组），'rollback' 进 rolledBack。样例 [{id:'m1',topic:'t',body:'hi',tx:null},{id:'m2',topic:'t',body:'x',tx:'commit'},{id:'m3',topic:'u',body:'abc',tx:'rollback'}] 的 offset 依次为 0、22、43。",
+    "start": "function kafkaProduce(events, cfg) {\n  // 同一个 key 每次都要落在同一个分区；没 key 的怎么轮。\n  // offset 是分区各自编号，水位取哪几个分区的最小值。\n}\n\nfunction amqpRoute(exchange, bindings, msg) {\n  // 三种交换机各一条分支；topic 的 * 和 # 差在匹配几段。\n}\n\nfunction rocketStore(messages) {\n  // 先写日志再建索引；半消息在等什么。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "分区与高水位",
+      "short": "Kafka",
+      "summary": "同一个 key 固定落一个分区、无 key 轮询，各分区独立编号 offset；确认够不够看副本与 ISR。",
+      "nodes": ["be.mq.arch.kafka"],
+      "steps": [
+        "key 先哈希到分区，没 key 就轮流发",
+        "每个分区自己的 offset 从 0 往上加",
+        "只有 acks 满足条件才算提交，再取各分区水位的最小值"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "交换机怎么路由",
+      "short": "RabbitMQ",
+      "summary": "fanout 撒给所有队列，direct 看 key 完全相等，topic 用 * 和 # 逐段匹配。",
+      "nodes": ["be.mq.arch.rabbitmq"],
+      "steps": [
+        "先把三种交换机分开处理",
+        "topic 模式按点切段后逐段匹配",
+        "结果按绑定顺序去重"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "提交日志与事务消息",
+      "short": "RocketMQ",
+      "summary": "所有消息先追加进 CommitLog，再按 topic 建索引；事务消息要等回查通过才对消费者可见。",
+      "nodes": ["be.mq.arch.rocketmq"],
+      "steps": [
+        "按输入顺序写 CommitLog 并累计 offset",
+        "只有提交的消息才进 ConsumeQueue",
+        "半消息挂起、回滚消息单独记账"
+      ]
+    }
+  ]
+}

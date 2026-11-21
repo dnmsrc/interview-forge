@@ -1,0 +1,68 @@
+{
+  "id": "be-spring-mvc",
+  "version": 3,
+  "domain": "be",
+  "title": "手写MVC请求链路",
+  "source": "Spring MVC DispatcherServlet 与 Boot 条件装配",
+  "tagline": "把请求喂进路由与统一返回，再让条件装配走完启动的四个阶段。",
+  "difficulty": 3,
+  "stacks": ["spring"],
+  "topics": ["mvc"],
+  "coach": {
+    "entry": "dispatch",
+    "signature": "dispatch(routes, req) · validate(payload, rules) · bootRun(config)",
+    "brief": "写一个能找到路由并统一返回的入口，再写校验器和条件装配的启动流程。",
+    "goal": "一、dispatch(routes, req)：routes 是 [{ path, method, handler, throws }]，path 里的 :name 是路径参数（匹配任意非空段）；req 是 { method, path, query, body }。按 routes 顺序匹配第一条 method 相同、段数相同且每段都对得上的路由。命中返回 { code: 0, data: { handler, args }, msg: 'ok' }，args 是 query 与路径参数合并后的字符串对象，同名时路径参数覆盖 query；未命中返回 { code: 404, data: null, msg: 'not found' }；命中但 throws 是非空字符串时返回 { code: 500, data: null, msg: throws 的值 }（全局异常处理兜住）。routes=[{path:'/user/:id',method:'GET',handler:'getUser'}]、req={method:'GET',path:'/user/42',query:{v:'1'}} 返回 code 0、data 为 { handler:'getUser', args:{v:'1',id:'42'} }；req.path 为 '/user'（段数不同）返回 404。\n二、validate(payload, rules)：rules 是 { 字段: { type, required, min, max, maxLen } }，type 取 'int'/'str'/'bool'。int 允许整数或能转成整数的字符串，结果转成数字放进 cleaned；required 在缺失或 null 时报错；min/max 只对 int 生效；maxLen 只对 str 生效。返回 { valid, errors, cleaned }：errors 是 [{ field, rule }] 按 rules 声明顺序，rule 取 'required'/'type'/'min'/'max'/'maxLen'，valid 为 errors 是否为空；cleaned 只收通过校验的字段。validate({age:'20'}, {age:{type:'int',min:18}}) 返回 valid true、cleaned {age:20}；validate({name:'abcdef'}, {name:{type:'str',maxLen:3}}) 返回 errors [{field:'name',rule:'maxLen'}]；两者都是空对象时 valid true、errors []。\n三、bootRun(config)：config 是 { classpath, beans, configs }，beans 是已注册 bean 名，configs 是 [{ name, order, requiresClass, provides }]。按 order 升序逐条判断：requiresClass 不在 classpath 或 provides 已在 beans 里就跳过并记入 skipped，否则把 provides 追加进 beans。返回 { beans, phases, skipped }：phases 固定 ['load-env','eval-conditions','register-beans','ready']，beans 原有在前、新注册按处理顺序追加。config={classpath:['DataSource'],beans:['cache'],configs:[{name:'dsAuto',order:2,requiresClass:'DataSource',provides:'dataSource'},{name:'cacheAuto',order:1,requiresClass:'Redis',provides:'redis'}]} 返回 beans ['cache','dataSource']、skipped ['cacheAuto']。",
+    "start": "function dispatch(routes, req) {\n  // 一次请求先比哪几样东西，才能确定落在哪条路由上。\n  // 路径参数和 query 最后要合成一个什么形状的参数对象。\n}\n\nfunction validate(payload, rules) {\n  // 必填、类型、范围、长度各在哪一步判，错误按什么顺序排。\n}\n\nfunction bootRun(config) {\n  // 一条自动配置什么时候该跳过：缺依赖类，还是 bean 已经有人注册。\n  // 启动走到哪几个阶段才算就绪。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "请求先进路由表",
+      "short": "请求链路",
+      "summary": "按声明顺序找路由，路径参数从段里取、query 一并并进来，凑出 handler 要的参数。",
+      "nodes": ["be.spring.mvc.request-flow"],
+      "steps": [
+        "先把路由按顺序排好，method 与段数先筛一遍",
+        "从路径段里取 :name，把 query 转成字符串对象",
+        "让路径值在同名参数上盖过 query"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "出错也走统一出口",
+      "short": "统一处理",
+      "summary": "没命中给 404 结构，handler 抛错交给全局兜底成 500，参数校验的字段错误也按序列出。",
+      "nodes": ["be.spring.mvc.advice"],
+      "steps": [
+        "把三种结果都收进 { code, data, msg } 一个形状",
+        "写校验器：必填、类型转换、上下限与长度各一条规则",
+        "按 rules 的声明顺序排错误，不按出现顺序"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "条件满足才装配",
+      "short": "自动装配",
+      "summary": "逐条评估自动配置：classpath 里没有依赖的类就跳过，容器里已有同名 bean 也不重复注册。",
+      "nodes": ["be.spring.mvc.autoconfig"],
+      "steps": [
+        "按 order 升序处理 configs，先判 requiresClass",
+        "再判 provides 是否已经在 beans 里",
+        "把跳过的配置名和最终的 bean 列表一起返回"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "从启动走到就绪",
+      "short": "启动流程",
+      "summary": "启动阶段固定四步：读环境、评估条件、注册 bean、标记就绪，跑完才算能对外服务。",
+      "nodes": ["be.spring.mvc.boot-startup"],
+      "steps": [
+        "把阶段名按固定顺序写死，不要漏掉 ready",
+        "把装配结果回填到最终 beans 里",
+        "验证空配置也能一路走到 ready"
+      ]
+    }
+  ]
+}

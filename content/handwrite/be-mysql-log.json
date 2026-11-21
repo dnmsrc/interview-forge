@@ -1,0 +1,56 @@
+{
+  "id": "be-mysql-log",
+  "version": 3,
+  "domain": "be",
+  "title": "手写日志与复制",
+  "source": "MySQL redo log / binlog 与主从复制",
+  "tagline": "一次提交先落 redo 再写 binlog，崩了按日志定提交还是回滚。",
+  "difficulty": 4,
+  "stacks": ["mysql"],
+  "topics": ["log"],
+  "coach": {
+    "entry": "commitTxn",
+    "signature": "commitTxn(ops, crashAt) · replicate(binlog, slave) · route(op, cfg)",
+    "brief": "写日志内核的三段：两阶段提交按崩溃点决定提交或回滚、从库重放 binlog、读写分离与分片路由。",
+    "goal": "commitTxn(ops, crashAt)：ops 为 [{id,value}]，按「redo prepare → binlog → redo commit → 应用行」的顺序走。返回 {redo,binlog,applied,decision}：redo 为已写阶段数组，binlog 取 'none'、'partial'、'full'，applied 为应用成功的 id 数组，decision 取 'commit' 或 'rollback'。crashAt 为 null 时 redo=['prepare','commit']、binlog='full'、applied 全量、decision='commit'；'afterPrepare' 时 redo=['prepare']、binlog='none'、applied=[]、rollback；'afterBinlog' 时 redo=['prepare']、binlog='full'，恢复按 binlog 补齐 → applied 全量、commit；'binlogPartial' 时 binlog='partial'、rollback。空 ops 时 applied=[]、decision='commit'。\nreplicate(binlog, slave)：binlog 为 [{pos,id,value}] 按 pos 升序，slave 为 {applied:{},pos}。只重放 pos 大于 slave.pos 的记录，同 id 后到的覆盖先到的，返回 {applied,pos,skipped}：slave.pos 已是末条时 skipped 等于 binlog.length、applied 不变。\nroute(op, cfg)：op 为 {type:'select'|'update',userId,table,consistency}，cfg 为 {shards:4,tablesPerDb:8}。返回 {db,table,node}：db 是 'db_' 加 userId%shards，表是 table 加 '_' 加 floor(userId/shards)%tablesPerDb；update 或 consistency='strong' 走 'master'，select 且 consistency='eventual' 走 'slave'。userId=13、table='t_order' 得 db='db_1'、table='t_order_3'。",
+    "start": "function commitTxn(ops, crashAt) {\n  // 一次提交要写几份日志，先后顺序是什么？\n  // 崩在不同位置，恢复时凭什么决定提交还是回滚。\n}\n\nfunction replicate(binlog, slave) {\n  // 从库从哪条记录接着重放，哪些记录该跳过。\n}\n\nfunction route(op, cfg) {\n  // 先算落到哪个库、哪张表，再决定读主库还是从库。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "两阶段提交的顺序",
+      "short": "两阶段提交",
+      "summary": "把一次提交拆成 redo prepare、binlog、redo commit 三步，再用崩溃点检验恢复时到底提交还是回滚。",
+      "nodes": ["be.mysql.log.redo-binlog-replication"],
+      "steps": [
+        "先按固定顺序把三份日志写出来",
+        "把 crashAt 的四个取值各走一遍",
+        "核对 binlog 完整才允许提交"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "从库重放日志",
+      "short": "主从复制",
+      "summary": "从从库当前位置往后重放 binlog，已重放过的记录跳过，同 id 的变更以后到的为准。",
+      "nodes": ["be.mysql.log.redo-binlog-replication"],
+      "steps": [
+        "比较 pos 决定哪些记录要重放",
+        "把 applied 里同 id 的值覆盖成新值",
+        "把重放到的位置写回 pos"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "分片与读写分离",
+      "short": "分片路由",
+      "summary": "按 userId 算出库名与表名，再按操作类型和一致性要求决定这笔请求走主库还是从库。",
+      "nodes": ["be.mysql.log.redo-binlog-replication"],
+      "steps": [
+        "用取模和整除拆出库名与表名",
+        "写操作和强一致读一律指向主库",
+        "只有最终一致读才落到从库"
+      ]
+    }
+  ]
+}

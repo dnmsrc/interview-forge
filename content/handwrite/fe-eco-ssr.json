@@ -1,0 +1,57 @@
+{
+  "id": "fe-eco-ssr",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写同构渲染决策",
+  "source": "Next.js App Router 与 RSC / ISR 缓存",
+  "tagline": "给页面挑渲染模式，划出服务端与客户端组件的边界，再决定缓存怎么失效。",
+  "difficulty": 4,
+  "stacks": ["eco"],
+  "topics": ["ssr"],
+  "coach": {
+    "entry": "pickMode",
+    "signature": "pickMode(page) · rscPlan(tree) · cacheDecision(entry, req, now)",
+    "brief": "写一个渲染决策器：按页面特征选模式、按组件能力划 RSC 边界、按请求决定缓存命中还是重建。",
+    "goal": "pickMode(page)：page 是 { kind: 'marketing'|'product'|'admin', personal, slowSections }，返回 'SSG'|'ISR'|'SSR'|'CSR'|'streaming' 之一。判定顺序固定：personal 且 slowSections 得 'streaming'；personal 得 'SSR'；kind 为 admin 得 'CSR'、marketing 得 'SSG'、product 得 'ISR'；kind 不认识抛 unknown-kind。样例：{kind:'product'} 得 'ISR'，{kind:'product',personal:true} 得 'SSR'，{kind:'product',personal:true,slowSections:true} 得 'streaming'。\nrscPlan(tree)：节点是 { name, uses, props, children }，uses 含 state/effect/browser 之一的是客户端组件、否则服务端。返回 { server, client, boundaries, badProps } 四个按前序排的数组：父节点是客户端时，整棵子树都算客户端；boundaries 只收父服务端、自己客户端的节点；server 传给客户端的 props 里出现函数值就记 '组件名.键名' 进 badProps。样例：Root(server)>[Header(server), Cart(state, props 里 onGo 是函数)>[Item(server)]] 得 server ['Root','Header']、client ['Cart','Item']、boundaries ['Cart']、badProps ['Cart.onGo']。\ncacheDecision(entry, req, now)：entry 是 { mode, builtAt, revalidateMs, tags, key }，req 是 { tags, userId }。返回 { status: 'HIT'|'STALE'|'MISS', rebuild }：mode 为 ssr 一律 MISS+rebuild；key 不是 'public' 且 userId 对不上 key 里的 id 也得 MISS+rebuild；请求 tags 与缓存 tags 有交集得 STALE+rebuild；isr 用 now-builtAt 与 revalidateMs 比，够大得 STALE+rebuild，否则 HIT；ssg 得 HIT。样例：isr、builtAt 0、revalidateMs 60000、now 59999 得 HIT+false，now 60000 得 STALE+true。",
+    "start": "function pickMode(page) {\n  // 先想：页面里哪几条特征会直接踢掉其他模式，判定顺序怎么排。\n  // 再想：personal 与 slowSections 叠在一起时，答案要先给谁。\n}\n\nfunction rscPlan(tree) {\n  // 先想：一个组件自己算服务端还是客户端，靠什么判断。\n  // 再想：父节点已经是客户端时，子树还能不能回到服务端执行。\n  // 最后想：哪种 props 值从服务端递到客户端就会碎。\n}\n\nfunction cacheDecision(entry, req, now) {\n  // 先想：哪些请求根本不该读共享缓存。\n  // 再想：过期与按 tag 失效，哪个先判断。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先挑渲染模式",
+      "short": "模式",
+      "summary": "把页面特征映射到模式矩阵：个人化、慢区块、后台与营销页各走哪条路，判定顺序不能乱。",
+      "nodes": ["fe.eco.ssr.frameworks"],
+      "steps": [
+        "先判 personal 与 slowSections，这两个优先级最高",
+        "再按 kind 落到 admin、marketing、product 三条分支",
+        "最后兜底：不认识的 kind 直接抛错"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "划服务端与客户端",
+      "short": "边界",
+      "summary": "按 uses 判断组件归属，父节点是客户端时整棵子树跟着进客户端，再挑出跨边界的 props。",
+      "nodes": ["fe.eco.ssr.app-router"],
+      "steps": [
+        "先判每个组件自己是不是客户端组件",
+        "把已判定客户端的节点往下传染给子树",
+        "记下父服务端、子客户端的那几条边界",
+        "跨边界 props 里有函数值就记进 badProps"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "缓存命中还是重建",
+      "short": "缓存",
+      "summary": "ssr 与个人化缓存键先挡掉，再看 tag 是否被失效，最后才是 isr 的过期时间与 ssg 的永久命中。",
+      "nodes": ["fe.eco.ssr.cache"],
+      "steps": [
+        "先处理 ssr 与 userId 对不上缓存键的请求",
+        "请求 tags 与缓存 tags 求交集，非空就强制重建",
+        "isr 用 now 减 builtAt 跟 revalidateMs 比，ssg 直接命中"
+      ]
+    }
+  ]
+}

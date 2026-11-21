@@ -1,0 +1,70 @@
+{
+  "id": "cs-compiler-core",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写表达式编译器",
+  "source": "JavaScript 表达式编译前端：递归下降与栈式指令生成",
+  "tagline": "把一段表达式源码切成 token、建成 AST、折叠常量，再落成一串栈式指令。",
+  "difficulty": 4,
+  "stacks": [
+    "compiler"
+  ],
+  "topics": [
+    "compiler"
+  ],
+  "coach": {
+    "entry": "tokenize",
+    "signature": "tokenize(src) · parse(tokens) · toIR(ast)",
+    "brief": "写编译前端三段：切词、递归下降建 AST、常量折叠后生成栈式指令。",
+    "goal": "一、tokenize(src) 返回 token 数组，最后一项固定是 { type: 'eof' }。整数或小数 → { type: 'num', value: 42 }（'1.5' 的 value 是 1.5）；字母或下划线开头的标识符 → { type: 'name', value: 'x' }，关键字 let 单独成 { type: 'kw', value: 'let' }；+ - * / → { type: 'op', value: '+' }；左右括号 → { type: 'punc', value: '(' }。空格、换行、制表跳过；'#'、单独的 '.' 这类非法字符抛错；空串只返回 eof 一项。例 'let x = 1 + 2*3' 得到 kw(let)、name(x)、op(=)、num(1)、op(+)、num(2)、op(*)、num(3)、eof，一共 9 项。\n二、parse(tokens) 返回 { type: 'Program', body }。语句两种：'let name = expr' → { type: 'Let', name, value }；单独表达式 → { type: 'ExprStmt', expr }。表达式节点：数字 { type: 'Num', value }、变量 { type: 'Id', name }、二元 { type: 'Bin', op, left, right }、取负 { type: 'Unary', op: '-', operand }，括号只改结构不产生节点。* 与 / 优先级高于 + 与 -，同级左结合：'1-2-3' 的顶层是 Bin('-', Bin('-', 1, 2), 3)，'1+2*3' 的顶层是 Bin('+', 1, Bin('*', 2, 3))，'(1+2)*3' 的顶层左孩子是 Bin('+', 1, 2)。括号缺一边、token 流提前结束或 eof 后还有内容都要抛错。\n三、toIR(ast) 返回 { ast, ir }：ast 是折叠后的 Program，ir 是字符串数组。折叠规则：两个子节点都是 Num 的 Bin 直接算出数值（'1 + 2 * 3' 折成 { type: 'Num', value: 7 }）；x + 0、x - 0、x * 1、x / 1 都还原成 x，0 * x 折成 { type: 'Num', value: 0 }。指令规则：Num → 'PUSH 7'；Id → 'LOAD x'；Bin → 先左子树后右子树再 'ADD' / 'SUB' / 'MUL' / 'DIV'；Unary 取负 → 操作数指令后接 'NEG'；Let → 值的指令后接 'STORE x'；ExprStmt → 表达式指令后接 'POP'。例 'let x = 1 + 2 * 3' 的 ir 是 ['PUSH 7', 'STORE x']；'x + 0' 的 ir 是 ['LOAD x', 'POP']；'-x' 的 ir 是 ['LOAD x', 'NEG', 'POP']。",
+    "start": "function tokenize(src) {\n  // 一个字符一个字符往前推：数字能连着吃多久、名字到哪里结束。\n  // 空白跳掉但不算 token，末尾要补什么让后面好收口。\n}\n\nfunction parse(tokens) {\n  // 表达式分几层？哪一层的运算符会先把两边吃掉。\n  // 同优先级的运算怎么保证从左往右算。\n}\n\nfunction toIR(ast) {\n  // 折叠在什么时候做：先看子树，还是先看父节点。\n  // 每个节点对应几条指令，栈上的顺序是左还是右先。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先把源码切碎",
+      "short": "词法",
+      "summary": "按字符扫一遍：数字、标识符、关键字、运算符、括号各成一种 token，空白跳过，非法字符抛错。",
+      "nodes": [
+        "cs.compiler.core.lex-parse"
+      ],
+      "steps": [
+        "写一个按位置前进的循环，先看当前字符属于哪一类",
+        "读数字时把小数点后面的数字一起吃掉，读名字时吃到非标识符字符为止",
+        "读完一个 token 再跳空白，最后补一项 eof",
+        "遇到不认识的字直接抛错，不要默默跳过"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "按优先级建树",
+      "short": "语法",
+      "summary": "用递归下降把 token 流建成 AST：语句两种，表达式按 * / 高于 + -，同级左结合。",
+      "nodes": [
+        "cs.compiler.core.lex-parse",
+        "cs.compiler.core.ast-opt"
+      ],
+      "steps": [
+        "给文法的每一层写一个函数，上层调下层",
+        "语句入口先认 let，认不出就退回表达式语句",
+        "让 '+' 与 '-' 那一层循环吞同级项，保证左结合",
+        "括号只取里面的表达式，缺一边就抛错"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "折叠后变成指令",
+      "short": "优化",
+      "summary": "先做常量折叠与代数化简，再把树按后序压成 PUSH / LOAD / 运算 / STORE 的指令串。",
+      "nodes": [
+        "cs.compiler.core.ast-opt"
+      ],
+      "steps": [
+        "写一个返回新节点的折叠函数，两个子节点都是常量才合并",
+        "把 x+0、x*1、0*x 这类恒等式单独处理",
+        "按后序把每个节点翻成一条或几条指令",
+        "对齐样例：let x = 1 + 2 * 3 只剩 PUSH 7 与 STORE x"
+      ]
+    }
+  ]
+}

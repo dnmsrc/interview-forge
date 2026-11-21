@@ -1,0 +1,68 @@
+{
+  "id": "cs-algo-graph",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写图算法",
+  "source": "图算法内核：遍历与连通分量、Dijkstra、最小生成树与拓扑排序",
+  "tagline": "从邻接表上的 BFS/DFS 走起，再算最短路、最小生成树和拓扑序。",
+  "difficulty": 4,
+  "stacks": ["algo"],
+  "topics": ["graph"],
+  "coach": {
+    "entry": "analyzeGraph",
+    "signature": "analyzeGraph(n, edges) · planRoute(n, edges, from, to) · planBackbone(n, edges)",
+    "brief": "写一套图内核：遍历与连通分量、最短路、生成树与拓扑序。",
+    "goal": "一、analyzeGraph(n, edges)：无向图，节点 0..n-1，edges 是 [a,b]（允许重复边）。邻接点按编号升序访问，bfs、dfs 都从 0 出发（0 孤立就只含 0）。返回 { bfs, dfs, componentCount, componentOf }：componentOf[i] 是 i 所在分量的最小节点号，分量之间按最小节点升序。示例 n=5、edges=[[0,1],[1,2],[3,4]] → bfs [0,1,2]、dfs [0,1,2]、componentCount 2、componentOf [0,0,0,3,3]；n=0 时四项都是空。\n二、planRoute(n, edges, from, to)：有向加权图，edges 是 [u,v,w]，w 为正整数。返回 { dist, path }，path 含起点与终点；from 等于 to → { dist:0, path:[from] }；不可达 → { dist:-1, path:[] }；最短路不唯一时取节点序列字典序较小那条。示例 n=4、edges=[[0,1,2],[1,3,3],[0,2,4],[2,3,1]] → { dist:5, path:[0,1,3] }。\n三、planBackbone(n, edges)：edges 每条既按无向边算 MST，又按 u→v 算拓扑。返回 { mstWeight, topo }：mstWeight 是最小生成树总权重，图不连通给 -1；topo 是入度为零时优先取小编号的拓扑序，有环给 null。示例 n=3、edges=[[0,1,1],[1,2,2],[0,2,5]] → { mstWeight:3, topo:[0,1,2] }；n=2、edges=[[0,1,1],[1,0,1]] → { mstWeight:1, topo:null }。",
+    "start": "function analyzeGraph(n, edges) {\n  // 先想：邻接表按编号排好序，遍历顺序才固定。\n  // 分量怎么从「已访问」里认出来，代表元取谁。\n}\n\nfunction planRoute(n, edges, from, to) {\n  // 先想：每次先拿当前距离最小的点去松弛，已确定的点不再回头。\n  // 等长路径怎么比出字典序更小的那条。\n}\n\nfunction planBackbone(n, edges) {\n  // 先想：MST 按权重从小到大挑边，挑之前先看两端在不在同一块。\n  // 拓扑序里入度为零的候选同时出现时，谁先出。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先把图走一遍",
+      "short": "遍历",
+      "summary": "建邻接表，从 0 出发按编号升序做 BFS 与 DFS，拿到两种遍历序。",
+      "nodes": ["cs.algo.graph.bfs-dfs"],
+      "steps": [
+        "按边建邻接表并给每个邻接表排序",
+        "BFS 用队列，DFS 用递归或栈，起点都是 0",
+        "核对孤立点不会出现在 0 的遍历序里"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "连通分量与代表元",
+      "short": "分量",
+      "summary": "把每条边的两端并到同一块里，算出分量个数和每个点所属分量的最小节点号。",
+      "nodes": ["cs.algo.graph.dsu"],
+      "steps": [
+        "每个点先自成一个分量",
+        "每条边把两端所在分量并掉",
+        "输出代表元取分量里最小的节点号"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "最短路怎么选",
+      "short": "最短路",
+      "summary": "在正权有向图上跑最短路，同时把路径记下来，等长时比字典序。",
+      "nodes": ["cs.algo.graph.shortest-path"],
+      "steps": [
+        "维护未确定点里的最小距离",
+        "松弛成功时把前驱记下来",
+        "遇到等长路径比较整条序列的字典序"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "生成树与拓扑序",
+      "short": "生成树",
+      "summary": "按权重挑够 n-1 条不成环的边，再按入度吐出拓扑序，有环要老实返回 null。",
+      "nodes": ["cs.algo.graph.mst-topo"],
+      "steps": [
+        "按权重升序排边，用分量判断成不成环",
+        "选够 n-1 条边时累加权重，选不够给 -1",
+        "拓扑里入度为零的点取编号最小的那个"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "id": "be-redis-cache",
+  "version": 3,
+  "domain": "be",
+  "title": "手写缓存与分布式锁",
+  "source": "Redis 缓存模式与分布式锁",
+  "tagline": "写缓存读写与兜底，再把 SET NX 锁的抢、放、续期和多数派做出来。",
+  "difficulty": 4,
+  "stacks": ["redis"],
+  "topics": ["cache"],
+  "coach": {
+    "entry": "cacheAside",
+    "signature": "cacheAside(state, op, cfg) · createLock(store, cfg)",
+    "brief": "写两段内核：Cache Aside 的读写与三种异常兜底，再实现带过期校验、续期和多数派的分布式锁。",
+    "goal": "cacheAside(state, op, cfg)：state 为 {cache:{key:{value,expireAt}},db:{key:value}}，op 为 {type:'read',key,now,concurrent?} 或 {type:'write',key,value,now}，cfg 为 {ttlMs,nullTtlMs,jitterMs,bloom}，返回 {source,value,blocked,writeBack,evicted}。read 时缓存存在且 expireAt>now 得 source='cache'、value 为缓存值；未命中且 op.concurrent 为 true 得 source='wait'、blocked=true，不查库也不回填；db 里有该键就把值回填进 state.cache（expireAt=now+ttlMs+jitter）并返回 source='db'、writeBack=true；db 里没有且 cfg.bloom[key]===false 得 source='bloom'、blocked=true；否则回填 value=null（expireAt=now+nullTtlMs）并返回 source='db'、writeBack=true。jitter 为 key 各字符码之和 % jitterMs。write 时先写 state.db 再删 state.cache，返回 source='db'、evicted=true。样例：now=100、ttlMs=1000、jitterMs=100、key='a' 回填后 state.cache.a.expireAt=1197（'a' 码 97），同一 key 在 now=200 再 read 得 source='cache'。\ncreateLock(store, cfg)：store 为 {data:{key:{token,expireAt}}}，cfg 为 {ttlMs}，返回 tryAcquire(key,token,now)、release(key,token,now)、renew(key,token,now)、redlock(stores,key,token,now)。tryAcquire 在键不存在或已过期时写入 {token,expireAt:now+ttlMs} 并返回 {ok:true,expireAt}，否则 {ok:false,expireAt:原过期时间}；release 仅当 token 相同且未过期时删除并返回 true，否则 false 且不删；renew 仅当 token 相同且未过期时把 expireAt 改成 now+ttlMs 并返回 {ok:true,expireAt}，否则 {ok:false}；redlock 对 stores 逐个 tryAcquire，成功数过半返回 {ok:true,acquired:成功下标数组}，不足过半先把已拿到的锁 release 再返回 {ok:false,acquired:[]}。",
+    "start": "function cacheAside(state, op, cfg) {\n  // 命中、未命中、并发等待、布隆挡住，各返回哪个 source？\n  // 写操作是先动库还是先动缓存？\n}\n\nfunction createLock(store, cfg) {\n  // 抢锁、放锁、续期三件事，各自要先比什么。\n  // 多节点时过半怎么算，拿不到时已拿到的怎么处理。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先读缓存再回源",
+      "short": "Cache Aside",
+      "summary": "命中直接返回，未命中查库并回填；写操作按先更新库、再删缓存的顺序走。",
+      "nodes": ["be.redis.cache.patterns"],
+      "steps": [
+        "先写命中和未命中的两支",
+        "再写回填时的过期时间",
+        "写操作只更新库并删缓存"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "三大问题怎么挡",
+      "short": "穿透击穿雪崩",
+      "summary": "穿透用空值缓存和布隆判断，击穿用并发等待，雪崩靠 TTL 加抖动把失效时间散开。",
+      "nodes": ["be.redis.cache.patterns"],
+      "steps": [
+        "空值回填时用更短的 TTL",
+        "并发读未命中直接返回等待",
+        "回填 TTL 用 key 的哈希加一个抖动"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "锁的持有与续期",
+      "short": "分布式锁",
+      "summary": "SET NX 加过期时间，释放要校验 token，续期只对自己持有的锁生效；多节点要过半才算成功。",
+      "nodes": ["be.redis.cache.distributed-lock"],
+      "steps": [
+        "先写 tryAcquire 的过期即抢占",
+        "release 和 renew 都先比 token",
+        "redlock 不足多数时把成功的锁放掉"
+      ]
+    }
+  ]
+}

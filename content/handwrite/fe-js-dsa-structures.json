@@ -1,0 +1,66 @@
+{
+  "id": "fe-js-dsa-structures",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写容器三件套",
+  "source": "JS 数据结构：链表、哈希表与二叉搜索树",
+  "tagline": "用节点串链表、用桶数组存键值、用二叉搜索树把值按序走一遍。",
+  "difficulty": 3,
+  "stacks": [
+    "js"
+  ],
+  "topics": [
+    "dsa"
+  ],
+  "coach": {
+    "entry": "listOps",
+    "signature": "listOps(values, ops) · createHashMap(size) · treeOps(values, order)",
+    "brief": "手写三件容器：链表按位置增删、哈希表按键存取并保序、二叉搜索树按四种顺序遍历。",
+    "goal": "listOps(values, ops)：从数组建一条单链表，按顺序执行 ops，返回 { list: 链表转成的数组, reads: 每次 get 的结果 }。op 有 { op:'push', v }（尾部加）、{ op:'unshift', v }（头部加）、{ op:'insertAt', i, v }（i 从 0 起，i 等于长度时追加，i<0 或 i>长度忽略）、{ op:'removeAt', i }（越界忽略）、{ op:'get', i }（越界记 null）。样例：values=[] 依次 push 2、unshift 1、insertAt i=1 v=9、removeAt i=0 后 list 为 [2,9]，reads 为 []。\ncreateHashMap(size)：桶数固定为 size，冲突挂在桶上。返回 { put(k,v), get(k), remove(k), keys() }。put 覆盖同键且不改键序；remove 后 get 返回 undefined；keys 按首次插入顺序，更新已有键不移动、删掉再插排到末尾；数字 1 与字符串 '1' 是两个键；size=2 时连插 5 个键仍全部可取，get 不到返回 undefined。\ntreeOps(values, order)：按顺序插入建成 BST，重复值不再插入；order 取 'pre'|'in'|'post'|'level'，返回对应遍历的值数组；空数组各序都返回 []。样例：[5,3,8,1,4] 的 pre 为 [5,3,1,4,8]、in 为 [1,3,4,5,8]、level 为 [5,3,8,1,4]。",
+    "start": "function listOps(values, ops) {\n  // 链表节点长什么样，头尾各留什么指针；插入位置怎么走到。\n  // 数组版本也能过，这题只要求行为对，不要求真的省内存。\n}\n\nfunction createHashMap(size) {\n  // 每个桶里装什么；同一个桶挂多个键时怎么找。\n  // 键序跟着插入走，覆盖和删除分别怎么动它。\n}\n\nfunction treeOps(values, order) {\n  // 插入时往左还是往右；重复值停在哪。\n  // 层序要借什么容器，另外三种用递归还是栈。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "链表按位置增删",
+      "short": "链表",
+      "summary": "用节点串起链表，head、tail 各留指针，按 push/unshift/insertAt/removeAt/get 把每个位置算准。",
+      "nodes": [
+        "fe.js.dsa.linear"
+      ],
+      "steps": [
+        "先立节点结构，再用哨兵或头尾指针把空表处理好",
+        "插入先走到前一个位置，再改两条指针",
+        "按题目规则处理越界：忽略或记 null，不抛错"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "哈希桶与键序",
+      "short": "哈希",
+      "summary": "固定桶数、冲突挂链；键按首次插入保序，覆盖不挪位、删除后再插排到末尾。",
+      "nodes": [
+        "fe.js.dsa.hash"
+      ],
+      "steps": [
+        "写一个把键折成桶号的函数，数字键与字符串键要分得开",
+        "写 put 先查再改，get/remove 沿桶里的链找",
+        "维护一份键序，覆盖与删除都别打乱它"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "树按序走一遍",
+      "short": "树",
+      "summary": "按插入顺序建二叉搜索树，再实现前序、中序、后序与层序四种遍历。",
+      "nodes": [
+        "fe.js.dsa.tree"
+      ],
+      "steps": [
+        "把小的往左插、大的往右插，相等就停",
+        "写前中后序用递归，层序用队列",
+        "验证：中序结果必须升序"
+      ]
+    }
+  ]
+}

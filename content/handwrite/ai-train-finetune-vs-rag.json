@@ -1,0 +1,56 @@
+{
+  "id": "ai-train-finetune-vs-rag",
+  "version": 3,
+  "domain": "ai",
+  "title": "手写微调取舍",
+  "source": "参数高效微调与偏好对齐：LoRA 合并、DPO 目标与方案选型",
+  "tagline": "把低秩增量并回权重，算出偏好损失，再决定该微调还是上检索。",
+  "difficulty": 4,
+  "stacks": ["train"],
+  "topics": ["finetune-vs-rag"],
+  "coach": {
+    "entry": "mergeLora",
+    "signature": "mergeLora(base, lora, cfg) · dpoStats(pairs, beta) · chooseStrategy(c, rules)",
+    "brief": "写 LoRA 合并、偏好损失统计和方案选型三个入口。",
+    "goal": "mergeLora(base, lora, cfg)：base 是 m 行 n 列的权重二维数组，lora 带 A（r 行 n 列）与 B（m 行 r 列），cfg 带 rank 与 alpha。缩放系数是 alpha 除以 rank，合并结果第 i 行第 j 列等于原值加上缩放系数乘 B 第 i 行与 A 第 j 列的内积，每个元素保留三位小数。返回与 base 同形的二维数组。base 为 [[1,2]]、A 为 [[1,1]]、B 为 [[1]]、alpha 为 2、rank 为 1 时结果是 [[3,4]]。\n\ndpoStats(pairs, beta)：每对给出策略模型选中项与落选项的对数概率，以及参考模型的同两项。单对 margin 是选中项的相对增量减去落选项的相对增量，loss 是负对数 sigmoid(beta 乘 margin)。返回 margins、losses、meanLoss、badPairs：前两个逐对保留三位小数，meanLoss 是 loss 均值保留三位，badPairs 是 margin 不大于 0 的下标数组，表示模型把偏好写反了。\n\nchooseStrategy(c, rules)：c 带新鲜度天数、文档数、标注对数和风格偏移标记，阈值取新鲜度 30 天、标注对 1000。新鲜度超阈值或文档数达到 50 先判 rag；标注对达标且风格偏移为真判 finetune；其余判 prompt。返回 strategy 与 reasons，reasons 按判定顺序记命中的规则名：新鲜度记 freshness，文档记 docs，标注对记 label-pairs，风格偏移记 style。",
+    "start": "function mergeLora(base, lora, cfg) {\n  // 低秩矩阵怎么乘回原权重，缩放系数从哪两个参数算出来。\n  // 结果形状必须和原权重对齐。\n}\n\nfunction dpoStats(pairs, beta) {\n  // 一对答案相对参考模型是变好还是变差，怎么折算成一个数。\n  // 这个数怎么变成损失，写反的那些对怎么标出来。\n}\n\nfunction chooseStrategy(c, rules) {\n  // 三种手段各解决什么：知识新不新、风格要不要改、标注够不够。\n  // 判定顺序写反了，结论就会偏向某一边。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "把增量并回去",
+      "short": "LoRA",
+      "summary": "低秩增量按缩放系数乘回原权重，形状对齐后每个元素保留三位小数。",
+      "nodes": ["ai.train.finetune-vs-rag.lora-peft"],
+      "steps": [
+        "先按 rank 与 alpha 算出缩放系数，别把两个参数用反",
+        "两层循环算出每个位置的内积，再叠加原值",
+        "验证：只有一行权重时结果也必须是一行，不能多出一维"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "偏好损失怎么算",
+      "short": "对齐",
+      "summary": "用策略与参考模型的差值算 margin，再折算成损失，把写反的偏好挑出来。",
+      "nodes": ["ai.train.finetune-vs-rag.alignment-preference"],
+      "steps": [
+        "先算两项相对参考的增量，再做差得到 margin",
+        "把 margin 乘 beta 后过 sigmoid，取负对数得损失",
+        "验证：选中项概率低于落选项时该下标必须进 badPairs"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "选哪条路",
+      "short": "选型",
+      "summary": "知识新鲜度、标注量、风格需求三者按顺序判，结论要能说清是哪条规则起作用。",
+      "nodes": ["ai.train.finetune-vs-rag.finetune-decision"],
+      "steps": [
+        "先把知识类判据放在前面，别让风格判断抢了先",
+        "命中的规则名跟着结论一起返回，便于复盘",
+        "验证：新鲜度 90 天、标注对 5000 时结论必须是 rag"
+      ]
+    }
+  ]
+}

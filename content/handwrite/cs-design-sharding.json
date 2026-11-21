@@ -1,0 +1,66 @@
+{
+  "id": "cs-design-sharding",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写分库分表",
+  "source": "数据库扩展：分片路由与迁移、雪花 ID、读写分离与跨片分页",
+  "tagline": "给 key 算出分片与迁移去向，用雪花算法发号，再把多片结果合并成正确的一页。",
+  "difficulty": 4,
+  "stacks": [
+    "design"
+  ],
+  "topics": [
+    "sharding"
+  ],
+  "coach": {
+    "entry": "shardPlan",
+    "signature": "shardPlan(key, cfg) · createIdGen({ epoch, workerId }) · createReader(cfg)",
+    "brief": "写三个扩展内核：分片路由与迁移、雪花发号、读写路由与跨片分页。",
+    "goal": "一、shardPlan(key, cfg)：cfg={ mode:'hash'|'range', shards, nextShards, span }。hash 取 key 各字符 charCode 之和 % 分片数；range 取 Math.floor(Number(key)/span) 再截到 [0, 分片数-1]。返回 { shard, nextShard, willMove }：shard 用 shards 算、nextShard 用 nextShards 同口径算、willMove 是两者不等。示例 key='ac'（和 196）、{ mode:'hash', shards:4, nextShards:8 } → { shard:0, nextShard:4, willMove:true }；key='aa'（和 194）→ { shard:2, nextShard:2, willMove:false }；key='550'、{ mode:'range', shards:3, nextShards:6, span:100 } → { shard:2, nextShard:5, willMove:true }。\n二、createIdGen({ epoch, workerId })：返回 { next(now), parse(id) }。id = (now-epoch)×2^22 + workerId×2^12 + seq：同一毫秒 seq 从 0 递增、换毫秒归零，seq 超 4095 抛错，now 比上次小也抛错。parse(id) 返回 { timestamp: Math.floor(id/2^22)+epoch, workerId: Math.floor(id/2^12)%1024, seq: id%4096 }。示例 epoch=0、workerId=3：next(1000) → 4194316288、再 next(1000) → 4194316289、parse(4194316289) → { timestamp:1000, workerId:3, seq:1 }。\n三、createReader({ lagMs })：返回 { route(op), page(shards, offset, limit) }。route 在 op.type 为 'write'、op.needsFresh 为真、或 op.maxLagMs 小于 lagMs 时返回 'primary'，其余返回 'replica'；page 把各片已升序的数组合并成升序，再取 [offset, offset+limit)，offset 越界或 limit ≤0 返回 []。示例 lagMs=50：route({ type:'read', needsFresh:false, maxLagMs:100 }) → 'replica'、maxLagMs=20 → 'primary'、type 为 'write' → 'primary'；page([[1,4,7],[2,3,9],[5,8]], 2, 3) → [3,4,5]。",
+    "start": "function shardPlan(key, cfg) {\n  // 先想：同一个 key 用新旧两种分片数各算一遍，哪一步只差一个取模。\n  // 扩容后会不会搬，取决于是不是跨过了某个整除边界。\n}\n\nfunction createIdGen({ epoch, workerId }) {\n  // 先想：一个整数里要放下时间差、机器号和毫秒内序号，各占多少位。\n  // 同一毫秒序号加一，什么时候要报错而不是硬挤。\n}\n\nfunction createReader(cfg) {\n  // 先想：哪些读不能等主从同步，容忍延迟的读才放给副本。\n  // 多片各给一页结果时，怎么合并成一整段连续的分页。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "算出分片去哪",
+      "short": "分片",
+      "summary": "按哈希或范围把 key 落到分片上，再按新分片数算一遍，标出扩容时会不会搬。",
+      "nodes": [
+        "cs.design.sharding.strategy"
+      ],
+      "steps": [
+        "hash 用字符和取模，range 按 span 切段再截断",
+        "用 nextShards 按同一口径再算一次",
+        "比较两次结果，写出 willMove"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "雪花算法发号",
+      "short": "发号",
+      "summary": "把时间差、机器号、毫秒内序号拼成一个整数，再能从整数里原样反解回来。",
+      "nodes": [
+        "cs.design.sharding.id-gen"
+      ],
+      "steps": [
+        "时间差左移 22 位，机器号左移 12 位",
+        "同一毫秒序号自增，换毫秒归零",
+        "序号溢出与时间回拨都抛错，parse 逐段掩码还原"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "读写分离与分页",
+      "short": "读写分离",
+      "summary": "把写和不能等延迟的读压回主库，其余读走副本，再把多个分片的页拼回一整页。",
+      "nodes": [
+        "cs.design.sharding.readwrite"
+      ],
+      "steps": [
+        "写请求与要求最新的读一律路由到 primary",
+        "能容忍的读走 replica，容忍度要大于复制延迟",
+        "多片结果合并成有序数组后按 offset、limit 切"
+      ]
+    }
+  ]
+}

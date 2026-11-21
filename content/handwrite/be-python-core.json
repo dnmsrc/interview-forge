@@ -1,0 +1,44 @@
+{
+  "id": "be-python-core",
+  "version": 3,
+  "domain": "be",
+  "title": "手写GIL与装饰器",
+  "source": "CPython GIL 调度与装饰器、默认参数语义",
+  "tagline": "按时间片轮转模拟 GIL，再算缓存装饰器与默认参数的账。",
+  "difficulty": 3,
+  "stacks": ["python"],
+  "topics": ["core"],
+  "coach": {
+    "entry": "gilSchedule",
+    "signature": "gilSchedule(tasks, slice) · memoRun(seq) · defaultListBug(calls)",
+    "brief": "用时间片轮转模拟 GIL，再写出缓存装饰器与可变默认参数的真实行为。",
+    "goal": "一、gilSchedule(tasks, slice)：tasks 是 [{ name, cpu, io }]，cpu 是需要占 CPU 的 tick 数，io 是随后 IO 等待的 tick 数，slice 是单线程一次最多连跑几个 CPU tick。所有任务按提交顺序同时就绪：每次取队首任务跑 min(slice, 剩余 cpu) 个 tick 记进 timeline；cpu 跑完就进入 io 等待（期间让出 GIL，别的任务照常跑），io 走完即完成；被时间片打断的回到队尾。返回 { timeline, order, elapsed }：timeline 是每个 CPU tick 的执行者名字，order 是完成顺序（同一 tick 完成按提交顺序），elapsed 是最后结束的时间（没有任务时为 0）。tasks=[] 返回 { timeline: [], order: [], elapsed: 0 }；[{name:'a',cpu:2,io:0},{name:'b',cpu:2,io:0}]、slice=2 返回 timeline ['a','a','b','b']、order ['a','b']、elapsed 4；[{name:'a',cpu:1,io:5},{name:'b',cpu:1,io:0}]、slice=2 返回 timeline ['a','b']、order ['b','a']、elapsed 6。\n二、memoRun(seq)：seq 是参数数组的数组，模拟给纯函数 f(args)=args[0]*2 套上缓存装饰器后依次调用 seq 里每一组参数。返回 { results, hits, misses }：results 是每次的返回值，hits 是命中缓存的次数，misses 是真正执行函数的次数；参数按数组逐项严格相等判断是不是同一组（[1] 与 [1,2] 不同，[1,2] 与 [1,2] 相同）。seq=[] 返回 { results: [], hits: 0, misses: 0 }；[[1],[2],[1]] 返回 results [2,4,2]、hits 1、misses 2；[[0],[0]] 返回 results [0,0]、hits 1、misses 1（0 也要能命中缓存）。\n三、defaultListBug(calls)：模拟 Python 里 def f(x=[]) 这个默认参数只创建一次的坑。calls 是每次调用的实参序列：数字表示传了这个值，null 表示没传、走默认列表。函数把值追加进那个共享的默认列表，并返回本次调用后列表内容的副本（每一项都是数组快照，后面再追加不能改到前面的快照）。calls=[] 返回 []；[1,2] 返回 [[1],[1,2]]；[1,null,2] 返回 [[1],[1],[1,2]]（null 那次不追加）。",
+    "start": "function gilSchedule(tasks, slice) {\n  // 就绪队列怎么排；一个线程最多连跑几个 tick 就让位。\n  // IO 期间 GIL 空着，这段时间谁在跑。\n}\n\nfunction memoRun(seq) {\n  // 缓存表的键长什么样；一组参数什么时候算「同一组」。\n}\n\nfunction defaultListBug(calls) {\n  // 默认值在什么时候被创建；每次返回的快照和那个共享列表是什么关系。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "一个GIL轮着用",
+      "short": "GIL",
+      "summary": "把 CPU 时间片轮转和 IO 让出画在同一条时间线上，看清谁在跑、谁在等。",
+      "nodes": ["be.python.core.gil-concurrency"],
+      "steps": [
+        "维护就绪队列，每次取队首跑一个时间片",
+        "让 CPU 跑完的任务进 IO 等待，io 结束才算完成",
+        "让 IO 期间空出 GIL，别的任务接着跑"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "装饰器与默认值坑",
+      "short": "语言机制",
+      "summary": "缓存装饰器把命中记在外面，可变默认参数却只创建一次，两件事都要在行为上看清。",
+      "nodes": ["be.python.core.lang-advanced"],
+      "steps": [
+        "给缓存装饰器建一张参数组合到结果的表",
+        "按参数逐项比较出缓存键，不能拿数组引用当键",
+        "让默认列表只建一次，每次返回快照而不是同一个数组"
+      ]
+    }
+  ]
+}

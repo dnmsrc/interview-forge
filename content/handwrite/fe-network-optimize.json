@@ -1,0 +1,56 @@
+{
+  "id": "fe-network-optimize",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写加载调度",
+  "source": "连接建立与资源加载：preconnect 名额与资源提示分工",
+  "tagline": "按请求量排连接提示，再给每个资源分派 preload 与优先级。",
+  "difficulty": 3,
+  "stacks": ["network"],
+  "topics": ["optimize"],
+  "coach": {
+    "entry": "connectionPlan",
+    "signature": "connectionPlan(origins, protocol) · assetPriority(assets)",
+    "brief": "写一个加载调度器：给跨域来源排 preconnect 与 dns-prefetch，再按资源类型分派提示与优先级。",
+    "goal": "connectionPlan(origins, protocol) 返回 { hints, connections }，origins 是 [{ host, sameOrigin, requests }]，protocol 为 'http/1.1' 或 'h2'。connections 为 host 到连接数的对象：requests 小于等于 0 记 0；h2 记 1；http/1.1 记 min(6, requests)。hints 只收 sameOrigin 不为 true 且 requests 大于 0 的 host，元素是 { rel, host }：按 requests 降序、相同按 host 字典序排序，http/1.1 前 2 个给 'preconnect'、其余给 'dns-prefetch'；h2 只有前 1 个给 'preconnect'、其余 'dns-prefetch'；输出时 preconnect 全部在前、dns-prefetch 在后。样例：origins [{ host:'api.a.com', requests:8 }, { host:'cdn.b.com', requests:5 }, { host:'img.c.com', requests:2 }]，'http/1.1' → hints [{ rel:'preconnect', host:'api.a.com' }, { rel:'preconnect', host:'cdn.b.com' }, { rel:'dns-prefetch', host:'img.c.com' }]，connections { 'api.a.com':6, 'cdn.b.com':5, 'img.c.com':2 }；同一输入换成 'h2' → 只有 api.a.com 进 preconnect，connections 全是 1。sameOrigin 为 true 的 host 不进 hints，connections 照算；origins 为 [] → { hints:[], connections:{} }。\nassetPriority(assets) 返回 { preload, modulepreload, prefetch, warnings }，assets 是 [{ url, kind, lcp, inHead, lazy, async }]。preload 元素为 { href, as, priority }：lcp 为 true 的 image → as 'image'、priority 'high'，且 lazy 也为 true 时 warnings 追加 'lcp-lazy:' + url；inHead 且 async 不为 true 的 script → as 'script'、priority 'high'；inHead 的 style → as 'style'、priority 'high'；font → as 'font'、priority 'auto'。kind 为 module 的 url 进 modulepreload，kind 为 next-page 的进 prefetch；其余不进任何数组。数组都按 assets 文档顺序；preload 超过 4 条时在 warnings 末尾追加一次 'preload-over-budget'。样例：[{ url:'/hero.avif', kind:'image', lcp:true }, { url:'/app.js', kind:'script', inHead:true }, { url:'/font.woff2', kind:'font' }, { url:'/next.js', kind:'next-page' }, { url:'/mod.mjs', kind:'module' }] → preload 三项（hero.avif/image/high、app.js/script/high、font.woff2/font/auto），modulepreload ['/mod.mjs']，prefetch ['/next.js']，warnings []；hero.avif 再带 lazy:true → warnings ['lcp-lazy:/hero.avif']；assets 里没命中的资源不进任何数组。",
+    "start": "function connectionPlan(origins, protocol) {\n  // 先想：哪些源根本不发提示，提示是省 DNS 还是连握手一起省。\n  // 名额有限，按什么排序取前几个；HTTP/2 下名额怎么变。\n}\n\nfunction assetPriority(assets) {\n  // 先想：每类资源该走 preload、modulepreload 还是 prefetch。\n  // 哪些必须 high，哪种组合会出警告。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先连哪几个源",
+      "short": "连接",
+      "summary": "按请求量给跨域来源排序，有限名额发 preconnect，其余只做 dns-prefetch；HTTP/2 下名额收窄。",
+      "nodes": ["fe.network.optimize.conn-reuse"],
+      "steps": [
+        "先过滤同源与零请求的来源，别给它们发提示",
+        "按请求量降序、同量按域名排序后再分名额",
+        "分别按 http/1.1 与 h2 算连接数和 preconnect 数量"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "分派资源提示",
+      "short": "提示",
+      "summary": "首屏关键资源走 preload 并选对 as，ES module 走 modulepreload，下一页资源只做 prefetch。",
+      "nodes": ["fe.network.optimize.load-priority"],
+      "steps": [
+        "建一张 kind 到提示种类的分发表",
+        "给 preload 填对 as 与 high/auto 优先级",
+        "把 module 与 next-page 分流到各自的数组"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "定优先级与预算",
+      "short": "预算",
+      "summary": "LCP 图必须 high 且不能懒加载，preload 超过四条要报警，提示顺序保持文档顺序。",
+      "nodes": ["fe.network.optimize.load-priority"],
+      "steps": [
+        "先给 LCP 图判 lazy，命中就记一条警告",
+        "统计 preload 条数，超过预算补一条总警告",
+        "核对三个数组都按文档顺序，警告不重复"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "id": "fe-css-box",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写盒模型计算",
+  "source": "CSS 盒模型、box-sizing 与 BFC 外边距折叠",
+  "tagline": "两种盒模型之间换算尺寸，再把相邻外边距折叠成一条间距。",
+  "difficulty": 3,
+  "stacks": [
+    "css"
+  ],
+  "topics": [
+    "box"
+  ],
+  "coach": {
+    "entry": "boxSize",
+    "signature": "boxSize(el) · resolveWidth(el, parentContentWidth) · bfcLayout(container, children)",
+    "brief": "写盒模型三件事：声明宽换算成内容宽和总宽、auto 宽度撑到多少、外边距折叠后的间距。",
+    "goal": "一、boxSize(el)：el 是 { width, height, padding, border, margin, boxSizing }，后三类没写按 0，boxSizing 没写按 'content-box'。返回 { contentWidth, contentHeight, borderBoxWidth, borderBoxHeight, outerWidth, outerHeight }。content-box 下 width 就是内容宽、总宽为 width + 2*(padding + border)；border-box 下 width 就是总宽、内容宽为 width 减 2*(padding + border)，减出负数取 0；outer 再加两侧 margin。例 { width: 100, padding: 10, border: 2, margin: 5 } 返回 contentWidth 100、borderBoxWidth 124、outerWidth 134；boxSizing 换成 border-box 后 contentWidth 为 76。\n二、resolveWidth(el, parentContentWidth)：width 可为数字或 'auto'，带 padding、border、margin、boxSizing、minWidth（默认 0）、maxWidth（默认无穷）。先算总宽：auto 时总宽为 parentContentWidth 减 2*margin（负数取 0），数字时按 boxSizing 换算成总宽；总宽减 2*(padding + border) 得内容宽（负数取 0），用 min/max 夹内容宽，再用夹完的值回算总宽。返回 { contentWidth, borderBoxWidth }。例 parentContentWidth 500、{ width: 'auto', margin: 10 } 返回 { contentWidth: 480, borderBoxWidth: 480 }；再加 maxWidth 200 则内容宽 200。\n三、bfcLayout(container, children)：container 是 { style, marginTop, paddingTop, borderTop }，children 是 [{ marginTop, marginBottom }] 至少一个。返回 { createsBFC, leading, gaps }。createsBFC 为 true 的条件任一条成立：style.overflow 不是 'visible'；style.float 不是 'none'；style.position 是 'absolute' 或 'fixed'；style.display 是 'inline-block'、'flow-root'、'flex'、'grid'。gaps 是相邻两子 marginBottom 与 marginTop 折叠后的间距：两个正数取大、两个负数取更负、一正一负相加。leading 是首子上方高度：createsBFC 为 true 或 paddingTop、borderTop 有大于 0 时不折叠，等于 container.marginTop 加首子 marginTop；否则取两者的折叠值。",
+    "start": "function boxSize(el) {\n  // 声明的宽到底是内容宽还是总宽，两个方向各怎么换。\n  // padding 与 border 各有两侧，别只加一遍。\n}\n\nfunction resolveWidth(el, parentContentWidth) {\n  // auto 的时候谁说了算；min/max 夹在哪一步、夹完要不要回算。\n}\n\nfunction bfcLayout(container, children) {\n  // 哪些样式会造出 BFC；相邻外边距、父子外边距分别怎么折叠。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "内容宽还是总宽",
+      "short": "盒模型",
+      "summary": "同一个 width 在 content-box 与 border-box 下含义不同，四个尺寸要能互相换算。",
+      "nodes": [
+        "fe.css.box.box-model"
+      ],
+      "steps": [
+        "先判断 boxSizing，两种模式下 width 指的不是同一个东西",
+        "把 padding 与 border 按两侧累加，再折算进总宽",
+        "给外层尺寸最后加上两侧 margin"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "auto 到底撑多宽",
+      "short": "宽度",
+      "summary": "auto 宽度先吃掉父内容宽减去左右 margin 的部分，再用 min/max 夹一次并回算总宽。",
+      "nodes": [
+        "fe.css.box.box-model"
+      ],
+      "steps": [
+        "先按 auto 或显式宽度算出未夹取的总宽",
+        "换内容宽时扣掉两侧 padding 与 border",
+        "用 minWidth/maxWidth 夹内容宽，夹完回算总宽"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "外边距折叠多少",
+      "short": "BFC",
+      "summary": "先判断容器是否成为 BFC，再按正正、负负、正负三种情形算相邻与父子的折叠结果。",
+      "nodes": [
+        "fe.css.box.bfc"
+      ],
+      "steps": [
+        "逐条比对四条 BFC 创建条件",
+        "把相邻两子的 marginBottom 与 marginTop 折叠成 gap",
+        "判断父与首子是否折叠，还要看 paddingTop 与 borderTop"
+      ]
+    }
+  ]
+}

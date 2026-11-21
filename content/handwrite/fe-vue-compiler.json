@@ -1,0 +1,84 @@
+{
+  "id": "fe-vue-compiler",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写模板编译器",
+  "source": "Vue 3 模板编译（parse、Block Tree、静态提升、slot 编译）",
+  "tagline": "一段模板字符串进来：语法树、渲染函数、动态标记和提升清单都由你产出。",
+  "difficulty": 4,
+  "stacks": [
+    "vue"
+  ],
+  "topics": [
+    "compiler"
+  ],
+  "coach": {
+    "entry": "compile",
+    "signature": "compile(template) · compileSlot(template)",
+    "brief": "写一个最小模板编译器：切出语法树、生成能跑的 render，再把动态节点与静态子树分开。",
+    "goal": "compile(template)（单根模板）返回 { ast, render, hoisted }。\nast：元素 { type: 'element', tag, props, children }、文本 { type: 'text', content }、插值 { type: 'interpolation', content }，自闭合 children 为 []；静态属性存字符串，绑定属性 ':id=\"msg\"' 记 { id: { bind: 'msg' } }。compile('<div id=\"a\">{{ msg }}</div>') 的 children 是 1 个插值节点。\nrender(scope)：元素变 { type: tag, props, children }、文本变 { type: '#text', text }；插值取 scope[content]（取不到给 ''），绑定属性取不到不进 props；上面的模板 render({ msg: 'hi' }) 深等于 { type: 'div', props: { id: 'a' }, children: [{ type: '#text', text: 'hi' }] }。\npatchFlag：文本插值 1、绑定普通属性 8、:class 绑定 2，静态节点不带；根 vnode 的 dynamicChildren 按前序收带标记的节点。compile('<div>{{ a }}<p>x</p><span :id=\"b\"></span></div>') 的 dynamicChildren 长度 2。\nhoisted：静态子树只建一次，两次 render 的静态子节点必须 ===；hoisted 是被提升静态子树根数（不含根，嵌套只算最外层），compile('<div><p>hi</p>{{ msg }}</div>') 的 hoisted 为 1。\ncompileSlot(template) 返回 { type: 'slot', name, props, fallback, stable }：name 取 name 属性缺省 'default'；fallback 是默认内容的 vnode 数组；props 里的绑定保留 { bind: 'row' }；含 bind 时 stable 为 false。'<slot name=\"header\">默认</slot>' 得 name 'header'、stable true；'<slot :item=\"row\"></slot>' 得 stable false；'<slot></slot>' 得 fallback []、stable true。",
+    "start": "function compile(template) {\n  // 先想：一段模板里标签、属性、文本、插值靠什么区分开。\n  // 再想：哪些东西每次渲染都要重算，哪些编译一次就够。\n  return {\n    ast: null,\n    render(scope) {\n    },\n    hoisted: 0\n  }\n}\n\nfunction compileSlot(template) {\n  // 先想：插槽名、绑定属性、默认内容分别从哪来。\n  // 再想：什么情况下这个插槽算「稳定」。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先切成语法树",
+      "short": "解析",
+      "summary": "把模板串扫成 AST：元素、属性、文本、插值各归各的，再由 AST 生成能接受 scope 的 render。",
+      "nodes": [
+        "fe.vue.compiler.ast-pipeline"
+      ],
+      "steps": [
+        "按字符前进，遇到 '<' 进标签分支，其它进文本分支",
+        "把属性串拆成静态值与 { bind: 表达式 } 两种形态",
+        "把 {{ }} 切成插值节点，自闭合标签不留 children",
+        "写出 render(scope)：插值取 scope，取不到就填空串"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "只标会变的",
+      "short": "Block",
+      "summary": "给会变的节点打上 patchFlag，再把它们收进根节点的动态集合，渲染时只顺着这一小撮走。",
+      "nodes": [
+        "fe.vue.compiler.block-tree"
+      ],
+      "steps": [
+        "文本插值节点标 TEXT，绑定属性标 PROPS，:class 标 CLASS",
+        "静态节点不打标记，渲染时跳过",
+        "把带标记的节点按前序收进根 vnode 的 dynamicChildren",
+        "验证插值加静态标签的模板，动态集合长度对得上"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "不变的不重建",
+      "short": "提升",
+      "summary": "完全静态的子树在编译期先建好，之后每次 render 直接复用同一份，省掉重复创建。",
+      "nodes": [
+        "fe.vue.compiler.static-hoist"
+      ],
+      "steps": [
+        "遍历时先判断一棵子树里有没有动态节点",
+        "没有动态的子树整棵提升，记下提升的根",
+        "render 时对提升过的节点直接拿缓存对象",
+        "验证两次 render 的静态子节点是同一个引用"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "插槽单独编译",
+      "short": "插槽",
+      "summary": "slot 标签要单独认：取出名字、保留绑定形式、收好默认内容，并判断它稳不稳定。",
+      "nodes": [
+        "fe.vue.compiler.slot-compile"
+      ],
+      "steps": [
+        "认出 slot 标签，name 缺省时填 'default'",
+        "把默认内容编译成 fallback 的 vnode 数组",
+        "绑定属性保留成 { bind: 表达式 }，别在这里求值",
+        "有任何绑定时 stable 置 false，否则 true"
+      ]
+    }
+  ]
+}

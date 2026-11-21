@@ -1,0 +1,59 @@
+{
+  "id": "cs-os-linux",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写Linux排障",
+  "source": "Linux 文件系统与线上排查",
+  "tagline": "把 inode 链接、排查指标和进程状态做成可跑的判定器。",
+  "difficulty": 3,
+  "stacks": ["os"],
+  "topics": ["linux"],
+  "coach": {
+    "entry": "fsOps",
+    "signature": "fsOps(ops) · bottleneck(snapshot) · procStates(events)",
+    "brief": "写三个小判定器：链接怎么共享 inode、指标该归因到哪种资源、进程状态怎么流转。",
+    "goal": "一、fsOps(ops)：按顺序执行 {op:'touch'|'link'|'symlink'|'unlink'|'read'}。touch 新建普通文件并分配 inode id i1、i2…；link 给已有普通文件加硬链接，共享 inode 且 nlink+1；symlink 单独建 inode，type='symlink'、target 为绝对路径；unlink 删目录项并 nlink-1，减到 0 就删掉 inode；read 沿 symlink 解析（最多 8 跳，超出记 ELOOP），找不到记 ENOENT。对已存在路径 touch、对缺失文件 link/unlink、拿符号链接做硬链接都抛错。返回 {paths:{path:inodeId}, inodes:{id:{type,nlink,target}}, reads:[{path,ok,inode,reason}]}。样例：touch /a、link /a /b、unlink /a 后 /b 仍指向原 inode 且 nlink=1；read /b 得 ok=true。\n二、bottleneck(snapshot)：snapshot={loadavg:[l1,l5,l15], cpus, cpu:{user,sys,iowait,idle}, memFreePct, procs:[{pid,state}]}。按顺序判定：iowait≥20 记 'io'；loadavg[0]>2*cpus 且 idle≥50 记 'io'；user+sys≥80 记 'cpu'；memFreePct<10 记 'memory'；其余 'idle'。返回 {cause, loadPerCpu, zombies}，loadPerCpu=l1/cpus 保留 2 位小数，zombies 数 state='Z' 的进程。样例：loadavg[0]=12、cpus=4、iowait=35 → cause='io'、loadPerCpu=3；procs 里有一个 Z 则 zombies=1。\n三、procStates(events)：events=[{at,type,pid,ppid}]，type 取 'spawn'/'run'/'sleep'/'disk'/'wait'/'exit'。spawn 建进程且状态为 R，ppid 缺省 1；run/sleep/disk 改状态，对不存在或已死的 pid 抛错；exit 时有活着的父进程且尚未回收就变 Z，否则直接消失，同时把活着的子进程挂到 1 记进 orphans、把僵尸子进程回收；wait 只回收自己的僵尸子进程。返回 {states:{pid:state}, zombies, orphans}，后两者升序。样例：spawn 2 于 1、spawn 3 父 2、exit 2 → states={2:'Z',3:'R'}、zombies=[2]、orphans=[3]。",
+    "start": "function fsOps(ops) {\n  // 先想：路径指向的是目录项，inode 才是文件本身。\n  // 软链接和硬链接，哪一个会额外占一个 inode。\n}\n\nfunction bottleneck(snapshot) {\n  // 先想：load 高但 CPU 闲，说明谁在排队。\n  // iowait、user+sys、内存余量，判断先后顺序排清楚。\n}\n\nfunction procStates(events) {\n  // 先想：父进程退出后，子进程和僵尸各去哪。\n  // 一个进程什么时候从 Z 被回收。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先理清链接关系",
+      "short": "inode",
+      "summary": "建一张路径到 inode 的表，硬链接共享 inode、软链接独占 inode，删除时按引用计数回收。",
+      "nodes": ["cs.os.linux.filesystem-inode"],
+      "steps": [
+        "先给 touch 和 symlink 都分配 inode，分别标 type",
+        "link 只加目录项和 nlink，不新建 inode",
+        "unlink 时把 nlink 减到 0 的 inode 整个去掉",
+        "read 时顺着 target 往下走，记住跳数和环"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "从指标猜瓶颈",
+      "short": "排查",
+      "summary": "看 load、CPU 各类占比和空闲内存，按固定优先级判断这台机器卡在 IO、CPU 还是内存。",
+      "nodes": ["cs.os.linux.troubleshoot-cmds"],
+      "steps": [
+        "先把 load 换成每核负载并保留两位小数",
+        "按 iowait、load 配 idle、CPU 忙、内存的顺序逐条判",
+        "数一遍 procs 里的 Z 状态进程",
+        "返回时确保 cause 只落在四种取值里"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "进程状态会变",
+      "short": "状态",
+      "summary": "按事件流改进程的 R/S/D/Z 状态，处理孤儿挂到 1 与僵尸被父进程回收。",
+      "nodes": ["cs.os.linux.process-states"],
+      "steps": [
+        "先记下每个进程的父进程与当前状态",
+        "exit 时看父进程还在不在，决定变 Z 还是消失",
+        "把活着的子进程挂到 1，把僵尸子进程直接回收",
+        "wait 之后把目标僵尸从 states 里删掉"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "id": "fe-js-dom",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写 DOM 与事件",
+  "source": "DOM 树操作与浏览器事件流",
+  "tagline": "在普通对象树上做增删移动，再让事件沿捕获与冒泡两条路走一遍。",
+  "difficulty": 3,
+  "stacks": [
+    "js"
+  ],
+  "topics": [
+    "dom"
+  ],
+  "coach": {
+    "entry": "applyOps",
+    "signature": "applyOps(root, ops) · dispatchEvent(root, targetId, type)",
+    "brief": "手写 DOM 批量操作与事件派发：把树改对，再让监听按捕获、目标、冒泡的次序被调用。",
+    "goal": "applyOps(root, ops)：root 是普通节点树 { id, tag, children }，就地执行 ops 后返回文档前序的 [{ id, depth }]，只收带 id 的节点、根 depth 为 0。op 有 append（parent 末尾加）、insertBefore（插到 before 前）、move（把已有 id 移到 parent，before 缺省时追加末尾）、remove（连子树一起删）；parent/before/id 找不到时跳过该条不抛错。样例：root 下已有 a、b，执行 insertBefore parent='root'、node={id:'c',tag:'p',children:[]}、before='b' 后返回 [{id:'root',depth:0},{id:'a',depth:1},{id:'c',depth:1},{id:'b',depth:1}]。\ndispatchEvent(root, targetId, type)：节点上 listeners 为 [{ type, capture, handler }]，按 捕获（根到目标的父级，只调 capture:true）→ 目标（capture 的算捕获，其余算冒泡）→ 冒泡（目标的父级到根，只调非 capture）调用，返回 { calls: [{ id, phase }], defaultPrevented }。handler 收到 { type, target, currentTarget, phase, stopPropagation(), preventDefault() }：target 恒为 targetId，currentTarget 为当前节点 id；stopPropagation 后不再调用后续监听；preventDefault 只把 defaultPrevented 置 true；同一节点按注册顺序调用；目标不存在返回 null。",
+    "start": "function applyOps(root, ops) {\n  // root 上改结构，最后怎么按文档顺序把它读成一份列表。\n  // 一条 op 找不到落点时，整次调用该不该停。\n}\n\nfunction dispatchEvent(root, targetId, type) {\n  // 先从根到目标把路径拿到手，再决定正向还是反向走。\n  // 目标和普通祖先的监听，分别在哪个阶段被调用。\n  // stopPropagation 之后，同一节点剩下的监听还调不调。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "增删移动对齐树",
+      "short": "改结构",
+      "summary": "把 append、insertBefore、move、remove 四种操作落到树上，再按文档前序把带 id 的节点读成一份清单。",
+      "nodes": [
+        "fe.js.dom.dom-api"
+      ],
+      "steps": [
+        "先按 id 建一张索引，任何 op 都要先找到落点",
+        "把节点插到兄弟位置，move 时先摘下再挂",
+        "读清单用前序递归，depth 按真实层级给"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "捕获先冒泡后",
+      "short": "事件流",
+      "summary": "把根到目标的路径拆成两段：下行只跑 capture 监听，上行只跑普通监听，目标夹在中间。",
+      "nodes": [
+        "fe.js.dom.event"
+      ],
+      "steps": [
+        "找到目标并把整条祖先路径记下来",
+        "从根走到目标父级，只调 capture:true 的监听",
+        "从目标父级走回根，只调非 capture 的监听"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "委托落在哪个祖先",
+      "short": "委托",
+      "summary": "子节点的事件冒泡到容器时，handler 里能同时看到真正的 target 和当前监听所在的 currentTarget，委托靠这一对值判断。",
+      "nodes": [
+        "fe.js.dom.event",
+        "fe.js.dom.dom-api"
+      ],
+      "steps": [
+        "给事件对象固定带 target 与 currentTarget 两个字段",
+        "给容器挂一个普通监听，点子节点时会收到冒泡",
+        "验证：stopPropagation 后更上层的委托不再被调用"
+      ]
+    }
+  ]
+}

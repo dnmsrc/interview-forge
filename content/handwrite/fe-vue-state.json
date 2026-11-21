@@ -1,0 +1,84 @@
+{
+  "id": "fe-vue-state",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写状态仓库",
+  "source": "Pinia 状态管理（单例 store、$patch/$subscribe、storeToRefs、Setup Store）",
+  "tagline": "一个仓库、两种写法：状态可改可订阅，解构出来还是活的，存档读档都走自己那套。",
+  "difficulty": 3,
+  "stacks": [
+    "vue"
+  ],
+  "topics": [
+    "state"
+  ],
+  "coach": {
+    "entry": "createPinia",
+    "signature": "createPinia(options) · storeToRefs(store)",
+    "brief": "写一个状态仓库内核：单例 store、直接 patch、订阅通知、getter 缓存、storeToRefs 与持久化水合。",
+    "goal": "createPinia(options)（options.storage 可传 { get(key), set(key, value) } 普通对象当存档介质）返回 { defineStore(id, def), useStore(id) }：defineStore 返回 use()，同一 pinia 里同一 id 拿到同一实例（===），不同 id 独立，store.$id 等于 id。def 两种写法——选项式 { state: () => 对象, getters, actions }，组合式是函数调用后返回 { state, getters, actions } 三段，两者产出的 store 行为一致。\nstore 上直接读 state 的键、读 getters、调 actions，action 里 this 指向 store；$patch(对象) 浅合并、$patch(fn) 交给 fn 改；$reset() 回初始；$subscribe(cb) 每次改动后调一次 cb({ type, name }, state)，type 为 'patch' | 'action' | 'reset' | 'ref'，返回取消订阅函数；getter 要缓存，连读两次只算一次，state 变了才重算。样例：state 初始 { count: 0 }、double = count * 2、inc(n) { this.count += n }：double 0，inc(2) 后 count 2、double 4，$patch({ count: 5 }) 后 double 10，$reset() 后 count 0。\nstoreToRefs(store) 返回只含 state 键与 getters 的普通对象，每项是带 .value 的引用，不含 actions 与 $ 开头的键；读 .value 与 store 一致，写 .value 同步回 store 并通知一次（type 'ref'）。样例：const { count, double } = storeToRefs(store) 后 count.value 0、double.value 0；count.value = 3 后 store.count 3；'inc' in refs 为 false。\n持久化与水合：$persist(key) 用 JSON 把当前 state 写进 storage.set；$hydrate(data) 只用 data 里出现的键覆盖 state，存完读回来调 $hydrate 与保存时一致。",
+    "start": "function createPinia(options) {\n  // 先想：同一个 id 为什么只能有一个实例，这个实例存在哪。\n  // 再想：改状态的几条路（action、$patch、ref 写入）最后汇到哪个通知口。\n  return {\n    defineStore(id, def) {\n    },\n    useStore(id) {\n    }\n  }\n}\n\nfunction storeToRefs(store) {\n  // 先想：store 上哪些键该转成 .value，哪些根本不该出现。\n  // 再想：转出来的引用怎么做到读写都落在 store 上。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "仓库只有一份",
+      "short": "单例",
+      "summary": "同一个 id 只建一次实例，改状态不需要 mutation：$patch 直接改，action 直接调。",
+      "nodes": [
+        "fe.vue.state.pinia-vs-vuex"
+      ],
+      "steps": [
+        "建一张 id → store 的登记表，第二次 use 直接返回",
+        "把 state 的键摊到 store 上，getters 与 actions 各挂一边",
+        "action 里的 this 指回 store 本身",
+        "验证两个不同 id 的 store 状态互不影响"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "改完通知谁",
+      "short": "内核",
+      "summary": "$patch 两个形态、$subscribe 每次改动只调一次、$reset 回初始，getter 算过要缓存。",
+      "nodes": [
+        "fe.vue.state.pinia-internals"
+      ],
+      "steps": [
+        "$patch 分别处理对象与函数两种入参",
+        "订阅回调按改动的来源填 type，一次改动只通知一次",
+        "getter 存缓存标志，state 变了先失效再重算",
+        "$reset 重新调一次 state() 并通知"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "解构别丢联路",
+      "short": "解构",
+      "summary": "storeToRefs 把 state 与 getters 转成 .value 引用，actions 不进来，写 .value 要能回到 store。",
+      "nodes": [
+        "fe.vue.state.pinia-internals"
+      ],
+      "steps": [
+        "遍历 store 的键，跳过 $ 开头与函数类型的键",
+        "每项用 getter / setter 包成 { value } 形式",
+        "写 .value 时改 store 并触发一次订阅",
+        "验证解构出来的 double.value 会跟着 count 变"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "setup 与存档",
+      "short": "存档",
+      "summary": "组合式写法同样产出 state / getters / actions 三段；持久化写 storage，水合只覆盖传进来的键。",
+      "nodes": [
+        "fe.vue.state.setup-store"
+      ],
+      "steps": [
+        "判 def 是函数就调用一次，取它返回的三段",
+        "state 既支持对象也支持返回对象的函数",
+        "$persist 用 JSON 写进 storage.set",
+        "$hydrate 逐键覆盖，data 里没有的键保持原值"
+      ]
+    }
+  ]
+}

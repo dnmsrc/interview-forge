@@ -22,6 +22,8 @@ export const STACK_LABEL: Record<string, string> = {
   perf: '性能', python: 'Python', rag: 'RAG', redis: 'Redis', seceq: '安全',
   serving: '推理服务', spring: 'Spring', tools: '工具调用', train: '训练',
   ts: 'TypeScript', uniapp: 'uni-app', vue: 'Vue',
+  // 2026-11 图谱补缺新增：数据访问层、服务端工程、设计模式、数据库原理、编译原理、提示词工程
+  mybatis: 'MyBatis', pattern: '设计模式', prompt: '提示词', server: '服务端', db: '数据库', compiler: '编译原理',
 }
 
 /** 主题：回答「考这个技术的哪一块」 */
@@ -50,7 +52,10 @@ export const TOPIC_LABEL: Record<string, string> = {
   sharding: '分库分表', ship: '交付', sort: '排序', ssr: 'SSR', state: '状态管理',
   storage: '存储', styles: '样式', sync: '同步', tcpip: 'TCP/IP', 'tcpip-overview': 'TCP/IP 概览',
   'tool-calling': '工具调用', toolchain: '工具链', transaction: '事务', transfer: '传输',
-  transport: '传输层', tree: '树', 'type-system': '类型系统', v8: 'V8', web: 'Web',
+  transport: '传输层', tree: '树', 'type-system': '类型系统', v8: 'V8', web: 'Web', worker: 'Worker',
+  // 2026-11 图谱补缺新增主题
+  animation: '动画', compare: '框架对照', db: '数据库', framework: '框架', mybatis: 'MyBatis',
+  pattern: '设计模式', prompt: '提示词', server: '服务端',
 }
 
 /**

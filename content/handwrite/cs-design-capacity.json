@@ -1,0 +1,66 @@
+{
+  "id": "cs-design-capacity",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写容量估算",
+  "source": "容量估算与架构取舍：QPS/带宽/存储、水平扩展与 CAP 选型",
+  "tagline": "按 DAU 估 QPS、带宽与存储，算出机器数，再在 CAP 之间定读写法定数。",
+  "difficulty": 3,
+  "stacks": [
+    "design"
+  ],
+  "topics": [
+    "capacity"
+  ],
+  "coach": {
+    "entry": "estimate",
+    "signature": "estimate(cfg) · scalePlan(cfg) · archPlan(cfg)",
+    "brief": "写一套容量估算：算 QPS 带宽存储、算机器数、算 CAP 下的读写法定数。",
+    "goal": "一、estimate({ dau, reqPerUser, peakFactor, avgKB, retentionDays })：qps = dau×reqPerUser/86400 保留两位小数；peakQps = Math.round(dau×reqPerUser/86400 × peakFactor)；bandwidthMBps = peakQps×avgKB/1024 保留一位小数；storageGB = dau×reqPerUser×avgKB×retentionDays/1048576 保留两位小数。返回 { qps, peakQps, bandwidthMBps, storageGB }。示例 dau=1000000、reqPerUser=10、peakFactor=3、avgKB=2、retentionDays=30 → { qps:115.74, peakQps:347, bandwidthMBps:0.7, storageGB:572.2 }。\n二、scalePlan({ qps, nodeQps, storageGB, nodeGB })：返回 { byQps: Math.ceil(qps/nodeQps), byStorage: Math.ceil(storageGB/nodeGB), nodes: 两者较大 }。示例 { qps:4500, nodeQps:1000, storageGB:900, nodeGB:400 } → { byQps:5, byStorage:3, nodes:5 }；qps 为 0 时 byQps 为 0。\n三、archPlan({ strong, replicas, readRatio })：返回 { mode, quorum:{ r, w }, readTarget }。strong 走 'CP'：w=Math.floor(replicas/2)+1、r=replicas-w+1；否则 'AP'：r=w=1。readTarget 在 strong 为真或 readRatio ≤0.8 时给 'primary'，非强一致且 readRatio>0.8 时给 'replica'。示例 { strong:true, replicas:3, readRatio:0.2 } → { mode:'CP', quorum:{ r:2, w:2 }, readTarget:'primary' }；{ strong:false, replicas:3, readRatio:0.9 } → { mode:'AP', quorum:{ r:1, w:1 }, readTarget:'replica' }。",
+    "start": "function estimate(cfg) {\n  // 先想：一天多少秒、哪些量要乘峰值系数、存储按天怎么累。\n  // 每一步的取整位数不同，别到最后一起四舍五入。\n}\n\nfunction scalePlan(cfg) {\n  // 先想：QPS 和存储是两条独立的瓶颈，最后取谁。\n}\n\nfunction archPlan(cfg) {\n  // 先想：强一致时读写法定数要过半，偏可用时两边的数可以很小。\n  // 读请求什么时候不能读副本。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先估个大概",
+      "short": "估算",
+      "summary": "从 DAU 与人均请求推出日均 QPS，再乘峰值系数、折带宽、按天累计存储。",
+      "nodes": [
+        "cs.design.capacity.estimation"
+      ],
+      "steps": [
+        "先算日均 QPS，用 86400 秒摊平",
+        "乘峰值系数得峰值 QPS，再折成每秒兆字节",
+        "按保留天数和单条体积算存储，换算成 GB"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "要几台才够",
+      "short": "扩展",
+      "summary": "分别按 QPS 和存储算需要的节点数，向上取整后取较大的那个。",
+      "nodes": [
+        "cs.design.capacity.scalability"
+      ],
+      "steps": [
+        "QPS 除以单机承载，向上取整",
+        "存储除以单机容量，向上取整",
+        "两者取大，QPS 为 0 时也要算对"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "在 CAP 之间定数",
+      "short": "取舍",
+      "summary": "按强一致与否定 CP 还是 AP，再把读写法定数和读请求落在哪写出来。",
+      "nodes": [
+        "cs.design.capacity.ddia-tradeoff"
+      ],
+      "steps": [
+        "强一致走 CP，quorum 的读写相加要过半",
+        "偏可用走 AP，读写各取 1",
+        "读多且能忍延迟才把读打到副本"
+      ]
+    }
+  ]
+}

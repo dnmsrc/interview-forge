@@ -1,4 +1,7 @@
 // 手写题 → 进关：地图上有进关入口、点进去落在同一关、返回回到地图且进度真实。
+// ⏸ 暂停执行（2026-11-22）：项目闯关已暂时下线，手写列表卡片直接进工作台；
+// 本脚本针对的是旧关卡入口（/handwrite/:id/map 的通电台/地图），等旧模式恢复或整套替换后再跑。
+// 当前验收门禁见 docs/handwrite-authoring.md §6（r51 + r110 + coverage）。
 // 用法：node scripts/qa/r57-handwrite-enter.mjs
 import { Cdp, sleep } from './cdp.mjs'
 const cdp = await Cdp.connect()

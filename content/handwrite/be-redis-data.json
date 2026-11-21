@@ -1,0 +1,68 @@
+{
+  "id": "be-redis-data",
+  "version": 3,
+  "domain": "be",
+  "title": "手写数据结构内核",
+  "source": "Redis 数据结构、事务与消息通道",
+  "tagline": "按场景挑结构、跑事务与脚本的边界，再模拟 Pub/Sub 与消费组。",
+  "difficulty": 4,
+  "stacks": ["redis"],
+  "topics": ["data"],
+  "coach": {
+    "entry": "planType",
+    "signature": "planType(spec) · execAtomic(store, cmds, opts) · createBus()",
+    "brief": "写一个 Redis 数据层：按场景选类型与编码、跑事务和 Lua 脚本的边界、模拟订阅与消费组两种通道。",
+    "goal": "planType(spec)：spec 为 {scenario,entries,maxLen,allInt}，返回 {type,encoding}。rank 为 zset，entries<=128 且 maxLen<=64 时 encoding='listpack' 否则 'skiplist'；queue 为 list/quicklist；dedupe 为 set，allInt 为 true 且 entries<=512 时 'intset' 否则 'hashtable'；object 为 hash，小对象按 rank 同一条 listpack 规则；counter 为 string，allInt 时 'int'，否则 entries<=44 为 'embstr'、更大 'raw'；signin 为 bitmap、uv 为 hll、nearby 为 geo、mq 为 stream，这四种 encoding 为 null。未知 scenario 抛错。\nexecAtomic(store, cmds, opts)：store 为 {key: 字符串}，cmds 为 [{type:'set'|'incr'|'get',key,value?}]，opts 为 {mode:'multi'|'lua',watchedChanged}。返回 {aborted,atomic,results,store}。watchedChanged 为 true 时整体放弃：aborted=true、results=[]、store 原样。否则按顺序执行：set 写入字符串并返回 'OK'，get 返回当前字符串或 null，incr 把值加 1 返回数字（键不存在按 0 得 1），值不是整数时 results 该位为 null、该键不变、后面命令继续执行且不回滚。atomic 只在 mode='lua' 且真的执行时为 true。store={a:'1'}、cmds 依次为 set b x、incr b、incr a、get a 时 results 为 ['OK',null,2,'2']。\ncreateBus()：返回 subscribe(ch,id)、setOnline(id,on)、publish(ch,payload)、streamAdd(ch,entry)、groupRead(ch,group,consumer,count)、ack(ch,group,ids)、pending(ch,group)。publish 只投给该频道在线订阅者，返回订阅者 id 数组并保持订阅顺序，离线期间的消息不补发；streamAdd 追加条目并返回 id，重复 id 抛错；groupRead 从该组游标往后取最多 count 条、登记到该 consumer 的 pending 并返回条目数组；ack 把 id 从 pending 移除；pending 返回该组未 ack 的 id（按追加顺序）。两个消费组各记各的游标，互不影响。",
+    "start": "function planType(spec) {\n  // 场景要的是排序、去重还是近似统计？先对类型，再对编码。\n  // 紧凑编码的阈值在哪几个数上切换？\n}\n\nfunction execAtomic(store, cmds, opts) {\n  // 事务只保证顺序执行、不保证回滚；脚本多给的保证是什么？\n}\n\nfunction createBus() {\n  // 在线表怎么记，日志和消费组游标各自存在哪。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "按场景挑类型",
+      "short": "类型选型",
+      "summary": "先看场景要什么能力，再选类型；小对象走紧凑编码，超过阈值换成标准结构。",
+      "nodes": ["be.redis.data.structures", "be.redis.data.advanced-types"],
+      "steps": [
+        "把九种场景各对上一个类型",
+        "按 entries 与 maxLen 判断紧凑编码还是标准编码",
+        "整数且量小的 Set 单独走 intset"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "脚本与事务边界",
+      "short": "事务与 Lua",
+      "summary": "MULTI 只保证命令顺序执行、出错不回滚；Lua 额外保证执行期间别的命令插不进来。",
+      "nodes": ["be.redis.data.lua-transaction"],
+      "steps": [
+        "先写 watch 被改时整体放弃的分支",
+        "逐条执行 set/incr/get，运行时报错只影响那一条",
+        "atomic 标记只在 lua 模式置为 true"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "发后即忘的通道",
+      "short": "Pub/Sub",
+      "summary": "Pub/Sub 只投给在线订阅者，离线期间的消息不会补发，用一张在线表就能模拟。",
+      "nodes": ["be.redis.data.pubsub"],
+      "steps": [
+        "订阅时记下频道与订阅者 id",
+        "发布时按订阅顺序挑出在线的人",
+        "把离线订阅者排除在结果之外"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "可回溯的消费组",
+      "short": "Stream",
+      "summary": "Stream 把条目存成日志，消费组各记各的游标，读到但未 ack 的留在 pending 里。",
+      "nodes": ["be.redis.data.pubsub"],
+      "steps": [
+        "每条日志追加时带上 id",
+        "groupRead 从组游标往后取并登记 pending",
+        "ack 之后 pending 里要消失"
+      ]
+    }
+  ]
+}

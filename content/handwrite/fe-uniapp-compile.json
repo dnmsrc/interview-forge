@@ -1,0 +1,56 @@
+{
+  "id": "fe-uniapp-compile",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写跨端编译",
+  "source": "uni-app 跨端编译：条件编译、模板翻译与分端分包",
+  "tagline": "把一份源文件按端裁掉一半、把模板节点翻成目标端写法，再排出主包与分包。",
+  "difficulty": 3,
+  "stacks": ["uniapp"],
+  "topics": ["compile"],
+  "coach": {
+    "entry": "compileConditional",
+    "signature": "compileConditional(source, platform, lang) · translateTree(node, platform) · pagesPlan(routes, platform)",
+    "brief": "写一个跨端编译器：按端裁条件编译块、翻译模板节点、给路由排主包与分包。",
+    "goal": "compileConditional(source, platform, lang) 返回裁剪后的字符串，lang 为 'js'/'json' 用 '// ' 注释、'css' 用 '/* */'、'html' 用 '<!-- -->' 包住指令。支持 #ifdef P1 P2、#ifndef P1 P2、#endif 三种指令，平台标记按空格或 '||' 分隔，大小写敏感；块可嵌套，只有外层全部命中才保留内层行；命中与否移除整块或保留整块内容，指令行本身删除，其余行（含空行与缩进）原样保留后用 '\\n' 连接。未闭合的块按到文件尾闭合。样例 js 源 'const a = 1\\n// #ifdef H5\\nconst b = 2\\n// #endif\\nconst c = 3'：platform 'H5' → 'const a = 1\\nconst b = 2\\nconst c = 3'，platform 'MP-WEIXIN' → 'const a = 1\\nconst c = 3'；css 源 '/* #ifdef H5 */\\n.a { color: red; }\\n/* #endif */' 在 MP-WEIXIN 下得到 ''。\\ntranslateTree(node, platform) 深拷贝 { tag, props, children } 树（文本节点 { tag:'#text', text } 原样返回），不修改入参。platform 'h5'：tag 映射 view→'uni-view'、text→'uni-text'、image→'uni-image'，其余 tag 与 props 不动，children 递归。platform 'mp-weixin'：tag 不动，props 键映射 v-if→'wx:if'、v-else-if→'wx:elif'、v-else→'wx:else'、v-for→'wx:for'、:key→'wx:key'，'@tap' 与 '@click' 都变 'bindtap'，其余 '@x' 变 'bind'+x，其他键原样；props 缺省 {}。其他 platform 抛 Error('unknown platform: ' + platform)。样例 { tag:'view', props:{ 'v-if':'ok', '@tap':'go', class:'btn' }, children:[] } 在 mp-weixin 下 → { tag:'view', props:{ 'wx:if':'ok', bindtap:'go', class:'btn' }, children:[] }，在 h5 下 → tag 变 'uni-view'、props 不变。\\npagesPlan(routes, platform) 返回 { main, subpackages, preload }：routes 是 [{ path, platforms, tabBar, subpackage, preload }]，有 platforms 且不含当前 platform 的路由丢弃（没有 platforms 的全端保留）。main 为 tabBar 为 true 或没有 subpackage 的 path，按 routes 顺序；subpackages 按 subpackage 首次出现顺序分组，元素 { root, pages }，pages 是去掉 root+'/' 前缀的相对路径；被裁空的 root 不出现；preload 为保留下来的、带 preload:true 的分包 root，去重按首次出现顺序。样例 routes [{ path:'pages/index/index', tabBar:true }, { path:'pkgA/list/index', subpackage:'pkgA', preload:true }, { path:'pkgB/me/index', subpackage:'pkgB', platforms:['MP-WEIXIN'] }]，platform 'H5' → main ['pages/index/index']、subpackages [{ root:'pkgA', pages:['list/index'] }]、preload ['pkgA']。",
+    "start": "function compileConditional(source, platform, lang) {\n  // 先想：三种注释形态怎么归一到同一种指令识别。\n  // 嵌套块怎么用栈管，未命中时内层还要不要继续判。\n}\n\nfunction translateTree(node, platform) {\n  // 先想：哪些端改标签、哪些端改属性键，别把两套映射搅在一起。\n  // 搬 children 时怎么保证不改动原树。\n}\n\nfunction pagesPlan(routes, platform) {\n  // 先想：先裁端再分包，还是反过来。\n  // 空分包要不要留，preload 里的 root 和顺序怎么定。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "裁掉别的端",
+      "short": "条件",
+      "summary": "识别 js/css/html 三种注释形态的 #ifdef 块，按平台保留命中内容并支持嵌套。",
+      "nodes": ["fe.uniapp.compile.conditional"],
+      "steps": [
+        "先把三种注释写法归一到同一种指令串",
+        "用栈记录每层的命中状态，外层不命中时内层整块丢弃",
+        "验证跨端标签与未闭合块两种边界"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "翻译模板结构",
+      "short": "模板",
+      "summary": "h5 端换组件标签前缀，小程序端换指令与事件属性键，两套映射各管一层。",
+      "nodes": ["fe.uniapp.compile.cross-platform"],
+      "steps": [
+        "建 h5 的标签映射表与小程序端的属性键映射表",
+        "递归复制 children，文本节点直接返回",
+        "拿同一棵树跑两个端，核对 props 与 children 都没被改"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "分端裁剪分包",
+      "short": "分包",
+      "summary": "先按端裁路由再分组：tabBar 与无分包的路由进主包，其余按 root 归入分包并记下预下载。",
+      "nodes": ["fe.uniapp.compile.conditional"],
+      "steps": [
+        "先过滤 platforms 不含当前端的路由",
+        "按 subpackage 首次出现顺序建分包并算相对路径",
+        "把裁空的分包去掉，再收集 preload 的 root"
+      ]
+    }
+  ]
+}

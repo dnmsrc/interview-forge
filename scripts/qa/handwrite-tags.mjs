@@ -11,7 +11,7 @@ import { join } from 'node:path'
 const root = join(import.meta.dirname, '..', '..')
 const nodesDir = join(root, 'content/nodes')
 const hwDir = join(root, 'content/handwrite')
-const svc = join(root, 'src/main/services/handwrite.ts')
+const svc = join(root, 'src/shared/tag-labels.ts')
 
 // ---------- 1. 知识图谱里真实存在的枚举 ----------
 const nodeStacks = new Set()

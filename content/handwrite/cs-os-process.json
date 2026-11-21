@@ -1,0 +1,58 @@
+{
+  "id": "cs-os-process",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写进程与线程",
+  "source": "Linux 进程调度与线程模型",
+  "tagline": "在进程里跑一个调度器：任务轮流占 CPU，换人要计时，阻塞时谁被连累由模型决定。",
+  "difficulty": 4,
+  "stacks": ["os"],
+  "topics": ["process"],
+  "coach": {
+    "entry": "schedule",
+    "signature": "schedule(tasks, quantum, costMs) · threadModel(kind, tasks)",
+    "brief": "写一个时间片调度器和一套线程模型模拟：算清每段谁在跑、换人花多久、阻塞会卡住谁。",
+    "goal": "一、schedule(tasks, quantum, costMs)：tasks=[{pid,arrive,burst}]。就绪队列先进先出，按时间片轮转；同一时刻先收新到达任务，再把被抢占任务放回队尾；burst 为 0 的任务直接记 finish=arrive、不产生运行段。相邻同 pid 段合并；相邻两段 pid 不同时，后一段开始时间推迟 costMs（与空闲重叠取较晚者）。返回 {timeline:[{pid,start,end}], finish:{pid:end}, switches, overheadMs}。tasks 为空时 timeline=[]、switches=0；quantum<1 抛错。样例：tasks=[{pid:'a',arrive:0,burst:5},{pid:'b',arrive:1,burst:2}]、quantum=2、costMs=1 → a[0,2]、b[3,5]、a[6,9]，finish={a:9,b:5}，switches=2，overheadMs=2。\n二、threadModel(kind, tasks)：tasks=[{id,cpu,block}]，槽内耗时 cpu+block，返回 {wallMs, shareMemory, blockScope}。kind='process' 与 'kernel-thread' 的 wallMs 相同：任务按输入顺序交给最早空闲的槽（并列取先建者，第一个任务用槽 1）；'process' 的 shareMemory=false、blockScope='process'，'kernel-thread' 为 true 与 'thread'。kind='user-thread' 只有一个内核线程，任务串行、一个阻塞全卡，wallMs=Σ(cpu+block)，shareMemory=true、blockScope='all'；tasks 为空时 wallMs=0（shareMemory 仍按 kind 给），未知 kind 抛错。样例：tasks=[{id:'a',cpu:3,block:2},{id:'b',cpu:1,block:0},{id:'c',cpu:2,block:1}] → 前两种 wallMs=5，user-thread 为 9。",
+    "start": "function schedule(tasks, quantum, costMs) {\n  // 先想：就绪队列里排的是谁，时间片用完了这个人往哪放。\n  // 换到另一个 pid 的那一刻，时钟要不要跳一下，跳完谁的时间被推迟。\n}\n\nfunction threadModel(kind, tasks) {\n  // 先想：哪种模型里一个阻塞会连累别人，哪种只卡自己。\n  // 两个槽各自忙到什么时候，下一个任务该交给谁。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先让任务转起来",
+      "short": "调度",
+      "summary": "用先进先出的就绪队列和时间片跑完一组任务，记录每段起止、结束时刻与切换次数。",
+      "nodes": ["cs.os.process.scheduling"],
+      "steps": [
+        "把 arrive 和 burst 读进来，按到达顺序建就绪队列",
+        "每次取队头跑 min(quantum, 剩余)，跑完或时间片到再挑下一个",
+        "队列空了就跳到下一个到达时刻，输出里不留空段",
+        "把相邻同 pid 的段并成一段再输出"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "切换也要花钱",
+      "short": "切换",
+      "summary": "每次换 pid 都把后续时间整体后移 costMs，顺带算清切换次数与总开销。",
+      "nodes": ["cs.os.process.context-switch"],
+      "steps": [
+        "从第二段起检查 pid 是否和上一段不同",
+        "不同就把 costMs 叠到开始时间上，后面的段一起后移",
+        "累加 switches 与 overheadMs，空档不计入任何运行段"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "阻塞会连累谁",
+      "short": "线程模型",
+      "summary": "对比进程、内核线程、用户线程三种模型：阻塞卡住的范围不同，共享内存也不同。",
+      "nodes": ["cs.os.process.thread-vs-process", "cs.os.process.thread-models"],
+      "steps": [
+        "按输入顺序把任务分给最早空闲的槽，槽的占用时间算 cpu+block",
+        "用户线程只留一个内核线程，把任务改成串行累加",
+        "分别填对 shareMemory 与 blockScope",
+        "核对：同样的任务列表在三种 kind 下 wallMs 谁大谁小"
+      ]
+    }
+  ]
+}

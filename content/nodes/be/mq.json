@@ -40,7 +40,11 @@
     "estMinutes": 30,
     "summary": "要能讲 AMQP 的 Exchange/Queue/Binding 模型、direct/fanout/topic/headers 四种交换机路由、消息确认 ack 与拒绝 requeue/死信队列 DLX、RabbitMQ 与 Kafka 在吞吐量、延迟、消息顺序、是否可回溯消费、运维复杂度上的对比，以及业务消息选 RabbitMQ、埋点日志流选 Kafka 的典型决策"
   },
-
+  { "id": "be.mq.arch.rocketmq", "title": "RocketMQ 架构与选型：NameServer、CommitLog 与事务消息", "level": 4, "domain": "be", "stack": "mq", "topic": "arch",
+    "prerequisites": ["be.mq.arch.kafka"],
+    "related": ["be.mq.arch.rabbitmq","be.mq.reliability.delivery"],
+    "mustMaster": true, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 30,
+    "summary": "要能讲 RocketMQ 的轻量 NameServer 路由（无 ZK 依赖）、Broker 的 CommitLog + ConsumeQueue 存储结构（顺序写、索引分离）、同步/异步刷盘与主从同步复制/异步复制的可靠性取舍、事务消息的半消息 + 回查机制；对照 Kafka（分区与消费组、日志分段、ISR）和 RabbitMQ（AMQP 交换机路由、推模型）给出选型结论：高吞吐日志选 Kafka、事务消息与顺序消息场景看 RocketMQ、复杂路由与低延迟小消息看 RabbitMQ" },
   {
     "id": "be.mq.reliability",
     "title": "可靠投递、顺序、幂等与积压",

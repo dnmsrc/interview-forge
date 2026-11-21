@@ -1,0 +1,72 @@
+{
+  "id": "cs-net-http",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写HTTP协议族",
+  "source": "HTTP/1.1、缓存与 TLS/HTTP2",
+  "tagline": "解析报文、判断缓存、协商 TLS 并排好 HTTP/2 的流，一条链路全走通。",
+  "difficulty": 4,
+  "stacks": ["net"],
+  "topics": ["http-overview"],
+  "coach": {
+    "entry": "parseMessage",
+    "signature": "parseMessage(raw) · cacheDecide(entry, req, now) · connectPlan(cfg, streams)",
+    "brief": "写一条 HTTP 链路的三段：拆报文、判缓存、协商 TLS 并按协议排出请求完成顺序。",
+    "goal": "一、parseMessage(raw)：raw 用 \\r\\n 分隔。首行以 'HTTP/' 开头按响应解，返回 {type:'response', version, status, reason}；否则按请求解，返回 {type:'request', method, path, version}。头部键统一小写，重复同名头以后出现的为准；空行之后是 body，长度按 content-length 截取，没有该头时 body=''。keepAlive 规则：HTTP/1.1 默认 true，Connection 为 close 时 false；HTTP/1.0 默认 false，Connection 为 keep-alive 时 true。样例：'GET /a HTTP/1.1\\r\\nContent-Length: 3\\r\\n\\r\\nabc' → method='GET'、path='/a'、body='abc'、keepAlive=true。\n二、cacheDecide(entry, req, now)：entry 为 null 或 {storedAt, resHeaders}，req={headers, now}。entry 为空或响应带 no-store → {action:'miss',ttlLeft:0}。有 max-age=N 且 now-storedAt<=N*1000 → {action:'fresh',ttlLeft:N-floor((now-storedAt)/1000)}；注意恰好等于时仍算 fresh，ttlLeft=0。其余进入协商：req 的 if-none-match 与 etag 相同，或 if-modified-since 与 last-modified 相同 → {action:'not-modified',ttlLeft:0}；否则 {action:'download',ttlLeft:0}。样例：storedAt=1000、max-age=60、now=61000 → fresh、ttlLeft=0；now=61001 且 etag 相同 → not-modified。\n三、connectPlan(cfg, streams)：cfg={client:{ciphers,alpn}, server:{ciphers,alpn}, certValid, dh:{p,g,a,b}}。certValid=false 返回 {error:'cert'}；ciphers 取 client 顺序里第一个双方都支持的，没有返回 {error:'cipher'}；alpn 取 server 顺序里第一个 client 也支持的，都没有则退回 'http/1.1'。双方各自算 g 的 a*b 次方再模 p，返回的 clientKey 与 serverKey 必须相等。streams=[{id,size}]，带宽按 1 单位/ms：alpn 为 'http/1.1' 时串行，order 就是输入顺序；'h2'/'h3' 共享带宽，order 按 size 升序（同 size 保持输入顺序）。返回 {cipher, alpn, clientKey, serverKey, order, totalMs}，totalMs 为 size 之和。样例：streams=[{id:'b',size:4},{id:'a',size:1}] → http/1.1 的 order=['b','a']，h2 的 order=['a','b']，两者 totalMs=5。",
+    "start": "function parseMessage(raw) {\n  // 先想：首行、头部、空行、body 各在哪结束。\n  // 请求和响应的首行长什么样，持久连接看哪个头。\n}\n\nfunction cacheDecide(entry, req, now) {\n  // 先想：强缓存和协商缓存各看哪些字段，谁先判。\n  // 时间边界卡在等号上时，算新鲜还是过期。\n}\n\nfunction connectPlan(cfg, streams) {\n  // 先想：证书、加密套件、ALPN 三关，哪一关失败要直接返回。\n  // 共享带宽时小请求先完成，串行时为什么被前面的大请求挡住。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "报文先拆开",
+      "short": "报文",
+      "summary": "把一行行原始报文拆成首行、头部与 body，顺便判断这条连接还能不能继续用。",
+      "nodes": ["cs.net.http.message"],
+      "steps": [
+        "先按空行把头部与 body 分开",
+        "看首行第一个词是不是 HTTP/ 来判断请求还是响应",
+        "把头部键转小写，重复的留下后一个",
+        "按 content-length 截 body，再按版本和 Connection 定 keepAlive"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "缓存该不该发请求",
+      "short": "缓存",
+      "summary": "先看强缓存还能不能用，过期后再拿 ETag 或 Last-Modified 去和服务端协商。",
+      "nodes": ["cs.net.http.cache"],
+      "steps": [
+        "先处理没有缓存和 no-store 这两种直接落空的情况",
+        "用 now-storedAt 与 max-age 比较，边界要算新鲜",
+        "过期后拿 if-none-match 与 etag 比对",
+        "两类头都对不上时返回 download"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "握手与密钥",
+      "short": "TLS",
+      "summary": "校验证书、挑加密套件与 ALPN，再用双方公钥各算一次共享密钥。",
+      "nodes": ["cs.net.http.tls-handshake"],
+      "steps": [
+        "先查证书，失败立刻返回 cert 错误",
+        "按客户端顺序找第一个双方都支持的加密套件",
+        "ALPN 按服务端顺序挑，挑不到退回 http/1.1",
+        "两边用 g^(a*b) mod p 算密钥，核对结果相等"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "谁先跑完",
+      "short": "协议演进",
+      "summary": "同一条链路上比较 HTTP/1.1 的串行与 HTTP/2、3 的并发流：谁被队头阻塞卡住。",
+      "nodes": ["cs.net.http.http2-3"],
+      "steps": [
+        "HTTP/1.1 按输入顺序串行，完成顺序就是请求顺序",
+        "h2/h3 把带宽均分，按 size 从小到大排完成顺序",
+        "同尺寸的流按输入先后稳定排序",
+        "totalMs 一律取 size 之和，别按协议改"
+      ]
+    }
+  ]
+}

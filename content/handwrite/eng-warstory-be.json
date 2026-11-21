@@ -1,0 +1,68 @@
+{
+  "id": "eng-warstory-be",
+  "version": 3,
+  "domain": "eng",
+  "title": "手写后端事故取证",
+  "source": "后端线上事故：JDK7 扩容成环、ThreadLocal 泄漏、线程池与排障顺序",
+  "tagline": "从指针快照、线程池配置和监控读数里还原后端事故现场。",
+  "difficulty": 5,
+  "stacks": ["be"],
+  "topics": ["be-warstory"],
+  "coach": {
+    "entry": "findRing",
+    "signature": "findRing(table) · workerAudit(cfg) · triage(signals)",
+    "brief": "写扩容成环取证、线程池审计和故障判定三个入口。",
+    "goal": "findRing(table)：快照带桶数量、每桶头节点下标和节点表，节点有 key 与 next 下标，-1 表示链尾。从桶头顺着 next 走，走过的下标再遇到即成环，环上 key 按访问顺序输出。返回 rings、lost、crossBucket：rings 是各桶检出的环，元素是 key 数组；lost 是从任何桶都走不到的 key，按字典序；crossBucket 表示有节点指向别的桶的头。\n\nworkerAudit(cfg)：cfg 带每秒任务数、单任务耗时（毫秒）、核数、队列上限和线程记录。并行度 = ceil(每秒任务数×单任务耗时/1000)；core 取并行度与两倍核数的较小者，max 取较大者，queue 取队列上限与两倍并行数（至少 1）的较小者。线程记录带 ThreadLocal 快照与已清理的键，没清理的记成泄漏。返回 sizing 与 leaks，leaks 每项是线程 id 与键名；每秒 100 个任务、单任务 10 毫秒时并行度为 1。\n\ntriage(signals)：读数含堆与 CPU 占比、慢查询 P99 毫秒、池等待数、阻塞在库上的线程数。按优先级取第一个命中：堆≥95 判 oom，CPU≥95 判 cpu，慢查询≥1000 判 slow-sql，有池等待且阻塞线程≥等待数判 pool-exhaust，否则 healthy。返回 verdict 与 nextStep，动作依次是 dump 堆、抓线程栈、看慢查询日志、看连接池等待、复查。",
+    "start": "function findRing(table) {\n  // 顺着 next 走，什么时候能确定自己绕回来了。\n  // 有些节点从哪个桶都走不到，这种算什么。\n}\n\nfunction workerAudit(cfg) {\n  // 线程池三个参数各自该由什么推出来，队列能不能无限长。\n  // 线程被复用时，它身上还留着上一轮的东西吗。\n}\n\nfunction triage(signals) {\n  // 几个读数同时异常，先信哪一个。\n  // 每种结论现场该先捞什么证据。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "链表绕成环",
+      "short": "成环",
+      "summary": "顺着指针走桶链，用访问标记找出环和走不到的节点，顺带看有没有串桶。",
+      "nodes": ["eng.warstory.be.hashmap-loop"],
+      "steps": [
+        "每个桶单独走链，走过就记下标，再遇到就是环",
+        "走完所有桶再把没碰过的节点挑出来当丢失",
+        "验证：两节点互相指向时 rings 长度为 1、lost 为空"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "线程里的残留",
+      "short": "残留",
+      "summary": "线程池复用线程，ThreadLocal 没清理的键会跟着线程活下来；池参数也得按任务量倒推。",
+      "nodes": ["eng.warstory.be.threadlocal-leak", "eng.warstory.be.threadpool-sizing"],
+      "steps": [
+        "先按任务量与单任务耗时算出需要的并行度",
+        "再拿并行度和核数、队列上限推出三个参数",
+        "验证：线程快照里有一个键没进已清理列表时必须进 leaks"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "慢查询拖全家",
+      "short": "慢查",
+      "summary": "先按读数把结论定下来，再决定取证动作，别一上来就改参数。",
+      "nodes": ["eng.warstory.be.slow-sql"],
+      "steps": [
+        "判定按优先级从内存、CPU 往下列，命中就停",
+        "结论与取证动作一起返回，便于值班直接照做",
+        "验证：堆到 97 时无论 CPU 多高都只能判 oom"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "先看堆还是先看栈",
+      "short": "判定",
+      "summary": "堆满与 CPU 打满表象都能拖慢服务，连接池耗尽又长得像慢查询，判定顺序决定第一步捞什么。",
+      "nodes": ["eng.warstory.be.oom-cpu", "eng.warstory.be.pool-exhaust"],
+      "steps": [
+        "把判定顺序写成一个有序列表，别用并列的条件分支",
+        "连数据库全阻塞但慢查询不高的场景要判到池上",
+        "验证：四个读数都正常时必须返回 healthy"
+      ]
+    }
+  ]
+}

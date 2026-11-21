@@ -1,0 +1,56 @@
+{
+  "id": "fe-virtual-list",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写虚拟列表",
+  "source": "长列表虚拟滚动（前端性能手写题）",
+  "tagline": "一万条数据只渲染十几行：窗口切片、动态高度与分片渲染都由你算。",
+  "difficulty": 3,
+  "stacks": ["perf"],
+  "topics": ["longlist"],
+  "coach": {
+    "entry": "createVirtualList",
+    "signature": "createVirtualList({ itemCount, viewportHeight, estimate })",
+    "brief": "写一个虚拟列表内核：不渲染全部数据，只算当前窗口该渲染哪几项，并能处理测出来的真实高度。",
+    "goal": "createVirtualList 接收 itemCount（总项数）、viewportHeight（视口高度）、estimate（每项估算高度），返回一个对象，至少要有三个方法。\n1) getRange(scrollTop)：返回 { start, end, offsetY }。start/end 是当前视口内需要渲染的下标闭区间（两端都含），offsetY 是 start 这一项距离列表顶部的累计高度（已测量高度用真实值、没测量的用估算值累计）。scrollTop 为 0 时 start 必须是 0；滚到最底部时 end 必须是 itemCount-1，不能越界、也不能少算最后一行；视口恰好从某项的顶部开始时，start 必须正好是那一项。\n2) setHeight(index, height)：登记某一项测量出来的真实高度；之后再调用 getRange，累计偏移必须换成真实高度，且它下面的项位置整体平移。\n3) totalHeight()：返回全部项的高度总和（已测的用真实值，未测的用估算值）。\n另外，planFrames(count, budget)：把一个 count 项的渲染任务按每帧最多 budget 项切成若干批，返回二维数组；count 能被 budget 整除时不能多出空批，count 为 0 时返回空数组。",
+    "start": "function createVirtualList({ itemCount, viewportHeight, estimate }) {\n  // 先只回答一个问题：scrollTop 是 300，每项 40 高、视口 400，\n  // 现在屏幕上应该出现下标几到几？先把这一条算对，再谈测量和分片。\n  return {\n    getRange(scrollTop) {\n      \n    },\n    setHeight(index, height) {\n      \n    },\n    totalHeight() {\n      \n    }\n  }\n}\n\nfunction planFrames(count, budget) {\n  // 一次渲染一千项会卡住一帧；这里只负责把任务切小\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "算出当前窗口",
+      "short": "切片",
+      "summary": "用 scrollTop、视口高度和每项高度，算出视口里真正该渲染的那一段下标，并把累计偏移一起给出。",
+      "nodes": ["fe.perf.longlist.virtual"],
+      "steps": [
+        "用 floor(scrollTop / 每项高度) 求第一项，用视口高度求项数",
+        "把 end 夹到 itemCount-1，别让它越界",
+        "offsetY 用 start 之前的项累计高度，不是 scrollTop 本身"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "把测出来的高度记进去",
+      "short": "测量",
+      "summary": "滚动时某些项会被测出真实高度：登记之后，它下面的项必须整体平移，窗口下标也要跟着重算。",
+      "nodes": ["fe.perf.longlist.virtual"],
+      "steps": [
+        "维护一份下标 → 真实高度的表",
+        "每次求累计偏移都先查表，查不到才用估算值",
+        "验证：把第 2 项改成 200 高，窗口起点与 totalHeight 都跟着变"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "一次别渲染太多",
+      "short": "分片",
+      "summary": "窗口再大也不能一帧全渲染：把一批任务按每帧预算切成多批，边界与空批都要处理干净。",
+      "nodes": ["fe.perf.longlist.offload"],
+      "steps": [
+        "按 budget 切批，最后一批允许不满",
+        "整除时不要多出一个空批，count 为 0 返回 []",
+        "验证 10 项、每帧 3 项得到 4 批（3/3/3/1）"
+      ]
+    }
+  ]
+}

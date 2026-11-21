@@ -1,0 +1,84 @@
+{
+  "id": "fe-vue-communication",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写通信通道",
+  "source": "Vue 3 组件通信（props / emit、$attrs / expose、provide-inject、插槽）",
+  "tagline": "父给子的数据怎么筛、子调父怎么回、隔代依赖怎么传、插槽参数怎么交，全由你定规矩。",
+  "difficulty": 3,
+  "stacks": [
+    "vue"
+  ],
+  "topics": [
+    "communication"
+  ],
+  "coach": {
+    "entry": "createChannel",
+    "signature": "createChannel(spec) · createDI(parent) · renderSlots(slots, scope)",
+    "brief": "写一套组件通信通道：筛 props 与 attrs、按声明派发 emit、白名单 expose、隔代 provide/inject、渲染作用域插槽。",
+    "goal": "createChannel(spec)（spec = { props, emits, raw, publicApi }）返回 { props, attrs, emit, model, expose(keys), templateRef }：props 只含声明过的键（raw 有取 raw、没有用 default、都没有不出现）；attrs 是 raw 里没声明也不像事件的键，'on' 开头一律当监听器不进 attrs；emit(name, ...args) 在 emits 里就调 raw['on' + 首字母大写 name] 并返回 true、没声明的不调返回 false（'submit' 找 'onSubmit'、'update:open' 找 'onUpdate:open'）；model(name = 'modelValue') 返回带 .value 的对象，读 raw[name]，写时 emit('update:' + name, 新值) 并让 .value 立刻读到新值；expose(keys) 后 templateRef 只含 publicApi 里这些键，未暴露的 undefined。样例：raw = { count: 5, id: 'x', onSubmit(){} }、props = { count: { default: 1 }, title: { default: 't' } }、emits ['submit'] → props { count: 5, title: 't' }、attrs { id: 'x' }。\ncreateDI(parent?) 返回 { provide(key, value), inject(key, fallback) }，key 可为 Symbol 或字符串：inject 沿父链找最近一次 provide 的同一个引用，找不到返回 fallback；子级同名 provide 只影响自己，父级仍读原来的值。\nrenderSlots(slots, scope) 返回 { 插槽名: vnode 数组 }：函数型用 scope 调用（返回数组展开、单 vnode 包成数组、null 变空数组），数组型原样，字符串或数字转 [{ type: '#text', text: String(值) }]，没给内容的不出现在结果里。样例：{ default: (p) => ({ type: 'span', children: [{ type: '#text', text: p.item }] }) } 配 scope { item: 'a' } 得 default 一项；{ footer: 'hi' } 得 footer [{ type: '#text', text: 'hi' }]。",
+    "start": "function createChannel(spec) {\n  // 先想：声明过的 props、没声明的 attrs、事件监听，三者凭什么分开。\n  // 再想：templateRef 上能看到的东西，为什么只能看到那几样。\n  return {\n    props: {},\n    attrs: {},\n    emit(name) {\n    },\n    model(name) {\n    },\n    expose(keys) {\n    },\n    templateRef: {}\n  }\n}\n\nfunction createDI(parent) {\n  // 先想：provide 的值存在哪，inject 往哪找，父链由谁记。\n  // 再想：同名键被覆盖时，各层分别读到什么。\n}\n\nfunction renderSlots(slots, scope) {\n  // 先想：插槽声明有几种形态，先归一成数组再说。\n  // 再想：scope 是交给谁用的。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "父子的数据约定",
+      "short": "props",
+      "summary": "声明的 prop 才进 props，没声明的落进 attrs；事件按名字找到监听器，没声明的不派发。",
+      "nodes": [
+        "fe.vue.communication.props-emit"
+      ],
+      "steps": [
+        "先按 props 声明筛一遍 raw，缺的用 default 补",
+        "把剩下的键分两路：on 开头当监听器，其余进 attrs",
+        "emit 时按名字拼出监听器键，找不到就不调用",
+        "model 写值时发 update 事件，同时本地先记住新值"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "实例上留个门",
+      "short": "通道",
+      "summary": "expose 决定 templateRef 能看到什么：白名单之外的键访问到 undefined，事件监听也不进 attrs。",
+      "nodes": [
+        "fe.vue.communication.attrs-expose"
+      ],
+      "steps": [
+        "从 publicApi 里按白名单挑键，生成 templateRef",
+        "别把 onXxx 混进 attrs，那是监听器不是透传属性",
+        "验证白名单长度与 templateRef 的键数量一致",
+        "验证未暴露的键读出来是 undefined"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "隔代怎么给",
+      "short": "注入",
+      "summary": "provide 存在自己这层，inject 沿父链找最近的一层，取到的是同一个引用，覆盖也只影响自己。",
+      "nodes": [
+        "fe.vue.communication.provide-inject"
+      ],
+      "steps": [
+        "每个 DI 实例自己记一张键值表，并记住父级",
+        "inject 先查自己，再逐级往上，最后才用 fallback",
+        "验证取到的是同一个对象引用，不是复制品",
+        "验证子级同名覆盖后，父级读到的还是自己的值"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "插槽传参",
+      "short": "插槽",
+      "summary": "作用域插槽是函数，scope 交给它用；具名与动态名原样保留，字符串内容也要归一成 vnode 数组。",
+      "nodes": [
+        "fe.vue.communication.slot-advanced"
+      ],
+      "steps": [
+        "逐键判断插槽声明是函数、数组还是字符串",
+        "函数就用 scope 调用，返回单个 vnode 也要包成数组",
+        "字符串和数字转成文本 vnode",
+        "空的插槽声明不往结果里塞键"
+      ]
+    }
+  ]
+}

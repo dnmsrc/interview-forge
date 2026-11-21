@@ -1,0 +1,66 @@
+{
+  "id": "fe-js-oop",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写原型链继承",
+  "source": "JavaScript 原型链、构造函数继承与 this 绑定",
+  "tagline": "用构造函数和 prototype 搭继承链，再让被摘下来的方法仍认准主人。",
+  "difficulty": 3,
+  "stacks": [
+    "js"
+  ],
+  "topics": [
+    "oop"
+  ],
+  "coach": {
+    "entry": "createClass",
+    "signature": "createClass(def) · chainOf(instance) · invoke(obj, name, ...args)",
+    "brief": "手写类工厂、原型链遍历与方法调用：new 出来的实例要能一路找到祖先的方法。",
+    "goal": "createClass(def)：def = { name, parent?, init?, methods? }，返回可 new 的构造函数。new 时先以同一实例为 this 从根到子跑 init，再把 methods 挂到 prototype（两个实例上的同一个方法引用相等）；子类同名方法覆盖父类；instanceof 对自身与所有祖先成立。样例：Base 的 init(n) 设 this.n=n，methods 有 inc(){ this.n+=1; return this.n } 与 kind(){ return 'base' }；Child 继承 Base、init(n) 设 this.n=n*2、kind 返回 'child'。则 new Child(3).n 为 6，invoke 其 kind 得 'child'、inc 得 7。\nchainOf(instance)：沿原型链收集 constructor.name，从自身到根、不含 Object，返回数组；普通对象返回 []。上例 chainOf(child) 为 ['Child','Base']。\ninvoke(obj, name, ...args)：沿原型链找方法并以 obj 为 this 调用，返回其返回值；找不到返回 undefined 不抛错。把方法摘下来单独调会丢 this，invoke 仍要作用在 obj 上；n 为 3 的实例连调两次 inc 分别得 4、5。",
+    "start": "function createClass(def) {\n  // 构造函数里 init 先跑谁；方法放哪，实例上还留什么。\n  // instanceof 靠什么成立，原型指针该指向谁。\n}\n\nfunction chainOf(instance) {\n  // 从哪个对象开始往上走，什么时候停。\n}\n\nfunction invoke(obj, name, ...args) {\n  // 方法不在自己身上时去哪找；真正调用时 this 该是谁。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先让实例记住出身",
+      "short": "构造",
+      "summary": "类工厂返回的构造函数要能 new：init 依次执行，实例通过原型指针认到自己的构造函数。",
+      "nodes": [
+        "fe.js.oop.prototype"
+      ],
+      "steps": [
+        "先在构造函数里调父类 init 再调自己的，this 都用这个新实例",
+        "把 prototype 的 constructor 指回自己",
+        "验证：instanceof 对自身和所有祖先都为 true"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "方法挂在链上",
+      "short": "原型链",
+      "summary": "方法只挂在 prototype 上，实例共享同一份；子类同名方法覆盖父类，没覆盖的沿链往上找到。",
+      "nodes": [
+        "fe.js.oop.prototype"
+      ],
+      "steps": [
+        "用 Object.create 让子类原型接上父类原型",
+        "把 methods 逐个别到当前类的 prototype 上",
+        "验证：两个实例上的同一个方法引用相等"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "this 归调用者",
+      "short": "this",
+      "summary": "沿链找到方法后，用调用者对象当 this 执行；方法被摘下来单独调时 this 丢了，invoke 要补回来。",
+      "nodes": [
+        "fe.js.oop.this"
+      ],
+      "steps": [
+        "先写一个沿原型链查方法名的辅助函数",
+        "查到后用 obj 作为 this 调用，参数原样传",
+        "验证：摘下来的方法直接调会丢状态，invoke 不会"
+      ]
+    }
+  ]
+}

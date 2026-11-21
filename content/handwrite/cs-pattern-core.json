@@ -1,0 +1,84 @@
+{
+  "id": "cs-pattern-core",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写模式装配内核",
+  "source": "GoF《设计模式》：工厂装配、代理包装与责任链",
+  "tagline": "写出对象怎么造、怎么做层层包装、怎么按顺序判定并广播事件。",
+  "difficulty": 3,
+  "stacks": [
+    "pattern"
+  ],
+  "topics": [
+    "pattern"
+  ],
+  "coach": {
+    "entry": "createFactory",
+    "signature": "createFactory(spec) · wrapTarget(target, layers) · createFlow(cfg)",
+    "brief": "写出三族模式：对象怎么装配、怎么层层包装、判定链与事件怎么串起来。",
+    "goal": "一、createFactory(spec) 返回 { make(kind, overrides) }。spec 每个键是一个产品，值是 { base, steps, required, singleton }：base 是起始字段，steps 是 [{ field, default }] 的装配步骤，required 是最终必须有值的字段。取值优先级从低到高是 base → steps 默认值 → overrides；kind 不在 spec 里抛错，required 的字段最后是 undefined 或 null 也抛错。例 spec = { user: { base: { role: 'user' }, steps: [{ field: 'name', default: 'anon' }], required: ['id'] }, admin: { base: { role: 'admin' }, singleton: true } }：make('user', { id: 7 }) 得到 { role: 'user', name: 'anon', id: 7 }，make('user') 抛错（缺 id）；make('admin') 两次返回同一引用且忽略 overrides，非 singleton 的两次结果 notSame，改第一次的结果不影响第二次，也不改到 spec.base。\n二、wrapTarget(target, layers) 返回 { call(req) }。target 由场景给：{ name: 'db', handle(req) }，handle 固定返回 { ok: true, value: req.id }。layers 下标 0 最靠近 target，一次调用从最外层穿进去。四类层：{ type: 'log', sink } 每穿过一次往 sink push { target: target.name, id: req.id }；{ type: 'cache' } 以 req.id 为键，命中直接返回第一次的结果（同一引用）且不再往里走；{ type: 'guard', field: 'actor', deny: ['u2'] } 命中 deny 返回 { blocked: true, reason: 'u2' } 且不进内层；{ type: 'adapt', rename: { userId: 'id' } } 进内层前把 req.userId 改名成 req.id 并删掉旧键。layers 为空时 call 直接调 target.handle。顺序要能验：layers 为 [{ type: 'cache' }, { type: 'log', sink }] 时同一个 req 调两次，sink 长度是 2（日志在外层，缓存命中照样记）；两层对调后 sink 长度只能是 1。\n三、createFlow(cfg) 返回 { run(items), subscribe(sink) }。cfg = { checks, strategy }，checks 是 [{ name, field, op, value }]，op 支持 'eq' / 'lt' / 'gt' / 'gte'，strategy 是 'all' 或 'any'。按 checks 顺序逐项判：'all' 全部通过才算 pass，'any' 第一条通过就短路，后面的 check 不再执行；item 缺 field 时该 check 算不通过，不抛错。run 返回 { passed, denied, events }，events 按发生顺序是 { event: 'start', total } → 每个 check 一条 { event: 'check', id, name, ok } → { event: 'pass', id } 或 { event: 'deny', id, failed } → { event: 'done', passed, denied }（done 里放两个数组的长度）。subscribe(sink) 之后每次 run 都把同样的事件按顺序 push 给每个 sink。items 为空时 passed 与 denied 都是空数组，events 只有 start 与 done。",
+    "start": "function createFactory(spec) {\n  // 一次构建有几层来源：起始字段、装配步骤的默认值、调用方覆盖，谁压谁？\n  // 同一个 kind 第二次调用该给新对象还是旧对象，看 spec 里的哪个开关。\n  return {\n    make(kind, overrides) {\n\n    }\n  }\n}\n\nfunction wrapTarget(target, layers) {\n  // layers 谁在最外层？一次 call 从哪头进、从哪头出。\n  // 命中缓存时，外层登记的那条记录该不该照样记下来。\n}\n\nfunction createFlow(cfg) {\n  // 一个 item 进来要过哪些判定，什么条件下提前退出。\n  // 事件在什么时刻发、带哪些字段，订阅者收到的顺序要和返回的一致。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先把对象造出来",
+      "short": "装配",
+      "summary": "按 kind 取起始字段、叠装配步骤的默认值，再让 overrides 覆盖；单例的第二次调用复用同一个对象。",
+      "nodes": [
+        "cs.pattern.core.creational"
+      ],
+      "steps": [
+        "先按 kind 取到 base，再一步步叠加 steps 的默认值",
+        "把 overrides 放到最后覆盖，required 检查放在构造之后",
+        "给 singleton 的 kind 挂一份缓存，第二次直接返回旧对象",
+        "验证一次：非单例的两次结果互不相等，也不是 spec.base 本体"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "一层层包住调用",
+      "short": "包装",
+      "summary": "把日志、缓存、拦截、改名四种层串在 target 外面，下标 0 贴内层，进出的顺序要能逐层数出来。",
+      "nodes": [
+        "cs.pattern.core.structural"
+      ],
+      "steps": [
+        "按 layers 从内往外叠，别把下标 0 当成最外层",
+        "缓存命中时直接返回旧结果，内层一次都不执行",
+        "guard 命中 deny 就返回 blocked，adapt 只在进内层前改一次键名",
+        "拿 log sink 的长度验证外层与内层对调后的差别"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "判定链怎么短路",
+      "short": "责任链",
+      "summary": "逐项过 checks：all 要全部通过，any 第一条通过就停，缺字段算不通过，passed 与 denied 分开收。",
+      "nodes": [
+        "cs.pattern.core.behavioral"
+      ],
+      "steps": [
+        "把 checks 写成按顺序执行的判定，op 支持 eq / lt / gt / gte",
+        "strategy 为 any 时命中第一条就跳出，后面的 check 不再调用",
+        "缺 field 的 item 记成不通过，不要抛错",
+        "按 items 原顺序把结果拆进 passed 与 denied"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "事件按顺序广播",
+      "short": "观察者",
+      "summary": "每次 run 固定走 start、逐条 check、pass 或 deny、done，同一批事件也按序推给订阅的 sink。",
+      "nodes": [
+        "cs.pattern.core.behavioral"
+      ],
+      "steps": [
+        "先把事件骨架钉死，顺序不随 strategy 变",
+        "每个 check 无论成败都发一条，短路之后的不发",
+        "subscribe 的 sink 收到的条数要等于 run 返回的 events 长度",
+        "空 items 也要发 start 与 done 两条"
+      ]
+    }
+  ]
+}

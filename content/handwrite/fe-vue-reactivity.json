@@ -1,0 +1,83 @@
+{
+  "id": "fe-vue-reactivity",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写响应式内核",
+  "source": "Vue 3 响应式系统（Proxy 代理、依赖收集、computed 与 ref 家族）",
+  "tagline": "让读写都过代理，谁读过谁被叫醒，算过的值留住，ref 与 toRef 各守规矩。",
+  "difficulty": 4,
+  "stacks": [
+    "vue"
+  ],
+  "topics": [
+    "reactivity"
+  ],
+  "coach": {
+    "entry": "createReactivity",
+    "signature": "createReactivity() · reactive(target) · effect(fn) · computed(getter) · watch(getter, cb) · ref(v) · shallowRef(v) · toRef(obj, key)",
+    "brief": "写一套响应式内核：代理读写、依赖登记、带缓存的 computed、watch 和 ref 家族全部自己实现。",
+    "goal": "createReactivity() 返回对象，至少含 reactive / effect / computed / watch / ref / shallowRef / toRef 七个函数。\n一、reactive(target)：返回代理但不改原对象——raw = { count: 0, nested: { deep: 1 } }，state = reactive(raw) 后 state !== raw、raw.count 仍是 0；嵌套按需代理，state.nested !== raw.nested，连读两次 state.nested 必须是同一个代理。\n二、effect(fn)：创建时立即跑一次；只有 fn 读过的 key 变了才重跑——只读 state.count 的 effect 在改 state.nested.deep 时不跑；把 state.count 写成同一个值不跑；句柄 stop() 后不再跑；effect 里读过 Object.keys(state) 后新增属性要跑；if (state.on) 分支里读的 key，state.on 变 false 后旧分支再变不该跑。\n三、computed(getter)：创建时不执行，读 .value 才执行一次；依赖不变连读两次只执行一次；依赖变了再读才重算；computed 套 computed 跟着变。watch(getter, cb)：首次不回调，值变时 cb 收到 (新值, 旧值)，同一值不回调，stop() 后不再回调。\n四、ref(v)：.value 可读可写，v 是对象时深层属性变化要触发读它的 effect；shallowRef(v) 只有整体替换 .value 才触发；toRef(obj, 'count') 的 .value 与 obj.count 双向同步，obj 不经 reactive 也一样；reactive 里存的 ref 读取时解包——reactive({ x: ref(1) }).x 等于 1，写 .x = 2 等于改那个 ref 的 .value。",
+    "start": "function createReactivity() {\n  // 先想：「正在执行的 effect」存在哪，读属性时靠什么找到它。\n  // 再想：改动发生时手上有 target 和 key，怎么找回盯着这一对的那群 effect。\n  return {\n    reactive(target) {\n    },\n    effect(fn) {\n    },\n    computed(getter) {\n    },\n    watch(getter, cb) {\n    },\n    ref(value) {\n    },\n    shallowRef(value) {\n    },\n    toRef(obj, key) {\n    }\n  }\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "读写先过代理",
+      "short": "代理",
+      "summary": "把 get / set 两个陷阱接上：读到的嵌套对象再包一层代理，同一个对象只能拿到同一个代理。",
+      "nodes": [
+        "fe.vue.reactivity.proxify"
+      ],
+      "steps": [
+        "写出 get 与 set 两个陷阱，先只做读写透传",
+        "读到的值是对象时返回它的代理并缓存，保证同对象同代理",
+        "验证原对象没有被改写：raw.count 保持 0"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "记下谁在读",
+      "short": "依赖",
+      "summary": "准备一个全局的当前 effect，读时把依赖登记到 target → key → effect 的表里，写时只唤醒对应的那一批。",
+      "nodes": [
+        "fe.vue.reactivity.effect-dep"
+      ],
+      "steps": [
+        "维护 activeEffect：effect 执行前设上、执行完清掉",
+        "建 target → key → effect 集合的依赖表，读时登记",
+        "写相同值直接返回，别唤醒任何人",
+        "被 stop 的 effect 要从所有集合里摘干净"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "算一次就够",
+      "short": "缓存",
+      "summary": "computed 先算再缓存，依赖变脏才重算；watch 在值真的变了之后把新旧值交给回调。",
+      "nodes": [
+        "fe.vue.reactivity.computed-watch"
+      ],
+      "steps": [
+        "给 computed 存一个 dirty 标志和一个缓存值",
+        "读 .value 时先看 dirty，脏了才跑 getter",
+        "watch 触发前比较新旧值，相等就不回调",
+        "验证同一个依赖连读两次只执行一次 getter"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "ref 与解包",
+      "short": "ref",
+      "summary": "ref 用 .value 包一层，shallowRef 只认整体替换，toRef 把读写转发回源对象，reactive 读到 ref 要解包。",
+      "nodes": [
+        "fe.vue.reactivity.ref-family"
+      ],
+      "steps": [
+        "把 ref 写成带 get / set 的 .value 对象",
+        "shallowRef 只跟踪 .value 本身，不深入对象属性",
+        "toRef 的读写都转发到 obj[key] 上",
+        "reactive 的 get / set 里判断值是不是 ref：读解包、写穿透"
+      ]
+    }
+  ]
+}

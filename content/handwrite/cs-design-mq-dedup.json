@@ -1,0 +1,66 @@
+{
+  "id": "cs-design-mq-dedup",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写异步削峰",
+  "source": "消息队列：削峰填谷、幂等消费与延迟/死信投递",
+  "tagline": "用队列把突发流量摊平，用去重表与状态机守住幂等，再把延迟消息和死信跑通。",
+  "difficulty": 4,
+  "stacks": [
+    "design"
+  ],
+  "topics": [
+    "mq-dedup"
+  ],
+  "coach": {
+    "entry": "createQueue",
+    "signature": "createQueue(cfg) · createIdempotent() · createDelayQueue(cfg)",
+    "brief": "写三个消息内核：削峰队列、幂等消费状态机、延迟队列与死信。",
+    "goal": "一、createQueue({ capacity, ratePerSec, now })：返回 { push(n, now), drain(now), depth() }。push 入队 n 条，容量满只收放得下的，返回 { accepted, rejected }。drain 走令牌桶：上次 drain 时间初始为 now、令牌初始 0，按时间每秒补 ratePerSec 个、最多攒 ratePerSec 个；取 min(队列长度, 令牌整数部分) 条，返回 { consumed, remaining }。示例 capacity=5、ratePerSec=2、now=0：push(8,0) → { accepted:5, rejected:3 }；drain(2000) → { consumed:2, remaining:3 }；drain(2500) → { consumed:1, remaining:2 }；drain(3000) → { consumed:1, remaining:1 }。时间由参数给，不许读 Date.now。\n二、createIdempotent()：返回 { handle(msg) }，msg={ id, orderId, action }，action 取 'create'|'pay'|'ship'。同 id 第二次来返回 'duplicate' 且不改状态；状态机只允许 created→paid→shipped，未知订单或跳步返回 'invalid'，正常执行返回 'ok'。示例依次 create(m1,o1) → 'ok'、同 id 再来 → 'duplicate'、ship(m2,o1) → 'invalid'、pay(m3,o1) → 'ok'、ship(m4,o1) → 'ok'。\n三、createDelayQueue({ maxTries, retryMs })：返回 { schedule(id, at), poll(now), fail(id, now), dead() }。schedule 入队并记投递时间，同 id 再 schedule 覆盖；poll 取 at ≤ now 的 id，按 at 升序、同 at 按 id 升序，返回并标记为已投递；fail 只对已投递消息有效（其它返回 'invalid'），失败次数到 maxTries 就进死信返回 'dead'，否则投递时间改成 now + retryMs × 失败次数、重新入队并返回该时间；dead() 按进入顺序返回死信 id。示例 maxTries=2、retryMs=100：schedule('m1',50)、poll(100) → ['m1']、fail('m1',100) → 200、poll(200) → ['m1']、fail('m1',200) → 'dead'、dead() → ['m1']。",
+    "start": "function createQueue(cfg) {\n  // 先想：队列最多装多少，装不下那部分算谁的；令牌按时间怎么攒、上限是多少。\n  return {\n    push(n, now) {\n      \n    },\n    drain(now) {\n      \n    },\n    depth() {\n      \n    }\n  }\n}\n\nfunction createIdempotent() {\n  // 先想：哪些东西是「已经见过」的，哪些是「这个订单的状态」。\n  // 状态机非法和重复消息是两回事，返回值要分开。\n  return {\n    handle(msg) {\n      \n    }\n  }\n}\n\nfunction createDelayQueue({ maxTries, retryMs }) {\n  // 先想：到期时间存在哪，poll 时按什么顺序取；失败一次后时间往后推多少。\n  // 什么算「死信」，进了死信还留不留原投递时间。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "把峰值摊平",
+      "short": "削峰",
+      "summary": "生产者只往有容量的队列里塞，消费者按令牌桶速率慢慢取，突发流量被摊到后面的时间。",
+      "nodes": [
+        "cs.design.mq-dedup.peak-shaving"
+      ],
+      "steps": [
+        "先按容量截断入队条数，返回收了多少、拒了多少",
+        "按距上次消费的时间补令牌，最多攒一秒的量",
+        "取走 min(队列长度, 令牌数) 条，核对尖锐流量被摊开"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "幂等与状态机",
+      "short": "幂等",
+      "summary": "用一组见过的消息 id 挡重复投递，再用订单状态机把乱序和跳步挡成 invalid。",
+      "nodes": [
+        "cs.design.mq-dedup.idempotent"
+      ],
+      "steps": [
+        "先判 id 是否处理过，重复直接返回 duplicate",
+        "再按 action 查当前状态是否允许这一步",
+        "允许才改状态并返回 ok，否则返回 invalid"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "延迟与死信",
+      "short": "延迟队列",
+      "summary": "按投递时间存消息，poll 只取到期的；失败按次数重投，超过上限进死信。",
+      "nodes": [
+        "cs.design.mq-dedup.delay"
+      ],
+      "steps": [
+        "schedule 记下 id 与投递时间，重复 id 覆盖旧值",
+        "poll 取 at ≤ now 的消息，按 at、id 双关键字升序",
+        "fail 时数失败次数，到 maxTries 就挪进死信"
+      ]
+    }
+  ]
+}

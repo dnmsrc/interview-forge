@@ -1,0 +1,66 @@
+{
+  "id": "cs-design-cases",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写经典场景内核",
+  "source": "系统设计实战：秒杀全链路、Feed 推拉与短链发号",
+  "tagline": "把秒杀链路跑出可观测结果，再算 Feed 推拉代价，最后写短链发号与解析。",
+  "difficulty": 4,
+  "stacks": [
+    "design"
+  ],
+  "topics": [
+    "cases"
+  ],
+  "coach": {
+    "entry": "runSeckill",
+    "signature": "runSeckill(cfg, requests) · buildFeed(cfg) · createShortener(startSeq)",
+    "brief": "写三个高频场景内核：秒杀判定链路、Feed 推拉代价、短链发号与解析。",
+    "goal": "一、runSeckill(cfg, requests)：cfg={ stock, perUserLimit, qpsLimit, windowMs }，requests 是 [{ userId, now }] 按 now 升序。每个请求依次判：now-windowMs 到 now（含两端）已放行数达到 qpsLimit 拒 'rate'；该用户已买数达到 perUserLimit 拒 'limit'；库存为 0 拒 'sold-out'。放行则库存减一、userId 进 orders。返回 { orders, rejected, stock }，rejected 是 [{ userId, reason }]。示例 stock=2、perUserLimit=1、qpsLimit=3、windowMs=1000，四人 { userId:1, now:0 }、{ 2,10 }、{ 1,20 }、{ 3,30 } → orders [1,2]、rejected [{ userId:1, reason:'limit' }, { userId:3, reason:'sold-out' }]、stock 0。\n二、buildFeed(cfg)：cfg={ mode:'push'|'pull', users:[{ id, follows }], posts:[{ id, userId, at }] }。feeds 是 { 用户 id: 自己与关注者的 post id }，at 降序、同 at 按 id 升序，每个用户都给键；fanoutWrites 是 push 时每条 post 的粉丝数累加（pull 为 0）；readMerges 是 pull 时每个用户（关注数+1）累加（push 为 0）。示例 users=[{1,[2,3]},{2,[]},{3,[2]}]、posts=[{p1,2,10},{p2,3,20}]：两种模式 feeds 相同、用户 1 得 ['p2','p1']，push 的 fanoutWrites 3，pull 的 readMerges 6。\n三、createShortener(startSeq)：返回 { shorten(url), resolve(code), likely(code) }。号从 startSeq 自增；code 为 62 进制编码、左补 0 到 6 位（字符集 0-9a-zA-Z）；同 url 复用已有 code 不占新号。resolve 先查 64 位布隆（位下标 = code 字符码之和 % 64，shorten 时点亮），位没亮直接 null，亮了查表、没有也 null。示例 createShortener(1)：shorten('u1') → '000001'、再 shorten('u1') → '000001'、shorten('u2') → '000002'；resolve('000002') → 'u2'、resolve('000009') → null、likely('000001') 为 true。",
+    "start": "function runSeckill(cfg, requests) {\n  // 先想：一个请求要过哪几道闸，顺序换了结果就不一样。\n  // 限流看的是时间窗口，限购看的是这个用户，库存看的是全局。\n}\n\nfunction buildFeed(cfg) {\n  // 先想：推模式在写时把内容塞给谁，拉模式在读时把谁的内容捞过来。\n  // 推拉两种写法喂出来的 feeds 必须一样，只是写放大和读放大的账不同。\n}\n\nfunction createShortener(startSeq) {\n  // 先想：号怎么变成 6 位字符，同一个 url 怎么复用旧号。\n  // 布隆位图只能回答「可能在」，查表前先用它挡掉谁。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "秒杀的三道闸",
+      "short": "秒杀",
+      "summary": "按限流、限购、库存三道闸逐个请求判定，放行的扣库存并进异步下单队列。",
+      "nodes": [
+        "cs.design.cases.seckill"
+      ],
+      "steps": [
+        "先按时间窗口数出已放行的请求数",
+        "再查这个用户已经买了几件",
+        "最后才动库存，放行就减一并记进 orders"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "Feed 推与拉",
+      "short": "Feed",
+      "summary": "同一份关注关系和帖子，分别用写时扇出与读时聚合算出同样的信息流，并记两边的放大量。",
+      "nodes": [
+        "cs.design.cases.feed-timeline"
+      ],
+      "steps": [
+        "先按关注关系算出每条帖子的粉丝数",
+        "推模式把帖子塞进粉丝的 feed，拉模式读时再捞",
+        "feed 按时间降序、同时间按帖子 id 升序排"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "短链发号与解析",
+      "short": "短链",
+      "summary": "把自增号编码成 6 位短码，重定向时先过布隆再查表，同一长链要复用短码。",
+      "nodes": [
+        "cs.design.cases.shortlink"
+      ],
+      "steps": [
+        "写 62 进制编码，并把结果左补 0 到 6 位",
+        "shorten 前先查这张 url→code 的表",
+        "resolve 先问布隆位图，再查表兜底"
+      ]
+    }
+  ]
+}

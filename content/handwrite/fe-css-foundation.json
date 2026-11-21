@@ -1,0 +1,66 @@
+{
+  "id": "fe-css-foundation",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写样式层叠",
+  "source": "CSS 选择器匹配与层叠计算（CSS Cascade）",
+  "tagline": "匹配选择器、算特异性，再让 !important 与源顺序决出每个属性的赢家。",
+  "difficulty": 3,
+  "stacks": [
+    "css"
+  ],
+  "topics": [
+    "foundation"
+  ],
+  "coach": {
+    "entry": "matchSelector",
+    "signature": "matchSelector(selector, node) · specificity(selector) · cascade(rules, node, inherited)",
+    "brief": "写层叠计算的三个零件：判断选择器是否命中、给选择器打分、算出元素最终每个属性的值。",
+    "goal": "一、matchSelector(selector, node)：node 是 { tag, id, class, parent }，class 是字符串数组。选择器支持复合写法（div#app.card、.card、*）、后代（空格）、子代（'>'）。从最右一段开始：最后一段必须命中 node 自己，空格左边那段命中某个祖先，'>' 左边那段命中直接父；'*' 匹配任意元素；'.card' 只要求 class 含 card。例：matchSelector('div.card', { tag: 'div', class: ['card'], parent: null }) 为 true；一个 parent 是 div 的 span 对 'div > span' 为 true，parent 换成 p 就为 false。\n二、specificity(selector)：返回 [a, b, c]，a 是 #id 个数、b 是 .class 个数、c 是标签个数，'*' 与组合符不计分。例 'div#app.card' 返回 [1, 1, 1]，'.a.b' 返回 [0, 2, 0]，'*' 返回 [0, 0, 0]。\n三、cascade(rules, node, inherited)：rules 是 [{ selector, prop, value, important }]，数组顺序即源顺序、越靠后越新；inherited 是父级传下来的可继承值。返回 { styles, winners }，winners 是属性名到胜出规则下标的映射。只让匹配 node 的规则参战；important 为 true 压过所有非 important；再逐位比 specificity；还一样就取下标大的。没有任何规则命中的属性，若出现在 inherited 里且是 color、font-size、font-family、line-height 之一，直接采用它的值但不写进 winners。例 rules 为 [{ selector: '.a', prop: 'color', value: 'red' }, { selector: '#x', prop: 'color', value: 'blue' }]，node 的 id 为 x、class 含 a，则 styles.color 为 'blue'、winners.color 为 1。",
+    "start": "function matchSelector(selector, node) {\n  // 选择器从右往左读：最后一段对应谁，空格和 > 分别要求什么。\n}\n\nfunction specificity(selector) {\n  // 一个选择器里三类东西各数几个，谁的分量更大。\n}\n\nfunction cascade(rules, node, inherited) {\n  // 同一属性多条规则，按什么顺序比；继承来的值为什么不在 winners 里。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "选择器怎么匹配",
+      "short": "匹配",
+      "summary": "把选择器拆成若干段，从最右一段倒着对上节点，空格找祖先、'>' 找直接父。",
+      "nodes": [
+        "fe.css.foundation.selector-cascade"
+      ],
+      "steps": [
+        "先按空格和 > 把选择器切成段，保留连接符",
+        "让最后一段同时满足标签、id、class 三条",
+        "往左走祖先或父，走到头都满足才算命中"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "谁的优先级更高",
+      "short": "特异性",
+      "summary": "数一个选择器里有几个 id、几个 class、几个标签，拼成可以逐位比较的三元组。",
+      "nodes": [
+        "fe.css.foundation.selector-cascade"
+      ],
+      "steps": [
+        "扫描字符，分别累加 #、. 与标签名",
+        "通配符与组合符不计分",
+        "输出 [a, b, c]，比较时先比 a"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "算出最终样式",
+      "short": "层叠",
+      "summary": "把匹配的规则按 important、特异性、源顺序排定胜负，缺的继承属性从父级补上。",
+      "nodes": [
+        "fe.css.foundation.selector-cascade"
+      ],
+      "steps": [
+        "先筛出 selector 命中的规则，记住它们的下标",
+        "同一属性逐条比较：important 优先，再比特异性，最后看谁后写",
+        "只在没有规则命中时才用 inherited 补，且不写进 winners"
+      ]
+    }
+  ]
+}

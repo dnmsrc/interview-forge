@@ -137,8 +137,15 @@ function pad(n: number) { return String(n).padStart(2, '0') }
  * 但界面是这张题自己的「通电台」，不是项目闯关的工作台——
  * 手写题要的是「看电怎么走」，不是「填项目任务」。所以路由带题目 id，进 /handwrite/:id/:lv。
  */
-const canEnter = computed(() => !!detail.value?.projectId && !!picked.value?.unlocked)
+/**
+ * 项目闯关已**暂时下线**（2026-11-22）：这一页的关卡仍靠项目那边的判题内核跑，
+ * 路由没了就进不去。所以按钮如实变成「暂时进不去」，而不是跳过去吃一个 404。
+ * 后期整套替换时，把这条开关删掉即可恢复。
+ */
+const PROJECTS_OFF = true
+const canEnter = computed(() => !PROJECTS_OFF && !!detail.value?.projectId && !!picked.value?.unlocked)
 function enter() {
+  if (PROJECTS_OFF) return
   const lv = picked.value
   const p = detail.value?.projectId
   if (!lv || !p || !lv.unlocked) return
@@ -147,6 +154,7 @@ function enter() {
 const enterText = computed(() => {
   const lv = picked.value
   if (!lv) return ''
+  if (PROJECTS_OFF) return '项目闯关已暂时下线，先回工作台里写'
   if (!detail.value?.projectId) return '这道题还没接判题，暂时进不去'
   if (!lv.unlocked) return `先过第 ${lv.index - 1} 关`
   if (lv.done) return `回看第 ${lv.index} 关`

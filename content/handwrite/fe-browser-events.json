@@ -1,0 +1,80 @@
+{
+  "id": "fe-browser-events",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写事件循环",
+  "source": "浏览器事件循环与 rAF 渲染时机",
+  "tagline": "给宏任务、微任务和渲染回调排一个执行顺序，再把一次卡顿量出来、把长任务切小。",
+  "difficulty": 4,
+  "stacks": [
+    "browser"
+  ],
+  "topics": [
+    "events"
+  ],
+  "coach": {
+    "entry": "createLoop",
+    "signature": "createLoop() · measureINP(records) · splitLongTask(totalMs, budgetMs)",
+    "brief": "写一个能复现浏览器调度的循环：宏任务、微任务、渲染回调各在什么时候跑，顺序要说得清。",
+    "goal": "一、createLoop() 返回 { macro(name, fn), micro(name, fn), raf(name, fn), run() }，三个登记方法都可以只传 name 不传 fn，run() 返回按执行顺序排列的 name 数组。run() 的规则：每轮先取宏任务队列的头部执行，执行完立刻清空微任务队列（按入队顺序，清空过程中新入的微任务同一轮继续清，直到队列空）；微任务清空后，如果这一轮排了 raf 回调，按入队顺序全部执行，视为一次渲染，raf 回调里排的微任务同样在同一轮清掉，但 raf 回调里新排的 raf 留到下一轮。宏任务队列空了就结束，剩下的 raf 不再单独触发。例：登记 macro('a') 与 macro('b')，a 的函数体里先后登记 micro('m1')、micro('m2')，run() 得到 ['a','m1','m2','b']。\n二、measureINP(records)：records 是 [{ name, delay, handler }]，单位毫秒，一次交互的耗时 = delay + handler；返回耗时最大的那条 { name, duration }，并列时取数组里靠前的；records 为空返回 null；同名出现多次各自独立比较。\n三、splitLongTask(totalMs, budgetMs)：把一个 totalMs 毫秒的长任务切成每片不超过 budgetMs 的片，返回每片的工作时长数组，总和必须等于 totalMs，最后一片允许不满；budgetMs 小于等于 0 抛错 'budget must be positive'；totalMs 为 0 返回空数组。例：splitLongTask(10, 3) 得到 [3,3,3,1]，splitLongTask(9, 3) 得到 [3,3,3]。",
+    "start": "function createLoop() {\n  // 三类任务排队，先想清楚：一轮循环里谁先谁后。\n  // 微任务清空后才是渲染；渲染回调里又排的东西排到下一轮。\n  return {\n    macro(name, fn) {},\n    micro(name, fn) {},\n    raf(name, fn) {},\n    run() {}\n  }\n}\n\nfunction measureINP(records) {\n  // 一次交互从输入到出帧花了多久？最差的那次才算数\n}\n\nfunction splitLongTask(totalMs, budgetMs) {\n  // 一片多长、剩多少留给下一片\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "宏任务先跑完",
+      "short": "宏任务",
+      "summary": "先把宏任务队列跑起来：一轮一个，任务体执行时才决定后面还排什么。",
+      "nodes": [
+        "fe.browser.events.event-loop"
+      ],
+      "steps": [
+        "用数组维护宏任务队列，run 里循环取队头",
+        "让任务体拿得到 loop 本身，执行过程中才能继续登记",
+        "跑到队列空就结束，别留没有出口的 while(true)"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "渲染插在微任务后",
+      "short": "渲染时机",
+      "summary": "每个宏任务结束先清空微任务，微任务干净了才执行这一轮的 raf 回调。",
+      "nodes": [
+        "fe.browser.events.event-loop"
+      ],
+      "steps": [
+        "用独立队列存微任务，清空时要吸收新入队的任务",
+        "把 raf 排到微任务清空之后，顺序不能提前",
+        "把 raf 里新排的 raf 留到下一轮，别当场又跑一遍"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "量一次交互多卡",
+      "short": "INP",
+      "summary": "把每次交互的输入延迟与处理耗时加起来，挑出最差的那一次作为 INP。",
+      "nodes": [
+        "fe.browser.events.input-frame"
+      ],
+      "steps": [
+        "逐条算 delay + handler 得到单次耗时",
+        "只保留最大的那条，并列取靠前的",
+        "让空数组返回 null，别拿 0 冒充"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "长任务切成小片",
+      "short": "让出",
+      "summary": "一段太久的工作不能一口气跑完：按每片预算切分，让中间有让出机会。",
+      "nodes": [
+        "fe.browser.events.input-frame"
+      ],
+      "steps": [
+        "取 min(剩余, budgetMs) 当每片时长，剩下的进下一片",
+        "保证整除时不多出空片，totalMs 为 0 返回 []",
+        "遇到非正数预算直接抛错，别悄悄返回空"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "id": "be-micro-governance",
+  "version": 3,
+  "domain": "be",
+  "title": "手写服务治理",
+  "source": "注册中心、网关与熔断治理",
+  "tagline": "写一套注册发现加权重负载均衡，再给调用加上熔断、重试与降级兜底。",
+  "difficulty": 3,
+  "stacks": ["micro"],
+  "topics": ["governance"],
+  "coach": {
+    "entry": "createRegistry",
+    "signature": "createRegistry(opts) · route(req, table) · guard(state, outcome)",
+    "brief": "写三段治理逻辑：注册中心心跳与本地缓存、网关最长前缀加权重轮询、熔断重试降级三态。",
+    "goal": "createRegistry(opts)：opts 为 {ttlMs}。返回 register(service,instance)、heartbeat(id,now)、discover(service,now)、setDown(down)。instance 为 {id,host,port}；discover 返回 {instances,stale}，只含 now-lastBeat<=ttlMs 的实例且保持注册顺序，stale 为 false；setDown(true) 表示注册中心宕机，discover 返回最近一次成功发现的结果并置 stale=true；setDown(false) 恢复按心跳过滤。样例：ttlMs=3000、register('order',{id:'o1',host:'h1',port:80})、heartbeat('o1',1000) 后 discover('order',2000) 得 instances=[o1]、stale=false，discover('order',5000) 得 instances=[]、stale=false。\nroute(req, table)：req 为 {path,method}，table 为 {routes:[{prefix,service}], instances:{service:[{id,weight}]}, cursor:{service:数字}}。返回 {service,instance,nextCursor}。先按最长前缀匹配出 service，没有匹配时 service 与 instance 都是 null；再对实例按权重轮询：p=cursor[service]%总权重，按实例顺序累加权重，p 落在哪个区间就选哪个实例；nextCursor 为 cursor+1。样例：routes 为 [{prefix:'/api/order',service:'order'},{prefix:'/api',service:'gateway'}]、order 实例为 a 权重 2、b 权重 1，path='/api/order/1'、cursor 为 {} 时得 service='order'、instance 为选中实例的 id 'a'、nextCursor 为 {order:1}；用 nextCursor 再调一次仍是 'a'。\nguard(state, outcome)：state 为 {status,failures,openedAt}，outcome 为 {ok,now,retryLeft}，阈值固定为连续失败 3 次、冷却 5000ms。返回 {action,state}，state 是新对象。status='open' 且 now<openedAt+5000 时 action='fallback'；到期后按半开处理：ok 为 true 得 action='pass' 且 status='closed'、failures=0，false 得 action='fallback' 且 status='open'、openedAt=now。closed 下 ok 为真重置计数并返回 'pass'；失败时 failures 加 1，达到 3 就打开熔断（action='fallback'、openedAt=now），未达到且 retryLeft>0 时 action='retry'，否则 'fallback'。样例：state={status:'closed',failures:2,openedAt:null}、outcome={ok:false,now:1000,retryLeft:0} 得 action='fallback'、state.status='open'、openedAt=1000。",
+    "start": "function createRegistry(opts) {\n  // 实例表、心跳时间、本地缓存各管什么；注册中心挂了还能返回什么。\n}\n\nfunction route(req, table) {\n  // 先最长前缀找服务，再用游标在权重区间里落点。\n}\n\nfunction guard(state, outcome) {\n  // 三态怎么流转：谁把熔断打开，谁把它放成半开。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "注册与发现",
+      "short": "注册发现",
+      "summary": "实例注册后靠心跳续命，超过 TTL 就从发现结果里消失；注册中心宕机时退回本地缓存。",
+      "nodes": ["be.micro.governance.registry-gateway"],
+      "steps": [
+        "先写实例表与心跳表",
+        "发现时按 now 过滤掉心跳过期的实例",
+        "宕机后返回缓存并标记 stale"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "网关与权重负载",
+      "short": "网关负载",
+      "summary": "按最长前缀找到服务，再按权重轮流挑实例；游标要返回给调用方接着用。",
+      "nodes": ["be.micro.governance.registry-gateway"],
+      "steps": [
+        "路由按前缀长度从长到短匹配",
+        "把游标换算成总权重上的一个位置",
+        "按实例顺序累加权重选出那一个"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "熔断与降级",
+      "short": "熔断降级",
+      "summary": "连续失败到阈值就打开熔断，冷却期一律兜底；冷却到期只放一次试探，成败决定回正常还是重新熔断。",
+      "nodes": ["be.micro.governance.resilience"],
+      "steps": [
+        "先写 closed 下的失败计数与重试",
+        "打开后按 openedAt 冷却，过期转半开",
+        "半开试探成功回 closed，失败重新计时"
+      ]
+    }
+  ]
+}

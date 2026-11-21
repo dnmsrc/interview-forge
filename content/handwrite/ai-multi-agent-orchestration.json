@@ -1,0 +1,56 @@
+{
+  "id": "ai-multi-agent-orchestration",
+  "version": 3,
+  "domain": "ai",
+  "title": "手写多智能体编排",
+  "source": "多智能体框架：拓扑选型、状态图执行与共享状态合并",
+  "tagline": "先算单干还是拆活，再按状态图跑节点，最后把几份改动合成一份。",
+  "difficulty": 4,
+  "stacks": ["eval"],
+  "topics": ["agent-orchestration"],
+  "coach": {
+    "entry": "chooseTopology",
+    "signature": "chooseTopology(task, cfg) · runGraph(spec, input) · mergePatches(results)",
+    "brief": "写拓扑选型、状态图执行和共享状态合并三个入口。",
+    "goal": "chooseTopology(task, cfg)：task 带 steps、subtasks、parallelWidth，cfg 带 singleCost 与 handoffCost。subtasks 不超过 1 或 steps 不超过 3 时拓扑为 single；否则 parallelWidth 达到 2 取 peer，不够取 supervisor。估算成本：single 是 steps 乘 singleCost；supervisor 在此基础上再加 subtasks 乘 handoffCost；peer 的轮数按 steps 除以 parallelWidth 向上取整，同样要加交接成本。返回 topology 与 estCost。steps 为 3、subtasks 为 1、singleCost 为 2、handoffCost 为 1 时 estCost 是 6。\n\nrunGraph(spec, input)：spec 带起点、节点表、边表和中断节点名。每个节点是接收状态、返回新状态的函数，边可以是返回下一节点名的函数，也可以直接写名字，指向 END 表示收尾。返回 path、state、status：path 是走过的节点名，含起点、不含 END；走到中断节点就停下、status 为 interrupted；连走 20 个节点还没收判为 looping，path 截断到 20 个。\n\nmergePatches(results)：每个 Agent 交出一组 patches，每项带 key、value、version。同一个 key 被多个 Agent 写时取 version 大的；version 相同取 Agent 名字典序小的。返回 state 与 conflicts，conflicts 是被两个以上 Agent 写过的 key，按字典序排；只被一个 Agent 写的 key 不进 conflicts。",
+    "start": "function chooseTopology(task, cfg) {\n  // 哪些任务一个人干更便宜，哪些必须拆开。\n  // 拆开以后多出来的交接成本记在谁头上。\n}\n\nfunction runGraph(spec, input) {\n  // 状态在节点之间怎么传，边怎么指出下一站。\n  // 停在中断节点和跑成死循环，对外必须能区分。\n}\n\nfunction mergePatches(results) {\n  // 两个 Agent 都写了同一个字段，听谁的。\n  // 哪些冲突要报给编排层看。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "这活谁干",
+      "short": "选型",
+      "summary": "按任务规模、可拆子任务和并行度选单干还是拆开，把交接成本也折进估算。",
+      "nodes": ["ai.multi.agent-orchestration.topology-selection"],
+      "steps": [
+        "先把单干的判断写死，两条阈值满足一条就返回",
+        "拆开的两种拓扑再按并行度分，别把顺序执行算成并行",
+        "验证：steps 为 12、parallelWidth 为 3 时轮数按 4 算"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "状态图怎么跑",
+      "short": "状态图",
+      "summary": "节点接收状态返回新状态，边决定下一站，中断节点要停在原地还能续跑。",
+      "nodes": ["ai.multi.agent-orchestration.framework-mechanics"],
+      "steps": [
+        "每轮先取当前节点的出边，算出下一站再判是哪一类终止",
+        "把走过的节点按顺序记进 path，重复也算，方便后面查环",
+        "验证：连走 20 个节点不收时必须返回 looping，不能死在里面"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "多份口供对齐",
+      "short": "共享状态",
+      "summary": "多个 Agent 往同一份状态写，按版本定合入顺序，冲突要显式交出去。",
+      "nodes": ["ai.multi.agent-orchestration.shared-state"],
+      "steps": [
+        "按 key 汇总所有写入，每个 key 保留胜出的那一项",
+        "版本相同时回到 Agent 名字做兜底比较，保证结果稳定",
+        "验证：同一 key 被写两次时它必须出现在 conflicts 里"
+      ]
+    }
+  ]
+}

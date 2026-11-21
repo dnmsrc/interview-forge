@@ -1,0 +1,71 @@
+{
+  "id": "fe-eco-others",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写框架更新路线",
+  "source": "Svelte / Solid / Angular 的更新机制对照",
+  "tagline": "同一次状态改动，分别用编译、信号、脏检查算一遍谁被更新。",
+  "difficulty": 3,
+  "stacks": ["eco"],
+  "topics": ["compare"],
+  "coach": {
+    "entry": "sveltePatch",
+    "signature": "sveltePatch(model, changed) · solidUpdate(graph, changes) · angularCheck(tree, changes)",
+    "brief": "写三条更新路线：编译期绑依赖、信号精确重算、脏检查按标记遍历，再用同一场景对照。",
+    "goal": "sveltePatch(model, changed) 返回 { recomputed, patched, componentRuns }。model.derived 为 { 派生名:[依赖名…] }（依赖可指状态或派生、允许链式），model.bindings 为 [{node,path}]。recomputed 取传递依赖命中 changed 的派生（按声明顺序），patched 取命中的绑定节点（按 bindings 顺序、同节点一次），componentRuns 恒 0。样例：derived {label:['name'], full:['label']}、bindings n1→count/n2→label/n3→full，changed ['name'] 得 recomputed ['label','full']、patched ['n2','n3']；changed ['count'] 得 patched ['n1']，空 changed 时 recomputed 与 patched 都空。\n\nsolidUpdate(graph, changes) 返回 { signals, memos, ran, ranEffects, componentRuns }。graph.signals 为 {名:值}，graph.memos 为 {名:[依赖名…]} 且值为依赖值之和，graph.effects 为 {名:[依赖名…]}。changes 为 [{signal,value}]：用 Object.is 挡掉等值写入，统一落值后按拓扑序重算受影响的 memo 进 ran；memo 算完，只把依赖值确实变过的 effect 进 ranEffects；componentRuns 恒 0。样例：a=1、b=2，m1:['a']、m2:['m1','b']，e1:['m2']、e2:['b']；写 a=3 得 memos {m1:3,m2:5}、ran ['m1','m2']、ranEffects ['e1']；写 a=1 得 ran 与 ranEffects 都空，空 changes 同样不动。\n\nangularCheck(tree, changes) 返回 { checked, updated }（前序、去重）。节点为 {id,onPush,uses,children}，根额外带 mode='zone'|'signals'。change 为 {key,at}：标脏 at，zone 还标祖先链，signals 只标 at。zone 从根检查：default 一律检查，onPush 未标脏就整棵剪掉；signals 只检查被标脏的节点本身。updated 取 checked 中 uses 命中变更 key 的。样例：App（zone、default、uses ['user']）> Header（default、uses ['theme']）、List（onPush、uses ['items']）> Row（default、uses ['items']）；theme 在 Header 变得 checked ['App','Header']、updated ['Header']；items 在 Row 变得 checked ['App','Header','List','Row']、updated ['List','Row']，换 signals 则两者都 ['Row']；空 changes 时两个数组都空。",
+    "start": "function sveltePatch(model, changed) {\n  // 先想：派生变量与模板绑定靠什么在编译期连成一张图。\n  // 再想：链式派生怎么一层层追到最底下的状态名。\n}\n\nfunction solidUpdate(graph, changes) {\n  // 先想：哪些写入值得往下传，值没变的写入卡在哪一步。\n  // 再想：memo 与 effect 的先后顺序，别让 effect 看到半新半旧的值。\n}\n\nfunction angularCheck(tree, changes) {\n  // 先想：检查从哪个节点开始，什么标记能让遍历在 OnPush 处停下。\n  // 再想：signals 模式为什么可以不走祖先链。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "编译期记好依赖",
+      "short": "编译",
+      "summary": "把状态、派生与模板绑定连成静态依赖图，一次改动只更新命中的绑定，组件函数不再执行。",
+      "nodes": ["fe.eco.others.framework-compare"],
+      "steps": [
+        "展开 derived 的传递依赖，链式也要追到底",
+        "按 bindings 顺序收集命中节点，同一节点只收一次",
+        "核对 changed 为空时三个输出都是空"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "信号只叫醒该醒的",
+      "short": "信号",
+      "summary": "写入先比相等再落值，memo 按拓扑序重算，effect 只在自己的依赖值真变了时重跑。",
+      "nodes": ["fe.eco.others.framework-compare"],
+      "steps": [
+        "用 Object.is 挡掉与当前值相等的写入",
+        "落完所有写入再按拓扑序重算 memo",
+        "重算完再决定哪些 effect 重跑",
+        "核对 componentRuns 恒为 0"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "脏检查从哪开始",
+      "short": "脏检查",
+      "summary": "zone 模式从根往下走、OnPush 没被标脏就整棵剪掉；signals 模式只检查被标脏的组件。",
+      "nodes": ["fe.eco.others.framework-compare"],
+      "steps": [
+        "按 changes 标脏，zone 模式顺带标祖先链",
+        "检查所有 default 节点，OnPush 只看标记",
+        "只把 uses 命中变更 key 的节点计入 updated",
+        "核对两种 mode 的 checked 差多少"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "三条路线摆一起",
+      "short": "对照",
+      "summary": "同一次状态改动分别过编译、信号、脏检查，把 patch 数、重算数与检查数摆成可比较的结果。",
+      "nodes": ["fe.eco.others.framework-compare"],
+      "steps": [
+        "把同一份改动分别喂给三个入口",
+        "对照三份结果的更新、重算与检查数量",
+        "补空 changes 的边界，三条路线都不动",
+        "确认 Svelte 与 Solid 的 componentRuns 都是 0"
+      ]
+    }
+  ]
+}

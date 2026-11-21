@@ -1,0 +1,56 @@
+{
+  "id": "be-mysql-index",
+  "version": 3,
+  "domain": "be",
+  "title": "手写索引与执行计划",
+  "source": "MySQL InnoDB 索引与 EXPLAIN",
+  "tagline": "把表行装进聚簇索引与二级索引，再按查询条件算出走哪条索引、要不要回表。",
+  "difficulty": 4,
+  "stacks": ["mysql"],
+  "topics": ["index"],
+  "coach": {
+    "entry": "buildStore",
+    "signature": "buildStore(table) · explain(table, query)",
+    "brief": "写一个索引内核：建聚簇与二级索引，按条件挑索引，算出访问方式、扫描行数与回表开销。",
+    "goal": "buildStore(table)：table = { primaryKey, indexes: [{ name, columns }], rows }，返回 { clustered, secondary }。clustered 用 String(主键) 作键存整行；secondary 按索引名存 [{ key: [各列值], pk }]，按 key 升序、同 key 按 pk 升序，索引列缺失或为 null 的行不进该索引。样例行 [{id:2,age:30},{id:1,age:20},{id:3,age:20}]、索引 [age] 得到 [[20,1],[20,3],[30,2]]。\nexplain(table, query)：query = { where: [{ col, op, value }], select }，op 只有 =、>、like，返回 { index, access, rows, lookup }。索引从首列逐列对条件：= 继续看下一列，> 或前缀 like 可用但止步，like 值以 % 开头则该索引失效，首列对不上不可用；多个可用取匹配列数最多者，并列取 indexes 里靠前者。用上的条件全为 = 时 access = 'ref'，含 > 或前缀 like 为 'range'，一个索引都用不上时 index = null、access = 'all'、rows 为总行数。rows 是按用上的前缀条件过滤后的二级索引条目数。select 与 where 涉及的普通列（含主键）都在索引里时 lookup = false，否则 true。样例：索引 [age, name]、where age = 20、select ['id', 'name'] 得 { index: 'idx_age_name', access: 'ref', rows: 2, lookup: false }；where 改成 age > 20、select ['id'] 时 access = 'range'、rows = 1。",
+    "start": "function buildStore(table) {\n  // 先想清楚：主键是哪一列，一行在聚簇索引里长什么样。\n  // 二级索引按什么排，索引列缺值或为 null 的行往哪去。\n}\n\nfunction explain(table, query) {\n  // 条件能不能接上某条索引的连续列？对到第几列断掉？\n  // 回不回表，看 select 和 where 的列在不在索引里。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "先建两套索引",
+      "short": "建索引",
+      "summary": "把每一行按主键装进聚簇索引，再按声明的列建二级索引，排序和跳过缺列在这一关定下来。",
+      "nodes": ["be.mysql.index.bplus-tree"],
+      "steps": [
+        "用 String(主键) 把整行放进 clustered",
+        "把索引列的取值拼成 key，连同 pk 写进条目",
+        "按 key 升序、同 key 按 pk 升序排好，缺列的条目直接跳过"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "挑出能用的索引",
+      "short": "选索引",
+      "summary": "把 where 里的条件依次对到索引列上，判断每条索引能用上的最长前缀。",
+      "nodes": ["be.mysql.index.left-prefix-explain"],
+      "steps": [
+        "从每条索引的第一列开始逐个对条件",
+        "遇到 > 或前缀 like 就停在这一列",
+        "多个索引都可用时取匹配列数最多的那个"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "回表还是覆盖",
+      "short": "回表",
+      "summary": "按过滤后的索引条目估扫描行数，再用 select 与 where 的列判断要不要回表。",
+      "nodes": ["be.mysql.index.bplus-tree", "be.mysql.index.left-prefix-explain"],
+      "steps": [
+        "数出符合前缀条件的二级索引条目",
+        "把 select 与 where 的列和索引列、主键比一遍",
+        "写回 index、access、rows、lookup 四个字段"
+      ]
+    }
+  ]
+}

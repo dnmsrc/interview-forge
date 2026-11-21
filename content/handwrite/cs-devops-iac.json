@@ -1,0 +1,44 @@
+{
+  "id": "cs-devops-iac",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写配置与发布",
+  "source": "基础设施即代码：声明式差量与漂移、灰度发布与开关",
+  "tagline": "把期望配置和现状比出差量，再按灰度策略决定这一次放多少流量。",
+  "difficulty": 4,
+  "stacks": ["devops"],
+  "topics": ["iac"],
+  "coach": {
+    "entry": "plan",
+    "signature": "plan(config, state, remote) · deployPlan(current, opts)",
+    "brief": "写 IaC 内核两段：声明式配置对着状态和远端算差量，再按蓝绿、金丝雀、灰度算下一步。",
+    "goal": "一、plan(config, state, remote) 返回 { create, update, replace, delete, drift }。config 是期望资源 [{ type, name, props, forceNew }]，state 是已记录的资源 [{ type, name, props }]，remote 是远端实际资源 [{ type, name, props }]，资源键为 type + '/' + name。只在 config 有进 create、只在 state 有进 delete；两边都有且 props 深比较不等时看变化字段：与该项 forceNew 有交集进 replace，否则进 update，每项形如 { key, fields }，fields 是变化的顶层字段名。drift 是 state 与 remote 同键资源 props 不等的 { key, fields }，用来发现被手工改掉的配置。config 为空时全是 delete，state 为空时全是 create；forceNew 缺省为空数组，props 两边相同不入 update。\n二、deployPlan(current, opts) 返回 { nextPercent, verdict, flagOn }。current 为 { percent, errorRate }，opts 为 { strategy: 'bluegreen'|'canary'|'gray', canary, threshold, flags, userId }。errorRate 大于 threshold 时 verdict 为 'rollback'、nextPercent 为 0，其他字段照算。正常时：bluegreen 直接给 nextPercent 100、verdict 'complete'；canary 取 opts.canary（缺省 [5, 25, 100]）里大于 current.percent 的最小档作为 nextPercent，取到 100 或已经没有更大档时 verdict 为 'complete'、否则 'proceed'；gray 保持 current.percent、verdict 'proceed'。flagOn 是对象：每个 opts.flags 项 { name, percent } 算一次，userId 拼接 name 后每个字符的 charCode 累加和 % 100 小于 percent 时为 true，没有 flags 时为 {}。threshold 缺省 0.01，canary 档位相同时不能跨档。",
+    "start": "function plan(config, state, remote) {\n  // 先给资源一个稳定的键，才分得清多出来的、少掉的、改过的。\n  // 哪些字段改了可以原地改，哪些一改就得重建；远端和记录对不上是什么信号。\n  return { create: [], update: [], replace: [], delete: [], drift: [] }\n}\n\nfunction deployPlan(current, opts) {\n  // 出错率超阈值时这一轮直接回退，流量归零。\n  // 三种策略各自下一步放多少：一次全切、按档位递进、还是不动整体比例。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "差分出该做什么",
+      "short": "差量",
+      "summary": "按资源键对齐期望、状态与远端，分出新建、删除、原地改和重建，再单独标出配置漂移。",
+      "nodes": ["cs.devops.iac.terraform"],
+      "steps": [
+        "先按 type 加名字建键，两边各自扫一遍得到多出来和缺失的",
+        "比对 props 找出变化字段，再看这些字段在不在 forceNew 里",
+        "把 state 与 remote 的差异单独收进 drift，别和配置变更混在一起"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "一次放多少流量",
+      "short": "灰度",
+      "summary": "先看错误率是否超阈值决定回退，再按蓝绿、金丝雀、灰度三种策略算出下一步比例与开关命中。",
+      "nodes": ["cs.devops.iac.release-strategy"],
+      "steps": [
+        "先做回退判断，出错率超阈值时后面都不用算",
+        "金丝雀要取下一个还没到过的档位，跨不过去就判完成",
+        "开关命中用 userId 拼接名字算字符码和，跟百分比比大小"
+      ]
+    }
+  ]
+}

@@ -40,7 +40,6 @@
     "estMinutes": 40,
     "summary": "要能讲 singleton/prototype 等作用域、Bean 从实例化→属性填充→Aware→BeanPostProcessor→初始化→销毁的完整生命周期、@PostConstruct/InitializingBean/initMethod 三种初始化回调、Spring 三级缓存如何在不全开 AOP 的前提下解决单例 setter 循环依赖，以及构造器循环依赖为何无法解决"
   },
-
   {
     "id": "be.spring.aop",
     "title": "AOP 面向切面与声明式事务",
@@ -82,7 +81,6 @@
     "estMinutes": 40,
     "summary": "要能讲 @Transactional 基于 AOP 代理提交/回滚的原理、REQUIRED/REQUIRES_NEW/NESTED 等传播行为、rollbackFor 默认只回滚 RuntimeException 的坑、自调用/非 public 方法/异常被 catch/数据库不支持事务四大失效场景，以及编程式事务 TransactionTemplate 的兜底用法"
   },
-
   {
     "id": "be.spring.mvc",
     "title": "Spring MVC 与 Boot 自动装配",
@@ -123,5 +121,15 @@
     "unlockOverrideAllowed": true,
     "estMinutes": 40,
     "summary": "要能讲 @SpringBootApplication 三合一组成、@EnableAutoConfiguration 借 spring.factories/自动配置类 + @Conditional 按需装配 Bean 的原理、starter 的依赖聚合与约定优于配置、内嵌 Tomcat 如何启动、常用条件注解 @ConditionalOnMissingBean/OnProperty/OnClass，以及如何自定义一个 starter"
-  }
+  },
+  { "id": "be.spring.mvc.advice", "title": "统一返回、参数校验与全局异常：@ControllerAdvice 链路", "level": 4, "domain": "be", "stack": "spring", "topic": "mvc",
+    "prerequisites": ["be.spring.mvc.request-flow"],
+    "related": ["be.spring.mvc.autoconfig","cs.seceq.web.injection"],
+    "mustMaster": true, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 30,
+    "summary": "要能把请求链路里的横切逻辑落到正确位置：HandlerInterceptor 的 pre/post/afterCompletion 与 Filter 的顺序差异、@ControllerAdvice + @ExceptionHandler 的异常兜底（含 @ResponseStatus 与业务错误码分层）、@Valid/@Validated 的分组校验与嵌套对象、@InitBinder 的日期/枚举转换；知道参数绑定失败（MethodArgumentNotValidException）与 JSON 解析失败（HttpMessageNotReadableException）该返回什么；能讲清统一返回体设计与「异常不要吞成 200」的接口契约纪律" },
+  { "id": "be.spring.mvc.boot-startup", "title": "Spring Boot 启动流程与条件装配：从 main 到就绪", "level": 4, "domain": "be", "stack": "spring", "topic": "mvc",
+    "prerequisites": ["be.spring.mvc.autoconfig"],
+    "related": ["be.spring.ioc.bean-lifecycle","be.spring.aop.proxy"],
+    "mustMaster": true, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 35,
+    "summary": "要能走通 SpringApplication.run：准备环境 → 创建 ApplicationContext → 加载 BeanDefinition → refresh（invokeBeanFactoryPostProcessors 解析 @Configuration/@Bean/条件装配 → 注册 BeanPostProcessor → 实例化单例 → 启动内嵌容器）→ 发布 ready 事件；讲清 @ConditionalOnClass/@ConditionalOnMissingBean 与 spring.factories/AutoConfiguration.imports 的自动装配机制、starter 的组成；知道启动慢的常见来源（扫描包过大、循环依赖、数据库连接预热）与「启动即失败」的排查入口（FailureAnalyzer / 条件报告 --debug）" }
 ]

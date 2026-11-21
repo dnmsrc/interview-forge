@@ -1,0 +1,80 @@
+{
+  "id": "fe-ts-advanced",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写类型演算器",
+  "source": "TypeScript 泛型、工具类型与条件类型",
+  "tagline": "把类型当表达式求值：代泛型、改键、按条件分派，再把模板字面量拼成联合。",
+  "difficulty": 4,
+  "stacks": [
+    "ts"
+  ],
+  "topics": [
+    "advanced"
+  ],
+  "coach": {
+    "entry": "utilityType",
+    "signature": "utilityType(name, type, opts) · evalType(type)",
+    "brief": "手写类型层的两个求值器：一个代入泛型并套工具类型，一个算条件类型与模板字面量。",
+    "goal": "类型描述：{ k:'param', name }、{ k:'literal', v }、{ k:'array', of }、{ k:'union', types }、{ k:'object', props: { 键: { type, optional?, readonly? } } }。\nutilityType(name, type, opts)：opts 含 generics 与 keys。先递归把 param 换成 generics[name]（缺绑定就保留），再变形：partial 全部 optional:true；required 去掉 optional；pick 只留 keys 里的属性、顺序按 keys；omit 去掉 keys 里的属性。type 非 object 返回 { k:'never' }。例：props 有 a、b 的对象 pick ['b'] 后只剩 b；同一对象套 partial 后 a、b 都是 optional:true。\nevalType(type)：递归求值。条件类型 { k:'conditional', subject, pattern, then, else }：pattern 里的 { k:'infer', name } 捕获对应子树，命中就用捕获值替换 then 里的同名 infer 再求值，否则求 else；subject 是 union 时逐成员判定、结果并成 union（没命中的成员各贡献一次 else）。{ k:'template', parts } 每项求值后须是 literal 或 union of literal，返回全部拼接结果组成的 union，只有一个结果就返回那个 literal，一个组合都没有返回 { k:'never' }。例：subject 为 { k:'array', of:{ k:'number' } }、pattern 为 { k:'array', of:{ k:'infer', name:'E' } }、then 为 { k:'infer', name:'E' }，得 { k:'number' }。",
+    "start": "function utilityType(name, type, opts) {\n  // 先代入泛型再变形，还是反过来；对象以外的类型怎么处理。\n  // pick 与 omit 谁决定属性顺序。\n}\n\nfunction evalType(type) {\n  // 哪些 kind 要递归、哪些是叶子；infer 捕获到的值怎么带回 then。\n  // union 做条件类型时，每个成员各算一次意味着什么。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "泛型先代入",
+      "short": "泛型",
+      "summary": "把类型里占位的 param 递归换成实参，数组、联合、对象内部的每一层都要换到。",
+      "nodes": [
+        "fe.ts.advanced.generics-utility"
+      ],
+      "steps": [
+        "先写一个遍历类型结构的递归函数",
+        "按 param 名查 generics，查不到就原样留着",
+        "验证：嵌套的 array of param 也要换成实参"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "工具类型改键",
+      "short": "工具",
+      "summary": "在 object 的 props 上做加减：可选标记的开与关、只挑几个键、或去掉几个键。",
+      "nodes": [
+        "fe.ts.advanced.generics-utility"
+      ],
+      "steps": [
+        "把 props 当普通的键值表处理，别改动原对象",
+        "让 partial 与 required 只动 optional 标记",
+        "按 keys 顺序重建 pick，omit 直接筛掉"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "条件类型与infer",
+      "short": "条件",
+      "summary": "拿 subject 去套 pattern，pattern 里的 infer 位置把对应子树捕获下来，再带进 then 里替换。",
+      "nodes": [
+        "fe.ts.advanced.mapped-conditional"
+      ],
+      "steps": [
+        "先写匹配失败的分支，返回求值后的 else",
+        "匹配时把 infer 名字到子树的映射攒出来",
+        "把 then 里的同名 infer 换成捕获值再递归求值"
+      ]
+    },
+    {
+      "id": "lv4",
+      "title": "模板字面量展开",
+      "short": "拼接",
+      "summary": "每一段先算出它可能是哪些字面量，再把各段的可能组合拼起来，输出一个字面量联合。",
+      "nodes": [
+        "fe.ts.advanced.mapped-conditional"
+      ],
+      "steps": [
+        "先把每段求值并摊成字面量列表",
+        "把各段列表做笛卡尔积，按顺序拼接字符串",
+        "让空结果返回 never，单个结果直接返回字面量"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "id": "fe-electron-ipc",
+  "version": 3,
+  "domain": "fe",
+  "title": "手写 IPC 通道",
+  "source": "Electron ipcMain/ipcRenderer 通道设计",
+  "tagline": "在一张总线上实现请求响应、推送订阅与来源校验，消息一律按窗口路由。",
+  "difficulty": 4,
+  "stacks": ["electron"],
+  "topics": ["ipc"],
+  "coach": {
+    "entry": "createBus",
+    "signature": "createBus({ frames })",
+    "brief": "写一张 IPC 总线：注册处理器、按帧校验来源、请求响应与推送订阅各走各的路。",
+    "goal": "createBus({ frames }) 返回 handle / invoke / on / send / sendTo / destroy 六个方法，frames 是允许的页面帧白名单。\nhandle(channel, fn)：同一 channel 注册第二次抛 duplicate-handler。\ninvoke(channel, payload, sender)：sender 是 { id, frame }，返回 { ok, value } 或 { ok:false, error }。先校验 sender.frame 在 frames 里，不在得 { ok:false, error:'forbidden-frame' } 且处理器不许执行；channel 没注册得 { ok:false, error:'no-handler' }；fn(payload, sender) 正常返回得 { ok:true, value }，抛错得 { ok:false, error: 错误的 message }。\non(windowId, channel, fn) 返回 off()：send(channel, payload) 广播给所有窗口的订阅者，按注册顺序调用，返回送达数；sendTo(windowId, channel, payload) 只投给这个窗口的订阅者，没人订阅返回 0；off 之后再 send 不再调用它；destroy(windowId) 一次性摘掉该窗口的全部订阅与 off 句柄，之后 sendTo 该窗口得 0。\n样例：handle('read', p => p.n * 2) 后 invoke('read', { n:3 }, { id:1, frame:'app://main' }) 得 { ok:true, value:6 }；sender 的 frame 换成 'https://evil.example' 得 forbidden-frame；handle('boom', () => { throw new Error('bad') }) 后 invoke 得 { ok:false, error:'bad' }。两个窗口都订阅 'tick' 时 send('tick', 1) 返回 2，sendTo(2, 'tick', 1) 返回 1 且只调第二个窗口的回调。",
+    "start": "function createBus({ frames }) {\n  // 先想：一次 invoke 走到哪一步就该被拒，处理器有没有机会跑。\n  // 再想：发送方用哪个字段校验来源，为什么按 frame 而不是窗口 id。\n  return {\n    handle(channel, fn) {\n    },\n    invoke(channel, payload, sender) {\n    },\n    on(windowId, channel, fn) {\n    },\n    send(channel, payload) {\n    },\n    sendTo(windowId, channel, payload) {\n    },\n    destroy(windowId) {\n    }\n  }\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "请求与响应成对",
+      "short": "应答",
+      "summary": "handle 注册处理器，invoke 找处理器并把结果和异常收敛成 ok 字段，同一个通道只能注册一次。",
+      "nodes": ["fe.electron.ipc.channels"],
+      "steps": [
+        "先建一张 channel 到处理器的表，重复注册就抛错",
+        "invoke 先查帧白名单，再查通道",
+        "把处理器的返回值和抛出的错误都收成 { ok, value, error } 形态"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "推送与订阅收口",
+      "short": "推送",
+      "summary": "on 挂订阅并返回 off，send 广播、sendTo 单发，窗口销毁时把它的订阅一次摘干净。",
+      "nodes": ["fe.electron.ipc.channels"],
+      "steps": [
+        "按窗口 id 与 channel 两级存订阅，注册顺序不能乱",
+        "send 遍历所有窗口，sendTo 只挑目标窗口",
+        "destroy 时把该窗口的订阅与 off 句柄一起清掉"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "来源校验与路由",
+      "short": "边界",
+      "summary": "帧不在白名单的调用连处理器都不该进；单发只投一个窗口，不要为了省事退化成广播。",
+      "nodes": ["fe.electron.ipc.channels"],
+      "steps": [
+        "把帧白名单校验放在查通道之前",
+        "被拒的 invoke 里处理器确实没被调用",
+        "验证 sendTo 只命中最窗口的订阅，返回值为实际送达数"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "id": "eng-warstory-fe",
+  "version": 3,
+  "domain": "eng",
+  "title": "手写前端事故取证",
+  "source": "前端线上事故：useEffect 循环、内存泄漏与 CORS 预检拦截",
+  "tagline": "从渲染记录、生命周期日志和跨域请求里还原三起前端事故。",
+  "difficulty": 4,
+  "stacks": ["fe"],
+  "topics": ["fe-warstory"],
+  "coach": {
+    "entry": "effectLoop",
+    "signature": "effectLoop(renders) · leakScan(events) · corsCheck(req)",
+    "brief": "写渲染循环判定、泄漏扫描和跨域检查三个入口。",
+    "goal": "effectLoop(renders)：renders 是会话里每次渲染的记录，带 deps 数组和 stateWrites。逐条与上一条比 deps：长度不同或任一项 Object.is 不等就要跑一遍 effect，第一条总是跑。返回 runs、loop、reason：runs 是跑过 effect 的下标；连续 3 次都跑且每次 stateWrites 大于 0 时 loop 为 true、reason 为 state-write；只有前两次跑时 loop 为 false、reason 为 null。deps 每次是新数组但元素逐个相同时不算变化。\n\nleakScan(events)：事件带 op、id、kind，op 取 mount 或 unmount，kind 取 timer、listener、closure。同一 id 重复 mount 记进 duplicates，unmount 一个没 mount 过的 id 记进 orphans，最后仍停在 mount 状态的 id 记 leaked。返回 leaked、byKind、duplicates、orphans：leaked 按字典序，byKind 统计各类未清理数量，duplicates 与 orphans 也是 id 数组。\n\ncorsCheck(req)：请求带 method、headers 与 server 配置，server 给出允许来源和是否支持凭证。简单请求指方法为 GET、HEAD、POST 之一，content-type 为三种表单类型之一或缺省；其余都要先预检。失败原因按固定顺序记：来源不在允许名单（含星号）记 origin；需要预检但服务器没配预检响应记 preflight。返回 preflight、allowed、reasons，两项都过时 allowed 为 true、reasons 为空数组。",
+    "start": "function effectLoop(renders) {\n  // 两次渲染之间凭什么判定依赖变了，引用换了但值一样算不算。\n  // 跑到什么程度才算真的停不下来。\n}\n\nfunction leakScan(events) {\n  // 挂上和卸下要配成对，没配上的说明什么。\n  // 同一个东西挂两次该怎么记。\n}\n\nfunction corsCheck(req) {\n  // 哪些请求浏览器会先发预检，哪些直接发。\n  // 来源、方法和请求头里，哪一项不过就整条被拦。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "渲染停不下来",
+      "short": "循环",
+      "summary": "逐次比较依赖数组，判断 effect 该不该跑；连续跑且每次写状态就是停不下来的信号。",
+      "nodes": ["eng.warstory.fe.useeffect-loop"],
+      "steps": [
+        "先把「依赖变没变」单独写成比较，别和下标混在一起",
+        "记下每次是否跑 effect，再扫描连续段找循环",
+        "验证：依赖每次都换新数组但元素不变时 loop 必须为 false"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "定时器没关",
+      "short": "泄漏",
+      "summary": "把挂载与卸载配成对，找出还挂在页面上的定时器、监听和闭包。",
+      "nodes": ["eng.warstory.fe.memory-leak"],
+      "steps": [
+        "用一张按 id 记状态的表，挂载与卸载都在上面记账",
+        "重复挂载与野卸载单独归档，别混进泄漏列表",
+        "验证：挂上两个关掉一个时 leaked 长度必须为 1"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "预检被拦",
+      "short": "跨域",
+      "summary": "先分清简单请求与需要预检的请求，再逐项检查来源和服务器预检配置。",
+      "nodes": ["eng.warstory.fe.cors-preflight"],
+      "steps": [
+        "按方法加 content-type 判两遍，先得出要不要预检",
+        "来源比对要处理星号，别只做字符串相等",
+        "验证：带 application/json 的 POST 必须返回 preflight 为 true"
+      ]
+    }
+  ]
+}

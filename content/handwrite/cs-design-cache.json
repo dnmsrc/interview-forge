@@ -1,0 +1,66 @@
+{
+  "id": "cs-design-cache",
+  "version": 3,
+  "domain": "cs",
+  "title": "手写缓存体系",
+  "source": "缓存体系：读写模式、穿透击穿雪崩与一致性时序",
+  "tagline": "把四种读写模式跑成可观测的指标，再用空值缓存与抖动过期挡住穿透和雪崩。",
+  "difficulty": 4,
+  "stacks": [
+    "design"
+  ],
+  "topics": [
+    "cache"
+  ],
+  "coach": {
+    "entry": "runCache",
+    "signature": "runCache(ops, cfg) · createLoader({ db, ttl, jitter }) · invalidatePlan({ now, delayMs })",
+    "brief": "写三个缓存内核：读写模式模拟、防穿透与雪崩的加载器、延迟双删时序。",
+    "goal": "一、runCache(ops, cfg)：cfg = { pattern: 'aside'|'read-through'|'write-through'|'write-behind', store, nullCache }，ops 是 [{ type:'read'|'write', key, value }]，store 是模拟库的普通对象。缓存初始为空；aside 与 read-through 一致：读命中取缓存，未命中查库（库里没有给 null，nullCache 为真时连 null 也缓存），写先写库再删缓存；write-through 写时库与缓存一起写；write-behind 写只进缓存并记脏键、库不动，读命中取缓存、未命中按 aside 回填。返回 { reads, store, metrics: { hits, misses, dbReads, dbWrites }, dirty }，dirty 只有 write-behind 有值。示例 store={a:1}、nullCache=true，依次读 a、a、b、b → reads [1,1,null,null]、metrics { hits:2, misses:2, dbReads:2, dbWrites:0 }。\n二、createLoader({ db, ttl, jitter })：返回 { get(key, now), ttlOf(key), stats() }。get 命中未过期缓存直接返回；否则查 db，null 缓存到 now+ttl，有值缓存到 now+ttlOf(key)；ttlOf(key) = ttl + key 字符码之和 % jitter。stats() 给 { hits, misses, dbReads }。示例 ttl=1000、jitter=500 时 ttlOf('aa')=1194；db 里没有 'x' 时 get('x',0) 与 get('x',10) 都返回 null、dbReads 只加 1。\n三、invalidatePlan({ now, delayMs })：返回三步 [{ at, action }]：now 的 'db.update'、now 的 'cache.del'、now+delayMs 的 'cache.del'。示例 now=100、delayMs=500 → [{at:100,action:'db.update'},{at:100,action:'cache.del'},{at:600,action:'cache.del'}]。",
+    "start": "function runCache(ops, cfg) {\n  // 先想：读和写在各模式里分别碰哪一边，缓存里的键什么时候被删掉。\n  // 指标里 hits 和 misses 按每次读算，dbReads 按真的查库算。\n}\n\nfunction createLoader({ db, ttl, jitter }) {\n  // 先想：命中与否怎么判，过期时间由 ttl 和 key 本身共同决定。\n  // 查库为空时缓存什么，才能挡住下一次同样的空查询。\n}\n\nfunction invalidatePlan({ now, delayMs }) {\n  // 先想：先写库还是先删缓存，第二次删除为什么还要再来一次。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "四种读写模式",
+      "short": "读写模式",
+      "summary": "让读和写分别经过缓存与库，按 aside、read-through、write-through、write-behind 把结果和指标算出来。",
+      "nodes": [
+        "cs.design.cache.pattern"
+      ],
+      "steps": [
+        "先写读路径：命中取缓存，未命中查库再回填",
+        "aside 写库后删缓存，write-through 两边一起写",
+        "write-behind 只写缓存，把脏键单独收出来"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "挡穿透与雪崩",
+      "short": "防护",
+      "summary": "用空值缓存挡住反复打空的查询，用按 key 抖动的过期时间把失效时刻错开。",
+      "nodes": [
+        "cs.design.cache.problems"
+      ],
+      "steps": [
+        "查库为空时也缓存 null，后续直接命中",
+        "ttlOf 把字符码之和折进过期时间",
+        "核对同一个空 key 连读两次只查一次库"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "删除的一致时序",
+      "short": "一致性",
+      "summary": "把延迟双删排成带时间戳的三步，写库与删缓存谁先谁后都写死。",
+      "nodes": [
+        "cs.design.cache.consistency"
+      ],
+      "steps": [
+        "先排 now 时刻的写库与删缓存",
+        "把第二次删除放在 now + delayMs",
+        "输出按时间升序的 { at, action } 数组"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "id": "ai-serving-infer-serving",
+  "version": 3,
+  "domain": "ai",
+  "title": "手写推理调度",
+  "source": "LLM 推理服务：连续批处理、KV Cache 显存核算与 TTFT/TPOT 治理",
+  "tagline": "把请求按步进塞进有限槽位，算清显存账，再把延迟拆成两段看。",
+  "difficulty": 4,
+  "stacks": ["serving"],
+  "topics": ["infer-serving"],
+  "coach": {
+    "entry": "planBatches",
+    "signature": "planBatches(requests, cfg) · accelPlan(cfg) · sloReport(samples, slo)",
+    "brief": "写连续批处理、加速方案核算和延迟报表三个入口。",
+    "goal": "planBatches(requests, cfg)：请求带 id、promptTokens、outputTokens、arriveAt，cfg 带 tokenSlots 与 maxBatch。按步推进，每步每个在跑的请求产出 1 个 token：先给出满的请求收尾，再把已到达的请求按到达时间升序、同时间按 id 字典序补进来，占用 token 总量不超 tokenSlots、数量不超 maxBatch。返回 batches、finishedAt、peakSlots，batches 是每步在跑的 id，finishedAt 记各自收尾步号，peakSlots 是占用峰值。单条 3 个输出 token 的请求在第 2 步收尾。\n\naccelPlan(cfg)：cfg 给层数、KV 头数、头维度、序列长度、权重参数量、字节数、显存、量化位数、草稿长度、接收率与草稿开销。KV 字节 = 2×层数×KV 头数×头维度×序列长度×每参数字节，总字节再加权重占用；量化后每参数字节换成量化位数除 8，省下的比例保留两位小数，fits 表示量化前总字节不超显存。推测解码加速比 = (1+草稿长度×接收率)/(1+草稿开销)，保留两位。返回 KV 字节、总字节、省下比例、fits 与加速比。\n\nsloReport(samples, slo)：样本带 ttftMs、totalMs、tokens。TPOT = (总耗时-首字耗时)/(token 数-1)，P95 取升序后第 ceil(0.95×样本数) 个。首字 P95 不超 slo.ttftP95、平均 TPOT 不超 slo.tpot 才算该样本达标。返回首字 P95、TPOT 均值、达标率，达标率保留三位小数，样本为空时各项为 0。",
+    "start": "function planBatches(requests, cfg) {\n  // 每一步谁能跑、谁该收尾，两个上限分别卡住什么。\n  // 跑完腾出的槽位什么时候还给队列。\n}\n\nfunction accelPlan(cfg) {\n  // KV 缓存占多少显存，权重占多少，加起来能不能装下。\n  // 量化省的是哪一部分，推测解码省的是哪一步。\n}\n\nfunction sloReport(samples, slo) {\n  // 一次生成的时间花在哪两段上，两段各自的红线是多少。\n  // 分位数不能用平均值顶替。\n}\n"
+  },
+  "levels": [
+    {
+      "id": "lv1",
+      "title": "按步进装请求",
+      "short": "批处理",
+      "summary": "每一步先收尾再补位，槽位总量与批量上限同时卡住并发，跑完的空位立刻还给队列。",
+      "nodes": ["ai.serving.infer-serving.kv-cache-batching"],
+      "steps": [
+        "每步开头先扫一遍在跑的请求，出满的移出并记下收尾步号",
+        "按到达时间取新请求，试算槽位与数量两个上限都没越界才放进来",
+        "验证：tokenSlots 只够一条时后面到达的必须排队等着"
+      ]
+    },
+    {
+      "id": "lv2",
+      "title": "量化与投机",
+      "short": "加速",
+      "summary": "把显存账拆成 KV 与权重两部分，量化省字节，推测解码换速度，两者各算各的。",
+      "nodes": ["ai.serving.infer-serving.quantize-accel"],
+      "steps": [
+        "KV 部分和权重部分分开算，再相加得出总量",
+        "量化时只换每参数字节，公式里的其它乘数别动",
+        "验证：接收率为 0 时加速比只能是 1 除以 1 加草稿开销"
+      ]
+    },
+    {
+      "id": "lv3",
+      "title": "延迟拆两段",
+      "short": "SLO",
+      "summary": "首字延迟与每 token 延迟分开统计，达标率按两段同时满足算。",
+      "nodes": ["ai.serving.infer-serving.cost-latency"],
+      "steps": [
+        "逐条算出 TPOT，注意只有一个 token 时的除零",
+        "首字延迟排序取 P95，不要拿平均值代替",
+        "验证：两段只有一段超标时该样本不算达标"
+      ]
+    }
+  ]
+}
