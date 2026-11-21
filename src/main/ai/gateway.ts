@@ -90,6 +90,14 @@ export interface ChatOpts {
   refId?: string
   refType?: string
   /**
+   * 跨端点降级（只给对话类任务用，批量判分/组卷永远不降级）。
+   *
+   * 首选端点「连不上」（服务没起、超时、网络断、返回空）时，按设置里的
+   * ai.fallback 顺序换端点再试一遍，而不是直接把错误甩给用户。
+   * 批量任务传 false：弱模型产出的卷子比报错更糟，宁可让用户看到失败。
+   */
+  fallback?: boolean
+  /**
    * 思考链开关（仅本地端点有效，云端 API 不认 chat_template_kwargs）。
    *
    * - true：要求它先想再答。Qwen3 系会把思考放 `reasoning_content` 一起返回，
@@ -107,13 +115,73 @@ export interface ChatResult {
   /** 模型这一轮的思考过程（开了思考链才有）。调用方不要把它塞回上下文，只拿来展示 */
   reasoning?: string
   model: string; endpointId: string; inTokens: number; outTokens: number; ms: number
+  /** 这次是降级来的：原本该走的端点 id。没降级就没有这个字段 */
+  fallbackFrom?: string
+  /** 给界面看的一句人话说明（「A 没连上，这条是 B 回的」） */
+  fallbackNote?: string
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/**
+ * 哪些故障值得换端点再试：连不上 / 超时 / 网络断 / 返回空。
+ * HTTP 4xx（Key 错、模型名不存在）不降级——换了端点只会把「配置错了」掩盖成「换个试试」，
+ * 用户更难定位。批量任务根本不会走到这里（调用方不传 fallback）。
+ */
+const FALLBACK_KINDS: ReadonlySet<AiErrorKind> = new Set<AiErrorKind>(['service-down', 'timeout', 'network', 'empty'])
+
+/** 降级候选：首选之外、还开着的端点。用户排了顺序就照办；没排就「内置答疑模型 → 在线 → 其它本地」 */
+export function fallbackCandidates(first: EndpointConfig): EndpointConfig[] {
+  const cfg = settingGet<{ enabled?: boolean; order?: string[] }>('ai.fallback')
+  if (cfg?.enabled === false) return []
+  const rest = endpoints().filter((e) => e.enabled !== false && e.id !== first.id)
+  const order = Array.isArray(cfg?.order) ? cfg!.order! : []
+  if (order.length) {
+    // 只认用户列出来的顺序；列了但已被禁用的端点 natural 地被 rest 过滤掉
+    return order.map((id) => rest.find((e) => e.id === id)).filter((e): e is EndpointConfig => !!e)
+  }
+  return [
+    ...rest.filter(isLocalTutor),                        // 内置 4B：零显存、CPU 就能跑，最适合兜底
+    ...rest.filter((e) => !isLocalTutor(e) && !e.local), // 在线端点
+    ...rest.filter((e) => !isLocalTutor(e) && e.local)   // 别的本地模型（可能和首选抢显存，垫底）
+  ]
+}
+
 export async function chat(o: ChatOpts): Promise<ChatResult> {
-  const ep = pickEndpoint(o.role ?? 'fast', o.endpointId)
-  if (!ep) throw new NoEndpoint('尚未配置可用的 AI 端点，请在设置页添加 OpenAI 兼容端点')
+  const first = pickEndpoint(o.role ?? 'fast', o.endpointId)
+  if (!first) throw new NoEndpoint('尚未配置可用的 AI 端点，请在设置页添加 OpenAI 兼容端点')
+  if (!o.fallback) return chatOnce(o, first)
+
+  const chain = [first, ...fallbackCandidates(first)]
+  let firstErr: any = null
+  for (let i = 0; i < chain.length; i++) {
+    const ep = chain[i]
+    // 兜底走内置 4B 时压缩预算：CPU 推理开思考会把等待拉到分钟级，它本来也不是主力
+    const eff: ChatOpts = i > 0 && isLocalTutor(ep)
+      ? { ...o, think: false, maxTokens: Math.min(o.maxTokens ?? 520, 520), timeoutMs: Math.min(o.timeoutMs ?? 120000, 120000) }
+      : o
+    try {
+      const r = await chatOnce(eff, ep, i > 0 ? first.id : undefined)
+      if (i > 0) {
+        r.fallbackFrom = first.id
+        r.fallbackNote = `「${first.label}」没连上，这条是「${ep.label}」回的`
+      }
+      return r
+    } catch (e: any) {
+      if (!firstErr) firstErr = e
+      if (!FALLBACK_KINDS.has(e?.kind)) throw e
+    }
+  }
+  // 全都没连上：把首选端点的原始错误抛出去（那才是真实原因），并说明已经试过降级
+  const tried = chain.length - 1
+  const base = firstErr?.message ?? 'AI 调用失败'
+  const err = new Error(tried > 0 ? `${base}（已自动试过 ${tried} 个备用端点，都没连上）` : base)
+  ;(err as any).kind = firstErr?.kind ?? 'unknown'
+  throw err
+}
+
+/** 单个端点的一次调用（含端点内短重试）。降级由外层 chat() 负责，这里只管把这一枪打好 */
+async function chatOnce(o: ChatOpts, ep: EndpointConfig, fallbackFrom?: string): Promise<ChatResult> {
   // 内置答疑模型：懒启动。没进程就拉起来（首次约 3-6s），失败把具体原因抛给上层而不是笼统 fetch failed
   if (isLocalTutor(ep)) {
     const w = await ensureTutor()
@@ -174,7 +242,7 @@ export async function chat(o: ChatOpts): Promise<ChatResult> {
         outTokens: usage.completion_tokens ?? 0,
         ms: Date.now() - t0
       }
-      logUsage(o, out, true)
+      logUsage(o, out, true, fallbackFrom ? `fallback:${fallbackFrom}` : undefined)
       if (isLocalTutor(ep)) touchTutor()
       return out
     } catch (e: any) {

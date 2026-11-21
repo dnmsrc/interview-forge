@@ -23,6 +23,7 @@ import { toast } from '../lib/ui'
 import { ipc } from '../lib/ipc'
 import { diagnoseSyntax } from '@shared/code-diagnose.mjs'
 import type { CoachMsg, CoachRun, CoachSession, CoachState, DebugState } from '@shared/api'
+import type { EndpointConfig } from '@shared/types'
 
 type SyntaxDiag = NonNullable<ReturnType<typeof diagnoseSyntax>>
 
@@ -50,7 +51,24 @@ const editorMin = 360
 const dbg = ref<DebugState | null>(null)
 const dbgBusy = ref(false)
 const breakpoints = ref<number[]>([])
-const modelLabel = ref('')
+/** 可选的模型端点（只在对话头下拉里用；这条对话真正走哪个由 selectedEndpointId 决定） */
+const endpoints = ref<EndpointConfig[]>([])
+/** 这道题指定的端点；空串 = 跟随设置里的路由 */
+const selectedEndpointId = ref('')
+/** 跟随设置时，路由实际指向谁（显示成「跟随设置（本地 qwen）」） */
+const routeLabel = ref('')
+/** 上一次回复是降级来的 → 顶部挂一条细提示，用户才知道「现在不是主力模型在说话」 */
+const fallbackNote = ref('')
+
+const modelLabel = computed(() => {
+  const ep = endpoints.value.find((e) => e.id === selectedEndpointId.value)
+  if (ep) return shortLabel(ep)
+  return routeLabel.value ? `跟随设置（${routeLabel.value}）` : '还没配模型'
+})
+const modelOptions = computed(() => [
+  { label: `跟随设置${routeLabel.value ? `（${routeLabel.value}）` : ''}`, value: '' },
+  ...endpoints.value.map((e) => ({ label: tagLabel(e), value: e.id }))
+])
 
 const scrollEl = ref<HTMLElement | null>(null)
 const editorRef = ref<InstanceType<typeof CodeEditor> | null>(null)
@@ -113,6 +131,8 @@ async function load() {
     state.value = s.state
     run.value = s.lastRun
     dbg.value = null
+    // 这道题上次选的模型（没选过就是 null = 跟随设置）
+    selectedEndpointId.value = s.endpointId ?? ''
     loadBreakpoints()
     // 打开时先扫一遍：上次留下的代码里要是有语法错，进来就看得见，不用等跑一次
     syntax.value = diagnoseSyntax(s.code)
@@ -124,18 +144,37 @@ async function load() {
   }
 }
 
-/** 聊天的副标题显示「现在是谁在回话」：本地还是在线，直接读设置里的强档端点 */
+/** 端点标签：去掉括号里的营销后缀（「免费离线」之类），界面只留模型名 */
+function shortLabel(ep: EndpointConfig) {
+  return (ep.label || ep.model || '未命名').replace(/（.*?）/g, '').trim()
+}
+/** 名字里已经带「本地/在线」就不再重复贴 */
+function tagLabel(ep: EndpointConfig) {
+  const label = shortLabel(ep)
+  const kind = ep.local ? '本地' : '在线'
+  return label.includes(kind) ? label : `${label} · ${kind}`
+}
+
+/** 对话头下拉：这条对话走哪个端点。空 = 跟随设置里的路由 */
+async function chooseModel(v: string) {
+  selectedEndpointId.value = v
+  try {
+    await ipc.handwrite.coachModel(id.value, v || null)
+    toast.ok(v ? `这道题改用「${modelOptions.value.find((o) => o.value === v)?.label ?? v}」` : '这道题回到跟随设置')
+  } catch (e: unknown) {
+    toast.err(`没存上：${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+/** 聊天的副标题显示「现在是谁在回话」：读设置里的端点列表 + 路由实际指向 */
 async function loadModelLabel() {
   try {
     const s = await ipc.settings.all()
+    endpoints.value = (s.endpoints ?? []).filter((e) => e.enabled !== false)
     const rid = s.routing?.strongEndpointId
-    const ep = (s.endpoints ?? []).find((e) => e.id === rid) ?? (s.endpoints ?? []).find((e) => e.role === 'strong')
-    if (!ep) { modelLabel.value = '还没配模型'; return }
-    // 括号里的营销后缀（免费离线之类）不进界面，只留「本地 qwen」；标签里已经写了本地就不重复
-    const label = ep.label.replace(/（.*?）/g, '').trim()
-    const kind = ep.local ? '本地' : '在线'
-    modelLabel.value = label.includes(kind) ? label : `${label} · ${kind}`
-  } catch { modelLabel.value = '' }
+    const ep = endpoints.value.find((e) => e.id === rid) ?? endpoints.value.find((e) => e.role === 'strong')
+    routeLabel.value = ep ? tagLabel(ep) : '还没配模型'
+  } catch { routeLabel.value = '' }
 }
 
 /* ---------------- 编辑器：实时语法 + 自动保存 ---------------- */
@@ -287,9 +326,12 @@ async function ask(text?: string) {
   asking.value = true
   void scrollBottom()
   try {
-    const r = await ipc.handwrite.coachAsk(id.value, q, code.value, driver.value)
+    const r = await ipc.handwrite.coachAsk(id.value, q, code.value, driver.value, selectedEndpointId.value || undefined)
     msgs.value.push(r.msg)
     state.value = r.state
+    // 这次是兜底端点回的：得让用户知道，不然他会以为主力模型突然变笨了
+    fallbackNote.value = r.fallbackNote ?? ''
+    if (r.fallbackNote) toast.info(r.fallbackNote)
     if (r.msg.scenario) driver.value = r.msg.scenario
     if (r.run) {
       run.value = r.run
@@ -298,12 +340,13 @@ async function ask(text?: string) {
     if (r.guard === 'leak') toast.info('刚才它想直接贴实现，被我拦下了——按它给的场景自己写')
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e)
+    fallbackNote.value = ''
     msgs.value.push({
       id: -Date.now(), role: 'coach',
-      text: `（这次没连上模型：${msg}）\n\n模型端点可以在设置页里配或换一个；配好之后再问一遍就行，代码和对话都还在。`,
+      text: `（这次没连上模型：${msg}）\n\n首选端点和备用端点都没回。可以：① 起一下本地模型服务；② 去「设置 → AI 端点」看哪个端点还活着；③ 对话头右上角换个模型再问。代码和对话都还在。`,
       scenario: null, reasoning: null, run: null, at: nowText()
     })
-    if (/端点|endpoint/i.test(msg)) toast.err('没连上模型：去「设置」加一个 OpenAI 兼容端点')
+    if (/端点|endpoint/i.test(msg)) toast.err('没连上模型：去「设置」看端点，或换个模型')
   } finally {
     asking.value = false
     void scrollBottom()
@@ -634,6 +677,20 @@ onBeforeUnmount(() => {
             <b>Bot</b>
             <span>{{ modelLabel }}</span>
           </div>
+          <span class="grow" />
+          <!-- 每道题各记各的：换了只影响这一题，不连带别的题 -->
+          <n-popselect :value="selectedEndpointId" :options="modelOptions" trigger="click" size="small" @update:value="chooseModel">
+            <button type="button" class="model-pick" title="这道对话用哪个模型（只影响这一题）">
+              <Icon name="layers" :size="12" /> 换模型 <Icon name="chevronDown" :size="11" />
+            </button>
+          </n-popselect>
+        </div>
+
+        <!-- 这条是兜底端点回的：留在对话区顶部，免得用户以为主力模型变笨了 -->
+        <div v-if="fallbackNote" class="fb-tip">
+          <Icon name="alert" :size="12" />
+          <span class="grow">{{ fallbackNote }}</span>
+          <button type="button" class="btn xs" @click="fallbackNote = ''">知道了</button>
         </div>
 
         <div ref="scrollEl" class="msgs">
@@ -803,6 +860,25 @@ onBeforeUnmount(() => {
 .coach-id { display: grid; gap: 1px; min-width: 0 }
 .coach-id b { font-size: var(--fs-base) }
 .coach-id span { font-size: 10.5px; color: var(--text-faint) }
+/* 「换模型」是个低频动作，做成描边小按钮，不跟「发送」抢视觉权重 */
+.model-pick {
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text-dim);
+  font: inherit; font-size: 11px; padding: 3px 7px; border-radius: var(--r-sm); cursor: pointer;
+  transition: border-color var(--dur-fast), color var(--dur-fast), background-color var(--dur-fast)
+}
+.model-pick:hover { border-color: var(--accent); color: var(--text); background: var(--surface-2) }
+.model-pick:focus-visible { box-shadow: var(--ring-soft) }
+/* 降级提示条：用警示色但压得很淡，它不是错误，只是「换人了」 */
+.fb-tip {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
+  padding: 5px 12px; font-size: 11.5px;
+  color: var(--text-dim); background: color-mix(in oklab, var(--warn, #d9a02b) 9%, var(--surface-2));
+  border-bottom: 1px solid color-mix(in oklab, var(--warn, #d9a02b) 26%, var(--border))
+}
+.fb-tip > svg { color: var(--warn, #d9a02b); flex: 0 0 auto }
+/* 提示条里的按钮要贴着行高走，不能被全局 .btn 的 min-height 撑成一个方块 */
+.fb-tip .btn.xs { flex: 0 0 auto; min-height: 0; height: auto; padding: 2px 8px; font-size: 11px; line-height: 1.5; white-space: nowrap }
 
 .msgs { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px }
 .msg { display: flex; flex-direction: column; gap: 5px; max-width: 94% }

@@ -300,7 +300,10 @@ export const MIGRATION_STATEMENTS = [
   `ALTER TABLE project_progress ADD COLUMN answer_steps TEXT`,
   // 手写陪练的思考过程：模型开了思考链时，除了正文还会给一段 reasoning。
   // 只给用户看「它是怎么想的」，不参与后续上下文（回灌会污染提示词、也吃 token）。
-  `ALTER TABLE handwrite_msg ADD COLUMN reasoning TEXT`
+  `ALTER TABLE handwrite_msg ADD COLUMN reasoning TEXT`,
+  // 每道手写题可以单独指定用哪个模型（工作台对话头上的下拉）。空 = 跟随设置里的路由。
+  // 存在 session 上而不是全局：用户对「这道题」换了模型，不该顺手把别的题一起改了。
+  `ALTER TABLE handwrite_session ADD COLUMN endpoint_id TEXT`
 ]
 
 export const SUBJECTIVE_TYPES = new Set(['short', 'essay', 'code'])

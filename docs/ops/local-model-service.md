@@ -15,7 +15,9 @@ curl http://127.0.0.1:1234/v1/models
 
 - 返回 JSON（含 `"aliases": ["qwen"]` 或模型 id）→ 服务正常，问题在应用侧。
 - `curl: (7) Failed to connect` / 连接被拒绝 / 应用报"本地模型服务未启动"（网关 `service-down`）
-  → **服务没启动**，按第 2 节拉起。
+  → **服务没启动**，按第 2 节拉起。手写陪练这类对话任务会自动降级到内置答疑模型
+  （`localhost:18765`，见 `docs/design/COACH-WORKBENCH.md` 第八节），日志里 `note=fallback:<id>`
+  能看出这一轮是谁兜的底。
 - 能连上但请求超时（网关 `timeout`，`ai_log.ms` 吃满 150s/240s）→ 看第 4 节的算力与并发约束。
 
 应用侧排障顺序：先看 `data/app.db` 的 `settings` 表 `ai.endpoints`（baseUrl/model/enabled），

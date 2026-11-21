@@ -20,6 +20,8 @@ const routing = ref<{ fastEndpointId: string | null; strongEndpointId: string | 
 const learning = ref({ desiredRetention: 0.9, globalMixRatio: 0.35, dailyTarget: 20, strictTiming: true, autoWeekUpdate: false, reminderOnLaunch: true })
 /** 手写陪练：是否让模型把思考过程说出来（关掉更快）。只影响工作台的对话 */
 const thinking = ref(true)
+/** 首选端点连不上时的兜底：开关 + 候选顺序（空 = 自动） */
+const fallback = ref<{ enabled: boolean; order: string[] }>({ enabled: true, order: [] })
 const testing = ref('')
 const usage = ref<any>({})
 const byTask = ref<any[]>([])
@@ -132,6 +134,8 @@ async function boot() {
   // 老库的 ai.routing 里没有 tutorEndpointId，补一个 null（null = 按 role 自动挑，即走内置本地模型）
   routing.value = { ...s.routing, tutorEndpointId: (s.routing as any).tutorEndpointId ?? null }
   thinking.value = s.thinking !== false
+  // 老库没有 ai.fallback：默认开着，顺序留空（代码按「内置答疑模型 → 在线 → 其它本地」自动排）
+  fallback.value = { enabled: s.fallback?.enabled !== false, order: Array.isArray(s.fallback?.order) ? [...s.fallback.order] : [] }
   learning.value = {
     desiredRetention: s.desiredRetention, globalMixRatio: s.globalMixRatio, dailyTarget: s.dailyTarget,
     strictTiming: s.strictTiming, autoWeekUpdate: s.autoWeekUpdate, reminderOnLaunch: s.reminderOnLaunch
@@ -140,6 +144,7 @@ async function boot() {
 async function saveEndpoints() {
   await ipc.ai.saveEndpoints(eps.value)
   await ipc.settings.set('routing', routing.value)
+  await ipc.settings.set('fallback', fallback.value)
   await store.loadSettings()
   toast.ok('端点与路由已保存（立即对后续批改生效）')
 }
@@ -356,6 +361,27 @@ onUnmounted(() => { if (tutorTimer) { clearInterval(tutorTimer); tutorTimer = nu
           <n-select v-model:value="routing.tutorEndpointId" size="small" clearable placeholder="自动：优先内置本地模型" :options="endpointOptions" data-testid="route-tutor" />
           <span class="micro faint rt-resolved">实际会走：<b>{{ tutorResolvedName }}</b><span v-if="!tutorForced">（自动挑选）</span><span v-else>（已指定）</span></span>
         </label>
+      </div>
+
+      <div class="fb-box">
+        <div class="fb-head">
+          <n-switch v-model:value="fallback.enabled" size="small" data-testid="fallback-switch" />
+          <b>首选端点连不上时，自动换一个</b>
+          <span class="tiny faint">服务没起 / 超时 / 网络断才换；Key 写错这类配置问题不换，免得把真正的原因藏起来</span>
+        </div>
+        <div v-if="fallback.enabled" class="fb-body">
+          <span class="fld-l">备用顺序</span>
+          <n-select
+            v-model:value="fallback.order"
+            multiple
+            size="small"
+            clearable
+            :options="endpointOptions"
+            placeholder="留空 = 自动（内置答疑模型先兜底，其次在线端点，最后其它本地端点）"
+            data-testid="fallback-order"
+          />
+        </div>
+        <span class="micro faint">只对对话类任务生效（手写陪练、追问答疑）。判分 / 组卷不降级——弱模型产出的卷子比一条报错更糟。</span>
       </div>
 
       <div class="row rt-acts">
@@ -682,6 +708,12 @@ onUnmounted(() => { if (tutorTimer) { clearInterval(tutorTimer); tutorTimer = nu
 .rt-resolved { margin-top: 2px }
 .rt-resolved b { color: var(--text-dim) }
 .rt-acts { margin-top: var(--sp-3); row-gap: var(--sp-2) }
+/* 降级策略：它是「兜底」而不是主配置，视觉上压一层，别和上面的路由抢注意力 */
+.fb-box { margin-top: var(--sp-3); padding: var(--sp-3); border: 1px dashed var(--border); border-radius: var(--r-md); background: var(--surface-2); display: grid; gap: var(--sp-2) }
+.fb-head { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap }
+.fb-head b { font-size: var(--fs-sm); font-weight: 600 }
+.fb-body { display: flex; align-items: center; gap: var(--sp-2) }
+.fb-body .fld-l { flex: 0 0 auto }
 
 /* ---- 本地数据：路径行（点即复制）---- */
 .path-list { display: grid; gap: 2px }

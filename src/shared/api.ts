@@ -292,6 +292,8 @@ export interface CoachSession {
   state: CoachState
   /** 上次运行快照，重进页面时响应面板不空 */
   lastRun: CoachRun | null
+  /** 这道题指定的模型端点；null = 跟随设置里的路由 */
+  endpointId: string | null
 }
 
 /** 问一次教练的结果。msg 是教练这条（含场景与自动运行结果） */
@@ -303,6 +305,12 @@ export interface CoachAskResult {
   guard: 'leak' | null
   model: string
   ms: number
+  /** 这一条实际是哪个端点回的 */
+  endpointId?: string
+  /** 有值说明这是降级来的：原本该走的端点没连上 */
+  fallbackFrom?: string
+  /** 给界面看的一句人话（「本地 qwen 没连上，这条是内置 4B 回的」） */
+  fallbackNote?: string
 }
 
 /**
@@ -696,7 +704,7 @@ export const API_METHODS: Record<string, string[]> = {
   settings: ['all', 'get', 'set'],
   game: ['overview', 'badges', 'events', 'drainEvents', 'bosses', 'chapters', 'reportExplorer'],
   project: ['list', 'detail', 'run', 'saveDraft', 'resetLevel', 'revertLevel', 'stepAnswer', 'diagnose', 'resetAll', 'coverage'],
-  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachReset', 'debugStart', 'debugStep', 'debugStop'],
+  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachModel', 'coachReset', 'debugStart', 'debugStep', 'debugStop'],
   progress: ['summary', 'resetAll']
 }
 
@@ -933,7 +941,12 @@ export interface ForgeApi {
      * 问教练。服务端负责：拼上下文（状态卡 + 最近几轮）→ 调模型 → 拦「直接给实现」
      * → 解析场景脚本 → 自动跑一次 → 落库。前端只负责显示。
      */
-    coachAsk(id: string, question: string, code: string, driver: string): Promise<CoachAskResult>
+    coachAsk(id: string, question: string, code: string, driver: string, endpointId?: string): Promise<CoachAskResult>
+    /**
+     * 这道题改用哪个模型。endpointId 为空串/null = 回到「跟随设置里的路由」。
+     * 每道题各记各的，不互相影响。
+     */
+    coachModel(id: string, endpointId: string | null): Promise<{ ok: boolean; endpointId: string | null }>
     /** 清空这道题的全部记录（代码回到空壳、对话清空）。不可撤销 */
     coachReset(id: string): Promise<{ ok: boolean }>
 

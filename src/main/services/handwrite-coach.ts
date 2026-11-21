@@ -37,6 +37,8 @@ interface SessionRow {
   driver: string | null
   state: string | null
   updated_at: string | null
+  /** 这道题指定的模型端点；空 = 跟随设置里的路由 */
+  endpoint_id: string | null
 }
 
 interface MsgRow {
@@ -118,30 +120,43 @@ function opening(profile: CoachProfile): string {
 左下角跑的是最近一次的验证场景，改完代码按 Ctrl+Enter 重跑。`
 }
 
-/** 建会话行（幂等）。返回 code / driver */
-function ensureSession(profile: CoachProfile): { code: string; driver: string } {
+/** 建会话行（幂等）。返回 code / driver / 这道题指定的模型 */
+function ensureSession(profile: CoachProfile): { code: string; driver: string; endpointId: string | null } {
   const row = get<SessionRow>('SELECT * FROM handwrite_session WHERE handwrite_id=?', [profile.id])
   if (row) {
     // code 为 null 才是「从没保存过」；空串是用户自己清空的，不能拿 start 盖回去
-    return { code: row.code ?? profile.start, driver: row.driver ?? '' }
+    return { code: row.code ?? profile.start, driver: row.driver ?? '', endpointId: row.endpoint_id ?? null }
   }
   exec(`INSERT INTO handwrite_session(handwrite_id, code, driver, state, updated_at) VALUES(?,?,?,?,?)`,
     [profile.id, profile.start, '', JSON.stringify(emptyState()), now()])
   insertMsg(profile.id, 'coach', opening(profile), null, null, null)
-  return { code: profile.start, driver: '' }
+  return { code: profile.start, driver: '', endpointId: null }
 }
 
 export function coachOpen(id: string): CoachSession | null {
   const profile = handwriteCoachProfile(id)
   if (!profile) return null
-  const { code, driver } = ensureSession(profile)
+  const { code, driver, endpointId } = ensureSession(profile)
   const msgs = msgsOf(profile.id, KEEP_MSGS)
   // 上次运行快照：从最后一条带 run 的教练消息里取，重进页面时响应面板不空
   let lastRun: CoachRun | null = null
   for (let i = msgs.length - 1; i >= 0; i--) {
     if (msgs[i].run) { lastRun = msgs[i].run; break }
   }
-  return { profile, code, driver, msgs, state: readState(profile.id), lastRun }
+  return { profile, code, driver, msgs, state: readState(profile.id), lastRun, endpointId }
+}
+
+/**
+ * 这道题改用哪个模型。传 null / 空串 = 跟随设置里的路由。
+ * 存 session 而不是全局：换「这一道题」的模型不该顺手把别的题一起改了。
+ */
+export function coachModel(id: string, endpointId: string | null) {
+  const profile = handwriteCoachProfile(id)
+  if (!profile) throw new Error('这道题还不能进工作台')
+  ensureSession(profile)
+  const ep = String(endpointId ?? '').trim()
+  exec('UPDATE handwrite_session SET endpoint_id=?, updated_at=? WHERE handwrite_id=?', [ep || null, now(), profile.id])
+  return { ok: true, endpointId: ep || null }
 }
 
 export function coachSaveCode(id: string, code: string) {
@@ -328,7 +343,7 @@ function updateState(prev: CoachState, scenario: string | null, run: CoachRun | 
 }
 
 /** 问一次教练：跑一遍现状 → 拼上下文 → 问模型 → 自动跑它给的场景 → 落库 */
-export async function coachAsk(id: string, question: string, code: string, driver: string): Promise<CoachAskResult> {
+export async function coachAsk(id: string, question: string, code: string, driver: string, endpointId?: string): Promise<CoachAskResult> {
   const profile = handwriteCoachProfile(id)
   if (!profile) throw new Error('这道题还不能进工作台')
 
@@ -336,7 +351,7 @@ export async function coachAsk(id: string, question: string, code: string, drive
   const drv = String(driver ?? '')
   const q = String(question ?? '').trim().slice(0, MAX_QUESTION)
 
-  const { code: prevCode } = ensureSession(profile)
+  const { code: prevCode, endpointId: savedEndpoint } = ensureSession(profile)
   exec('UPDATE handwrite_session SET code=?, driver=?, updated_at=? WHERE handwrite_id=?', [src, drv, now(), id])
 
   /**
@@ -359,7 +374,9 @@ export async function coachAsk(id: string, question: string, code: string, drive
     history,
     state,
     lastRun,
-    untouched
+    untouched,
+    // 以这道题存的选择为准；旧调用方没传就用它，都没设就交给路由
+    endpointId: savedEndpoint ?? (String(endpointId ?? '').trim() || undefined)
   })
 
   const run = ans.scenario ? await execScenario(profile, src, ans.scenario) : null
@@ -375,7 +392,10 @@ export async function coachAsk(id: string, question: string, code: string, drive
     state: nextState,
     guard: ans.guard,
     model: ans.model,
-    ms: ans.ms
+    ms: ans.ms,
+    endpointId: ans.endpointId,
+    fallbackFrom: ans.fallbackFrom,
+    fallbackNote: ans.fallbackNote
   }
 }
 

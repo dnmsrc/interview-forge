@@ -28,6 +28,8 @@ export interface CoachAskInput {
   lastRun: CoachRun | null
   /** 这次提问之前他有没有动代码。没动说明他卡在「这结果什么意思」上 */
   untouched?: boolean
+  /** 这道题指定的模型端点（工作台下拉选的）；不传 = 按设置里的路由走 */
+  endpointId?: string
 }
 
 export interface CoachAnswer {
@@ -326,7 +328,7 @@ ${input.question.trim() || '（他没提问，只是把代码改了，想让你�
  * 第二遍仍违规才裁掉代码块——因为裁掉会伤到正文，能重写就别裁。
  * 本地小模型一次通过率大概五五开，所以第二遍不是浪费，是必要的兜底。
  */
-export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & { endpointId: string; tokens: number }> {
+export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & { endpointId: string; tokens: number; fallbackFrom?: string; fallbackNote?: string }> {
   const entries = entryNames(input.profile)
   const system = systemPrompt(input.profile)
   const user = userPrompt(input)
@@ -342,7 +344,9 @@ export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & {
     : { maxTokens: 480, timeoutMs: 120000 }
 
   const first = await chat({
-    task: 'handwrite_coach', role: 'strong', refType: 'handwrite', refId: input.profile.id,
+    task: 'handwrite_coach', role: 'strong', endpointId: input.endpointId, refType: 'handwrite', refId: input.profile.id,
+    // 对话可以降级：主模型没起时让内置 4B 先顶一下，比直接甩红字有用
+    fallback: true,
     system, user, temperature: 0.65, think: showThink, ...budget
   })
   let raw = String(first.text ?? '')
@@ -351,10 +355,15 @@ export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & {
   let model = first.model
   let ms = first.ms
   let tokens = first.outTokens
+  // 哪一版是兜底端点给的，就按那一版提示用户（重试那版通常也是同一个兜底端点）
+  let fallbackFrom = first.fallbackFrom
+  let fallbackNote = first.fallbackNote
+  let endpointId = first.endpointId
 
   if (leaksImplementation(raw, entries)) {
     const retry = await chat({
-      task: 'handwrite_coach_retry', role: 'strong', refType: 'handwrite', refId: input.profile.id,
+      task: 'handwrite_coach_retry', role: 'strong', endpointId: input.endpointId, refType: 'handwrite', refId: input.profile.id,
+      fallback: true,
       system: `${system}\n\n【上一版你违规了】上一版回复里贴了 ${entries.join('/')} 的实现，被系统拦下。这一版只许给场景、定位、知识点，一个字都不要写实现。`,
       user, temperature: 0.3, think: showThink, ...budget
     })
@@ -363,6 +372,9 @@ export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & {
     model = retry.model
     ms += retry.ms
     tokens += retry.outTokens
+    if (retry.fallbackFrom) { fallbackFrom = retry.fallbackFrom; fallbackNote = retry.fallbackNote }
+    // 重试版实际走的端点才是这一轮真正的答案来源
+    if (retry.endpointId) endpointId = retry.endpointId
     if (leaksImplementation(raw, entries)) {
       raw = scrubLeak(raw, entries)
       guard = 'leak'
@@ -379,7 +391,9 @@ export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & {
     guard,
     model,
     ms,
-    endpointId: first.endpointId,
+    endpointId,
+    fallbackFrom,
+    fallbackNote,
     tokens
   }
 }

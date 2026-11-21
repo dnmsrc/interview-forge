@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveDataDir, contentRoot, settingGet, settingSet, reloadContent, get } from './db'
 import type { ForgeApi, ExplainRunResult, TutorChatResult } from '../shared/api'
-import type { AppSettings } from '../shared/types'
+import type { AppSettings, FallbackConfig } from '../shared/types'
 import * as graphSvc from './services/graph'
 import * as practiceSvc from './services/practice'
 import * as examSvc from './services/exam'
@@ -247,8 +247,11 @@ export const impl = {
     async coachRun(id: string, code: string, driver: string) {
       return coachSvc.coachRun(String(id ?? ''), String(code ?? ''), String(driver ?? ''))
     },
-    async coachAsk(id: string, question: string, code: string, driver: string) {
-      return coachSvc.coachAsk(String(id ?? ''), String(question ?? ''), String(code ?? ''), String(driver ?? ''))
+    async coachAsk(id: string, question: string, code: string, driver: string, endpointId?: string) {
+      return coachSvc.coachAsk(String(id ?? ''), String(question ?? ''), String(code ?? ''), String(driver ?? ''), endpointId ? String(endpointId) : undefined)
+    },
+    async coachModel(id: string, endpointId: string | null) {
+      return coachSvc.coachModel(String(id ?? ''), endpointId == null || endpointId === '' ? null : String(endpointId))
     },
     async coachReset(id: string) { return coachSvc.coachReset(String(id ?? '')) },
 
@@ -276,6 +279,9 @@ export const impl = {
         // 手写陪练是否把模型的思考过程展示出来。默认开：陪练的重点是「为什么」；
         // 关掉更快（思考链也要生成 token）。只影响手写对话，不影响判分/出题任务。
         thinking: settingGet<boolean>('ai.thinking') ?? true,
+        // 首选端点连不上时换端点兜底。默认开：Strata 没起的时候，宁可让内置 4B 先顶一下，
+        // 也比对话直接报「服务未启动」好——用户要的是有人回话，不是一条红字。
+        fallback: settingGet<FallbackConfig>('ai.fallback') ?? { enabled: true, order: [] },
         desiredRetention: settingGet<number>('srs.desiredRetention') ?? 0.9,
         globalMixRatio: settingGet<number>('srs.globalMixRatio') ?? 0.35,
         dailyTarget: settingGet<number>('practice.dailyTarget') ?? 20,
@@ -290,6 +296,7 @@ export const impl = {
       if (key === 'endpoints') aiSvc.saveEndpoints(value as any)
       else if (key === 'routing') settingSet('ai.routing', value)
       else if (key === 'thinking') settingSet('ai.thinking', value)
+      else if (key === 'fallback') settingSet('ai.fallback', value)
       else if (key === 'desiredRetention') settingSet('srs.desiredRetention', value)
       else if (key === 'globalMixRatio') settingSet('srs.globalMixRatio', value)
       else if (key === 'dailyTarget') settingSet('practice.dailyTarget', value)

@@ -308,11 +308,22 @@ export interface TutorCatalog {
   fetchHint: string
 }
 
+/**
+ * 对话类任务的首选端点连不上时，自动换端点再试（批量任务永远不降级）。
+ * order 为空 = 自动顺序：内置答疑模型 → 在线端点 → 其它本地端点。
+ */
+export interface FallbackConfig {
+  enabled: boolean
+  order: string[]
+}
+
 export interface AppSettings {
   endpoints: EndpointConfig[]
   routing: { fastEndpointId: string | null; strongEndpointId: string | null; tutorEndpointId: string | null }
   /** 手写陪练是否让模型输出思考过程并展示（关掉更快） */
   thinking: boolean
+  /** 首选端点连不上时换端点兜底（只对对话类任务生效） */
+  fallback: FallbackConfig
   desiredRetention: number
   globalMixRatio: number
   dailyTarget: number
