@@ -1,18 +1,18 @@
 <script setup lang="ts">
 /**
- * 手写代码 · 工作台（老程序员陪练）。
+ * 手写代码 · 工作台（bot 陪练）。
  *
  * 这一页替换掉原来的「关卡地图 → 通电台」两步。布局是刻意的：
  *
- *   左上 编辑器 —— 他写代码的地方，唯一的输入口
- *   左下 运行响应 —— 跑教练给的场景，把「他的代码在这个输入下会怎样」摆出来
- *   右侧 教练 —— 老周。只给场景、只指出哪儿崩、只讲知识点，不给实现
+ *   左上 编辑器 —— 他写代码的地方，唯一的输入口；行号槽同时是断点槽
+ *   左下 运行响应 —— 跑 bot 给的场景（红绿），或者调试时看每一步的变量
+ *   右侧 bot —— 只给场景、只指出哪儿崩、只讲知识点，不给实现
  *
- * 三块的关系是「同一个循环」：写 → 跑 → 看结果 → 追问 → 拿到新场景 → 再写。
+ * 三块的关系是「同一个循环」：写 → 跑 / 单步 → 看结果 → 追问 → 拿到新场景 → 再写。
  * 所以左边的运行按钮和右边的场景卡片跑的是同一个引擎，结果也进同一个面板：
  * 如果两处各跑各的，用户会分不清「刚才那个红是哪儿来的」。
  *
- * 没有关卡、没有「通过」：这一版故意不设检查点。教练判断「够不够」，
+ * 没有关卡、没有「通过」：这一版故意不设检查点。bot 判断「够不够」，
  * 用户自己决定什么时候算写完。进度不再存在项目闯关里。
  */
 import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -22,7 +22,7 @@ import Icon from '../components/Icon.vue'
 import { toast } from '../lib/ui'
 import { ipc } from '../lib/ipc'
 import { diagnoseSyntax } from '@shared/code-diagnose.mjs'
-import type { CoachMsg, CoachRun, CoachSession, CoachState } from '@shared/api'
+import type { CoachMsg, CoachRun, CoachSession, CoachState, DebugState } from '@shared/api'
 
 type SyntaxDiag = NonNullable<ReturnType<typeof diagnoseSyntax>>
 
@@ -43,14 +43,57 @@ const draft = ref('')
 const asking = ref(false)
 const running = ref(false)
 const resetArm = ref(false)
-const tab = ref<'cases' | 'out'>('cases')
+const tab = ref<'cases' | 'out' | 'debug'>('cases')
 const editorMin = 360
+
+/* ---------------- 调试 ---------------- */
+const dbg = ref<DebugState | null>(null)
+const dbgBusy = ref(false)
+const breakpoints = ref<number[]>([])
+const modelLabel = ref('')
 
 const scrollEl = ref<HTMLElement | null>(null)
 const editorRef = ref<InstanceType<typeof CodeEditor> | null>(null)
 
 const profile = computed(() => session.value?.profile ?? null)
 const entry = computed(() => profile.value?.entry ?? '')
+
+/** 断点存在渲染层（localStorage）：这是「我在这题里点过的位置」，不属于服务端数据 */
+const bpKey = () => `forge.handwrite.bp.${id.value}`
+function loadBreakpoints() {
+  try {
+    const raw = localStorage.getItem(bpKey())
+    const list = raw ? JSON.parse(raw) : []
+    breakpoints.value = Array.isArray(list) ? list.map(Number).filter((n) => Number.isInteger(n) && n >= 1) : []
+  } catch { breakpoints.value = [] }
+}
+function saveBreakpoints() {
+  try { localStorage.setItem(bpKey(), JSON.stringify(breakpoints.value)) } catch { /* 存不下就算了，不影响调试 */ }
+}
+/** 点行号：开/关断点。调试中改断点会让「当前暂停行」和界面错位，所以先停掉调试 */
+function toggleBreakpoint(line: number) {
+  if (dbg.value) void stopDebug()
+  const i = breakpoints.value.indexOf(line)
+  if (i >= 0) breakpoints.value = breakpoints.value.filter((n) => n !== line)
+  else breakpoints.value = [...breakpoints.value, line].sort((a, b) => a - b)
+  saveBreakpoints()
+}
+
+/** 暂停在哪一行（只对用户自己的代码标行；停在场景脚本里没有行可标） */
+const activeLine = computed(() => (dbg.value?.paused && dbg.value.file === 'user' ? dbg.value.line : null))
+
+const dbgStatus = computed(() => {
+  const d = dbg.value
+  if (!d) return ''
+  if (d.reason === 'start') return `停在第一步（第 ${d.line} 行）`
+  if (d.file === 'driver') return `停在场景脚本第 ${d.line} 行`
+  if (d.reason === 'breakpoint') return `命中断点 · 第 ${d.line} 行`
+  if (d.reason === 'step') return `第 ${d.line} 行${d.fn && d.fn !== '顶层代码' ? ` · ${d.fn}` : ''}`
+  if (d.reason === 'exception') return '抛错停在这里'
+  if (d.reason === 'watchdog') return `强行按住 · 第 ${d.line} 行`
+  if (d.reason === 'finish') return d.error ? '跑完了（中途出过错）' : '跑完了'
+  return ''
+})
 
 /* ---------------- 加载 ---------------- */
 
@@ -69,6 +112,8 @@ async function load() {
     msgs.value = s.msgs
     state.value = s.state
     run.value = s.lastRun
+    dbg.value = null
+    loadBreakpoints()
     // 打开时先扫一遍：上次留下的代码里要是有语法错，进来就看得见，不用等跑一次
     syntax.value = diagnoseSyntax(s.code)
     await scrollBottom()
@@ -77,6 +122,20 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+/** 聊天的副标题显示「现在是谁在回话」：本地还是在线，直接读设置里的强档端点 */
+async function loadModelLabel() {
+  try {
+    const s = await ipc.settings.all()
+    const rid = s.routing?.strongEndpointId
+    const ep = (s.endpoints ?? []).find((e) => e.id === rid) ?? (s.endpoints ?? []).find((e) => e.role === 'strong')
+    if (!ep) { modelLabel.value = '还没配模型'; return }
+    // 括号里的营销后缀（免费离线之类）不进界面，只留「本地 qwen」；标签里已经写了本地就不重复
+    const label = ep.label.replace(/（.*?）/g, '').trim()
+    const kind = ep.local ? '本地' : '在线'
+    modelLabel.value = label.includes(kind) ? label : `${label} · ${kind}`
+  } catch { modelLabel.value = '' }
 }
 
 /* ---------------- 编辑器：实时语法 + 自动保存 ---------------- */
@@ -91,6 +150,11 @@ watch(code, (v) => {
   // 保存走防抖：每敲一个字发一次 IPC 没必要，但切走页面时必须已经存下
   if (saveTimer) clearTimeout(saveTimer)
   saveTimer = setTimeout(() => { void ipc.handwrite.coachCode(id.value, v).catch(() => {}) }, 800)
+  // 代码一改，「停在第几行」的映射就失效了：调试器必须关掉，不能让暂停行指到错的地方
+  if (dbg.value) {
+    dbg.value = null
+    void ipc.handwrite.debugStop(id.value).catch(() => {})
+  }
 })
 
 const marks = computed(() => {
@@ -130,6 +194,9 @@ async function doRun(script: string) {
   }
 }
 
+/** 暂停在场景脚本里时，把那段脚本连同当前行一起摆出来：空白处解释不了「停在哪」 */
+const driverLines = computed(() => String(driver.value ?? '').split('\n'))
+
 /** 顶部/面板的运行按钮：重跑最近一次场景 */
 function runNow() {
   if (!driver.value.trim()) {
@@ -137,6 +204,67 @@ function runNow() {
     return
   }
   void doRun(driver.value)
+}
+
+/* ---------------- 调试：断点 / 单步 ---------------- */
+
+function afterPause(st: DebugState | null) {
+  if (!st) return
+  // 停在用户代码里才滚到那一行；停在场景脚本里没有行可滚（代码里没这段）
+  if (st.paused && st.file === 'user' && st.line) {
+    void nextTick(() => editorRef.value?.scrollToLine?.(st.line!))
+  }
+}
+
+async function startDebug() {
+  if (dbgBusy.value || !profile.value) return
+  dbgBusy.value = true
+  try {
+    const st = await ipc.handwrite.debugStart(id.value, code.value, driver.value, breakpoints.value)
+    if (!st.active) {
+      toast.err(st.error?.message ?? st.note ?? '调试没起来')
+      return
+    }
+    dbg.value = st
+    tab.value = 'debug'
+    afterPause(st)
+  } catch (e: unknown) {
+    toast.err(`调试没起来：${e instanceof Error ? e.message : String(e)}`)
+  } finally {
+    dbgBusy.value = false
+  }
+}
+
+async function stepDebug(action: 'resume' | 'over' | 'into' | 'out') {
+  if (dbgBusy.value || !dbg.value?.active) return
+  dbgBusy.value = true
+  try {
+    dbg.value = await ipc.handwrite.debugStep(id.value, action)
+    tab.value = 'debug'
+    afterPause(dbg.value)
+  } catch (e: unknown) {
+    toast.err(`这一步没走成：${e instanceof Error ? e.message : String(e)}`)
+  } finally {
+    dbgBusy.value = false
+  }
+}
+
+async function stopDebug() {
+  dbg.value = null
+  try { await ipc.handwrite.debugStop(id.value) } catch { /* 会话已经没了也一样 */ }
+}
+
+/** F5 / F10 / F11 是调试器通用键位；只在调试中接管，平时不抢别的快捷键 */
+function onDbgKey(e: KeyboardEvent) {
+  if (!dbg.value?.active) return
+  if (e.key === 'F10') { e.preventDefault(); void stepDebug('over') }
+  else if (e.key === 'F11') { e.preventDefault(); void stepDebug(e.shiftKey ? 'out' : 'into') }
+  else if (e.key === 'F5') { e.preventDefault(); void stepDebug('resume') }
+}
+
+function focusDbgLine() {
+  const d = dbg.value
+  if (d?.paused && d.file === 'user' && d.line) editorRef.value?.focusLine?.(d.line)
 }
 
 /* ---------------- 对话 ---------------- */
@@ -202,6 +330,7 @@ async function reset() {
   }
   resetArm.value = false
   try {
+    await stopDebug()
     await ipc.handwrite.coachReset(id.value)
     await load()
     toast.ok('已经清空，从空壳重新开始')
@@ -241,12 +370,24 @@ const greenCount = computed(() => (run.value?.cases ?? []).filter((c) => c.ok).l
 const redCount = computed(() => (run.value?.cases ?? []).filter((c) => !c.ok).length)
 const hasRun = computed(() => !!run.value && (!!run.value.error || run.value.cases.length > 0 || run.value.logs.length > 0))
 
-onMounted(() => { void load() })
+onMounted(() => {
+  void load()
+  void loadModelLabel()
+  window.addEventListener('keydown', onDbgKey)
+})
 // KeepAlive 回来时只在「题目换了」的情况下重载（同一个题不该把对话重新拉一遍）
-onActivated(() => { if (session.value && session.value.profile.id !== id.value) void load() })
+onActivated(() => {
+  if (session.value && session.value.profile.id !== id.value) {
+    void stopDebug()
+    void load()
+  }
+})
 onBeforeUnmount(() => {
   if (syntaxTimer) clearTimeout(syntaxTimer)
   if (saveTimer) clearTimeout(saveTimer)
+  window.removeEventListener('keydown', onDbgKey)
+  // 离开页面：调试窗口必须关（它是真的在跑代码，不能留着）
+  void stopDebug()
   // 离开页面立刻落一次盘，不等防抖
   if (session.value) void ipc.handwrite.coachCode(id.value, code.value).catch(() => {})
 })
@@ -295,15 +436,45 @@ onBeforeUnmount(() => {
             </span>
             <span v-else class="micro faint ok-chip"><Icon name="check" :size="12" /> 语法没问题</span>
             <span class="grow" />
-            <span class="micro faint">Ctrl + Enter 运行</span>
+            <span class="micro faint">点行号设断点 · Ctrl + Enter 运行</span>
+            <button v-if="!dbg" class="btn sm" :disabled="dbgBusy" title="带断点跑一遍，停在每一步" @click="startDebug">
+              <Icon name="bug" :size="12" /> 调试
+            </button>
           </div>
+
+          <!-- 调试工具条：只在调试中占一行，平时不存在，不挤压编辑区 -->
+          <div v-if="dbg" class="dbg-bar" :class="{ done: !dbg.paused }">
+            <span class="dbg-dot" :class="dbg.paused ? 'pause' : dbg.done ? 'done' : 'run'" />
+            <span class="dbg-status">{{ dbgStatus }}</span>
+            <span v-if="dbg.paused && dbg.file === 'user' && dbg.fn && dbg.fn !== '顶层代码'" class="micro faint">· {{ dbg.fn }}()</span>
+            <span class="grow" />
+            <button class="btn xs" :disabled="dbgBusy || !dbg.paused" title="F5" @click="stepDebug('resume')">
+              继续
+            </button>
+            <button class="btn xs" :disabled="dbgBusy || !dbg.paused" title="F10" @click="stepDebug('over')">
+              单步跳过
+            </button>
+            <button class="btn xs" :disabled="dbgBusy || !dbg.paused" title="F11" @click="stepDebug('into')">
+              单步进入
+            </button>
+            <button class="btn xs" :disabled="dbgBusy || !dbg.paused" title="Shift + F11" @click="stepDebug('out')">
+              单步退出
+            </button>
+            <button class="btn xs ghost" :disabled="dbgBusy" title="关掉调试窗口" @click="stopDebug">
+              <Icon name="close" :size="11" /> 停止
+            </button>
+          </div>
+
           <div class="ed-scroll">
             <CodeEditor
               ref="editorRef"
               v-model="code"
               :min-height="editorMin"
               :marks="marks"
+              :breakpoints="breakpoints"
+              :active-line="activeLine"
               @run="runNow"
+              @toggle-breakpoint="toggleBreakpoint"
             />
           </div>
         </div>
@@ -318,25 +489,90 @@ onBeforeUnmount(() => {
               <button type="button" :class="{ on: tab === 'out' }" @click="tab = 'out'">
                 输出 <span v-if="run?.logs.length" class="n">{{ run.logs.length }}</span>
               </button>
+              <button v-if="dbg" type="button" :class="{ on: tab === 'debug' }" @click="tab = 'debug'">
+                调试 <span v-if="dbg.steps" class="n">{{ dbg.steps }}</span>
+              </button>
             </div>
             <span class="grow" />
-            <span v-if="run" class="micro faint num">{{ run.ms }}ms</span>
+            <span v-if="run && tab !== 'debug'" class="micro faint num">{{ run.ms }}ms</span>
             <button class="btn sm" :disabled="running || !driver.trim()" @click="runNow">
               <Icon name="play" :size="12" /> {{ running ? '跑着…' : '运行' }}
             </button>
           </div>
 
           <div class="resp-body">
+            <!-- 调试：停在哪一行、这一帧有什么变量、栈怎么叠的、之前打印过什么。
+                 不依赖「跑过一次场景」——断点调试和场景运行是两条独立的入口 -->
+            <template v-if="tab === 'debug' && dbg">
+              <div class="dbg-wrap">
+                <div v-if="dbg.note" class="dbg-note"><Icon name="info" :size="12" /> {{ dbg.note }}</div>
+                <div v-if="dbg.error" class="errbox dbg-err">
+                  <div class="err-t">{{ dbg.error.message }}</div>
+                  <p v-if="dbg.error.line" class="err-at">
+                    {{ dbg.error.file === 'driver' ? '场景脚本' : '第' }} {{ dbg.error.line }} 行
+                    <button v-if="dbg.error.file === 'user'" type="button" @click="focusDbgLine">跳到这一行</button>
+                  </p>
+                </div>
+
+                <!-- 停在场景脚本里的行不在编辑器里（那是 bot 给的一段），
+                     所以把那段脚本带着当前行摆在这儿，否则「停在第 3 行」无处可看 -->
+                <div v-if="dbg.paused && dbg.file === 'driver' && driver" class="dbg-driver">
+                  <div class="dbg-driver-head">场景脚本 · 停在第 {{ dbg.line }} 行</div>
+                  <pre><span
+                    v-for="(ln, i) in driverLines" :key="i"
+                    class="drv-line" :class="{ act: i + 1 === dbg.line }"
+                  >{{ i + 1 }}  {{ ln }}</span></pre>
+                </div>
+
+                <div class="dbg-grid">
+                  <section class="dbg-sec">
+                    <h4>变量 <span class="micro faint">{{ dbg.vars.length }}</span></h4>
+                    <div v-if="!dbg.vars.length" class="cases-none">
+                      {{ dbg.paused ? '这一帧没有局部变量' : '没有暂停，看不到变量' }}
+                    </div>
+                    <div v-for="v in dbg.vars" :key="v.name" class="var-row">
+                      <span class="v-name">{{ v.name }}</span>
+                      <span class="v-type">{{ v.type }}</span>
+                      <span class="v-val" :title="v.value">{{ v.value }}</span>
+                    </div>
+                  </section>
+                  <section class="dbg-sec">
+                    <h4>调用栈 <span class="micro faint">{{ dbg.frames.length }}</span></h4>
+                    <div v-if="!dbg.frames.length" class="cases-none">没有调用栈——还没开始，或者已经跑完</div>
+                    <div v-for="(f, i) in dbg.frames" :key="i" class="frame-row" :class="{ top: i === 0 }">
+                      <span class="f-fn">{{ f.fn }}</span>
+                      <span class="f-at"><template v-if="f.file === 'driver'">场景 </template>第 {{ f.line }} 行</span>
+                    </div>
+                  </section>
+                </div>
+
+                <details class="dbg-logs" :open="dbg.logs.length > 0">
+                  <summary>输出 <span class="micro faint">{{ dbg.logs.length }}</span></summary>
+                  <div class="out">
+                    <div v-if="!dbg.logs.length" class="cases-none">执行到目前为止还没有 console 输出。</div>
+                    <div v-for="(l, i) in dbg.logs" :key="i" class="logline" :class="l.level">
+                      <span class="lv">{{ l.level }}</span>
+                      <span class="tx">{{ l.text }}</span>
+                    </div>
+                  </div>
+                </details>
+
+                <div class="dbg-hint">
+                  点行号设断点。只停同步执行：await / Promise 之后的代码不会按行暂停。
+                </div>
+              </div>
+            </template>
+
             <!-- 空态：第一次进来这里什么都没有，得告诉他「这里会有什么」 -->
-            <div v-if="!hasRun" class="resp-empty">
+            <div v-else-if="!hasRun" class="resp-empty">
               <Icon name="zap" :size="20" />
               <div>
                 <b>这里跑的是「场景」，不是你的代码本身</b>
                 <p>
-                  场景是教练给的一小段调用：拿具体输入喂你写的 {{ entry }}，把结果和期望摆出来对比。
+                  场景是 bot 给的一小段调用：拿具体输入喂你写的 {{ entry }}，把结果和期望摆出来对比。
                   你没有场景时，这里就没东西可跑——去右边问一句就行。
                 </p>
-                <button class="btn" @click="askForScenario">让老周给一个场景</button>
+                <button class="btn" @click="askForScenario">让 Bot 给一个场景</button>
               </div>
             </div>
 
@@ -390,13 +626,13 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <!-- ============ 右：老周 ============ -->
+      <!-- ============ 右：bot ============ -->
       <aside class="pane coach">
         <div class="coach-head">
-          <span class="avatar">周</span>
+          <span class="avatar">B</span>
           <div class="coach-id">
-            <b>老周</b>
-            <span>陪你写 · 只给思路，不替你看答案</span>
+            <b>Bot</b>
+            <span>{{ modelLabel }}</span>
           </div>
         </div>
 
@@ -438,7 +674,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-if="asking" class="typing">
-            <span class="dots"><i /><i /><i /></span> 老周正在看你的代码…
+            <span class="dots"><i /><i /><i /></span> 正在看你的代码…
           </div>
         </div>
 
@@ -603,6 +839,61 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border); color: var(--text);
 }
 .composer textarea:focus { outline: none; border-color: var(--accent); box-shadow: var(--ring-soft) }
+
+/* ---------- 调试 ---------- */
+.dbg-bar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 4px 10px; border-bottom: 1px solid var(--border);
+  background: color-mix(in oklab, var(--warn) 7%, var(--surface-2));
+  font-size: 11.5px;
+}
+.dbg-bar.done { background: var(--surface-2) }
+.dbg-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto }
+.dbg-dot.pause { background: var(--warn) }
+.dbg-dot.run { background: var(--accent); animation: blink 1.1s infinite }
+.dbg-dot.done { background: var(--ok) }
+.dbg-status { color: var(--text); white-space: nowrap }
+
+.dbg-wrap { display: grid; gap: 10px }
+.dbg-note {
+  display: flex; gap: 6px; align-items: flex-start; padding: 6px 9px;
+  border-radius: var(--r-sm); line-height: 1.5; color: var(--text-dim);
+  background: color-mix(in oklab, var(--warn) 8%, var(--surface-2));
+  border: 1px solid color-mix(in oklab, var(--warn) 22%, var(--border));
+}
+.dbg-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: var(--sp-3); align-items: start }
+.dbg-sec { min-width: 0 }
+.dbg-sec h4 { margin: 0 0 5px; font-size: 11px; font-weight: 650; color: var(--text-faint); letter-spacing: .03em }
+.var-row {
+  display: flex; align-items: baseline; gap: 6px; padding: 2px 0;
+  font-family: var(--mono); font-size: 11.5px;
+  border-bottom: 1px dashed color-mix(in oklab, var(--border) 70%, transparent);
+}
+.v-name { flex: 0 0 auto; max-width: 36%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent-2) }
+.v-type { flex: 0 0 auto; font-size: 10px; color: var(--text-faint) }
+.v-val { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim) }
+.frame-row {
+  display: flex; gap: 8px; justify-content: space-between; padding: 2px 6px;
+  border-radius: var(--r-sm); font-family: var(--mono); font-size: 11.5px; color: var(--text-dim);
+}
+.frame-row.top { background: color-mix(in oklab, var(--warn) 10%, transparent); color: var(--text) }
+.f-at { color: var(--text-faint); font-size: 10.5px; white-space: nowrap }
+.dbg-logs summary { font-size: 11px; color: var(--text-faint); cursor: pointer }
+.dbg-logs[open] summary { margin-bottom: 4px }
+.dbg-hint { font-size: 10.5px; color: var(--text-faint); line-height: 1.5 }
+
+/* 场景脚本预览：只在暂停到场景那几行时出现 */
+.dbg-driver { border: 1px solid color-mix(in oklab, var(--accent) 20%, var(--border)); border-radius: var(--r-sm); overflow: hidden }
+.dbg-driver-head {
+  padding: 3px 9px; font-size: 10.5px; color: var(--accent-2);
+  background: color-mix(in oklab, var(--accent) 7%, var(--surface-2));
+}
+.dbg-driver pre { margin: 0; padding: 6px 8px; font-family: var(--mono); font-size: 11px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: var(--text-dim) }
+.drv-line { display: block; padding-left: 26px; text-indent: -26px }
+.drv-line.act {
+  color: var(--text); background: color-mix(in oklab, var(--warn) 15%, transparent);
+  box-shadow: inset 2px 0 0 var(--warn);
+}
 
 @media (max-width: 1120px) {
   .wbody { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr); overflow: auto }

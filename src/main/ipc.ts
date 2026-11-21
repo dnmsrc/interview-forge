@@ -20,6 +20,7 @@ import * as gameSvc from './services/game'
 import * as projectSvc from './services/project'
 import * as handwriteSvc from './services/handwrite'
 import * as coachSvc from './services/handwrite-coach'
+import * as debugSvc from './services/handwrite-debug'
 import * as progressSvc from './services/progress'
 import * as aiSvc from './ai/gateway'
 import * as tutorSvc from './ai/tutor-model'
@@ -249,7 +250,16 @@ export const impl = {
     async coachAsk(id: string, question: string, code: string, driver: string) {
       return coachSvc.coachAsk(String(id ?? ''), String(question ?? ''), String(code ?? ''), String(driver ?? ''))
     },
-    async coachReset(id: string) { return coachSvc.coachReset(String(id ?? '')) }
+    async coachReset(id: string) { return coachSvc.coachReset(String(id ?? '')) },
+
+    // 调试（断点 / 单步）：真正接 V8，执行发生在主进程开的隐藏窗口里
+    async debugStart(id: string, code: string, driver: string, breakpoints: number[]) {
+      return debugSvc.debugStart(String(id ?? ''), String(code ?? ''), String(driver ?? ''), (breakpoints ?? []).map(Number))
+    },
+    async debugStep(id: string, action: 'resume' | 'over' | 'into' | 'out') {
+      return debugSvc.debugStep(String(id ?? ''), action)
+    },
+    async debugStop(id: string) { return debugSvc.debugStop(String(id ?? '')) }
   },
 
   // 从零开始：清空全部学习进度（不动 AI 配置与题库缓存）

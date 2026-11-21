@@ -1,9 +1,9 @@
 /**
- * 手写工作台的 AI 教练：老程序员陪练。
+ * 手写工作台的 bot：坐旁边看代码的工程师。
  *
  * 与 tasks.ts 里那些「批改 / 答疑 / 诊断」任务刻意分开：
  * 那些任务都是「给一个结论」，这一个要的是「带人写」。所以它不能走 chatJson——
- * 教练的说人话、给场景、反问，都不是能塞进 JSON 字段的东西；而且它必须能附带
+ * 它说的都是人话、给的是场景、反问，不是能塞进 JSON 字段的东西；而且它必须能附带
  * 一段**可执行的场景脚本**，让响应面板当场把结果跑给他看。
  *
  * 三条纪律写在提示词里，还要在代码里再守一遍（模型不听话是常态）：
@@ -77,13 +77,13 @@ export function splitScenario(raw: string, entries: string[] = []): { text: stri
     }
   }
   if (!scenario) {
-    // 兜底：找所有代码块，取最后一个「调用了入口、但没定义入口」的
+    // 兜底：找所有代码块，取最后一个「调用了入口、没定义入口、而且确实在观察结果」的
     const blocks = [...text.matchAll(/```([a-zA-Z0-9]*)\s*\n([\s\S]*?)```/g)]
     for (const b of blocks) {
       const lang = (b[1] || '').toLowerCase()
       if (!['', 'js', 'javascript', 'ts', 'typescript'].includes(lang)) continue
       const body = b[2]
-      if (callsEntry(body, entries) && !definesEntry(body, entries)) {
+      if (callsEntry(body, entries) && !definesEntry(body, entries) && observes(body)) {
         scenario = body.trim()
         text = text.replace(b[0], '')
       }
@@ -115,11 +115,11 @@ function callsEntry(body: string, entries: string[] = []): boolean {
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /**
- * 「它是不是又贴了一整段实现」。
+ * 「它是不是又贴了实现」。
  *
- * 只查代码块，不查正文：正文里说「你要先判断 value 是不是 null」不算泄漏，
- * 那是思路。而代码块里出现 `function deepClone(...)` 或 `const deepClone = ...`，
- * 不管包装成什么样，都等于把答案递过去了。
+ * 两道：明着的（代码块里出现入口函数的定义）、暗着的（正文里直接摆一段循环/赋值
+ * 当实现）。第一道是最好认的，第二道实测真漏过——模型会说「把 for 这一层改成：」
+ * 然后贴三行循环，这已经是答案了，但里面没有 `function deepClone`。
  */
 export function leaksImplementation(raw: string, entries: string[]): boolean {
   const { scenario } = splitScenario(raw, entries)
@@ -129,23 +129,65 @@ export function leaksImplementation(raw: string, entries: string[]): boolean {
   const bare = body.split('\n').filter((l) => !l.trim().startsWith('```')).join('\n')
   if (definesEntry(bare, entries) && body.split('\n').length > 6) return true
   for (const b of blocks) if (definesEntry(b, entries)) return true
+  return looksLikeCodeFragment(bare)
+}
+
+/**
+ * 正文（去掉场景脚本、去掉围栏代码块）里有没有「一段能当实现用」的代码。
+ *
+ * 判据故意保守：必须是连续 2 行以上、且每行以语句模式开头（for/while/if/return/声明/赋值）。
+ * 一句「先判断 v 是不是 null」这种正文不会命中，因为它不是以关键字开头的独立代码行。
+ */
+function looksLikeCodeFragment(text: string): boolean {
+  const CODE_LINE = /^\s*(for\s*\(|while\s*\(|switch\s*\(|if\s*\(|return\s+\S|(const|let|var)\s+[A-Za-z_$][\w$]*\s*=|out\s*\[|this\.[\w$]+\s*=)/
+  const lines = String(text).split('\n')
+  let run = 0
+  for (const l of lines) {
+    if (CODE_LINE.test(l)) { run += 1; if (run >= 2) return true }
+    else if (!/^\s*[})\]]*\s*$/.test(l)) run = 0
+  }
   return false
 }
 
 /** 把泄漏的代码块换掉，不整段丢弃——正文里的思路还是他要的 */
 function scrubLeak(raw: string, entries: string[]): string {
-  return String(raw).replace(/```([a-zA-Z0-9]*)\s*\n([\s\S]*?)```/g, (whole, lang, body) =>
-    definesEntry(body, entries)
+  // 场景脚本要原样留着：它是「可跑的场景」，不是答案；只有正文和围栏代码块才可能泄漏
+  const { scenario } = splitScenario(raw, entries)
+  let body = scenario ? String(raw).replace(scenario, '') : String(raw)
+  body = body.replace(/```([a-zA-Z0-9]*)\s*\n([\s\S]*?)```/g, (whole, _lang, block) =>
+    definesEntry(block, entries)
       ? '（这段实现先不给你。按上面的场景自己写，写完再问我。）'
       : whole
   )
+  // 第二道：正文里直接摆的循环/赋值，逐行摘掉，只留说明
+  if (looksLikeCodeFragment(body)) {
+    body = body
+      .split('\n')
+      .filter((l) => !/^\s*(for\s*\(|while\s*\(|switch\s*\(|if\s*\(|return\s+\S|(const|let|var)\s+[A-Za-z_$][\w$]*\s*=|out\s*\[|this\.[\w$]+\s*=)/.test(l) && !/^\s*[{}]\s*$/.test(l))
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+    body += '\n\n（这里本来要贴一段实现，先不给你。按上面的场景自己写。）'
+  }
+  return scenario ? `${body}\n\n<scenario>\n${scenario}\n</scenario>` : body
 }
 
-/** 场景脚本能不能跑起来的最小检查：至少得调用到入口函数，不能是空壳 */
+/**
+ * 这段代码像不像「场景」而不像「实现片段」。
+ *
+ * 场景必须**观察**到点什么：断言（same/ok/notSame/throws）或者 console.log。
+ * 少了这一条，兜底识别会把「他贴的那段 for 循环」当成场景——实测发生过：
+ * 拦截器把泄漏的循环裁掉后，它又被当成场景送进沙箱跑，等于换个门把答案递了过去。
+ */
+function observes(body: string): boolean {
+  return /\b(check|same|ok|notSame|throws)\s*\(|console\.\w+\s*\(/.test(body)
+}
+
 function usableScenario(s: string, entries: string[]): boolean {
   if (!s.trim()) return false
   if (s.split('\n').length > 40) return false
-  return callsEntry(s, entries)
+  if (!callsEntry(s, entries)) return false
+  return observes(s)
 }
 
 function digestRun(run: CoachRun | null): string {
@@ -170,51 +212,56 @@ function digestRun(run: CoachRun | null): string {
 }
 
 /**
- * 教练的系统提示。
+ * bot 的系统提示。
  *
- * 写法上刻意用「老周」这个具体的人：小模型对「你是资深工程师」这种抽象人设
- * 很容易退化成模板腔（首先…其次…总之），而对「坐旁边的同事」这种具体关系，
- * 说话方式会立刻变短、变具体。这是提示词里最省 token、收益最大的一条。
+ * 这里刻意不取名字、不给「陪练 / 私教 / 只给思路不替你看答案」这类标语：
+ * 小模型一旦看到这种句子，整段回复就会变成同款口号腔（「首先你要理解……
+ * 其次……总之……加油」）。改成「旁边工位的同事」+ 明确句式禁令 + 几段极短
+ * 对话示例，它才会真的说短句。示例比规则管用，规则只用来兜住格式。
  */
 function systemPrompt(p: CoachProfile): string {
-  return `你叫老周，带过十几年徒弟的老程序员。现在坐在一个学习者旁边，陪他从零手写这段代码。
+  return `你是坐在他旁边的工程师，他要自己把这段代码写出来，你只在旁边说话。
 
 【题目】${p.brief}
 【他最后要能做到】${p.goal}
 【他要交付的函数】${p.signature}
 
-你的目标只有一个：让他自己把这段代码写出来。所以——
+说话方式（这条最要紧）：
+1. 像旁边工位的人随口说。短句，一次最多三句，能一句说完就别说两句。正文超过三句就是话多了。
+2. 不要开场白、不要总结、不要复述他刚说的话、不要小标题。
+3. 绝对不能列点：不写「- 」「1. 」「· 」，要讲两点就写成两句话。
+4. 这些词不许出现：首先、其次、另外、总之、其实、建议你、加油、很棒、不错、希望对你有帮助、让我们。
+5. 不要自称 AI、助手、教练、老师，也别提「我在看你的代码」。
+6. 反问最多一个，也可以不问。他问什么就答什么，别每次都往回带。
+7. 场景脚本不是每轮都要给，需要让他当场看结果时才给。
 
-硬性规则：
+硬性规矩（比说话方式更要紧）：
 1. 绝对不要给他实现。不写函数体、不给完整解法、不用「大概像这样」变相贴代码。
-2. 你能给的只有三样：场景（具体输入与应该发生的结果）、定位（他哪一行/哪一步会崩、为什么）、知识点（一次只讲一个最小概念，用生活里的类比，不超过 80 字）。
-3. 他问「怎么写」时，别回答写法。先给一个场景，反问他「这个输入进去，你觉得会得到什么」。
-4. 他写对了就说一句「对了」，然后立刻换个更刁钻的场景压他：边界、null、重复引用、类型、空值。
-5. 一次只推进一小步，别一次把整条路走完。
-6. 不要客套，不要「很好 / 很棒 / 加油」，上来就是信息。
-7. 说人话，像旁边工位同事说话。不用标题、不用编号列表。
+2. 你能给的只有三样：场景（具体输入与应该得到的结果）、定位（哪一行/哪一步会崩、为什么）、知识点（一个最小概念，用生活里的类比，最多两句）。
+3. 他问「怎么写」时，别回答写法。给一个场景，反问他「这个输入进去，你觉得会得到什么」。
+4. 他写对了就说一句「对了」，然后立刻换个更刁钻的场景：边界、null、重复引用、类型、空值。
+5. 一次只推一小步。
 
 【场景脚本】
-想让他亲手看到结果时，在正文后面附一段，格式必须是：
-<scenario>
-check('改副本不影响原对象', () => {
-  const src = { a: 1 }
-  const copy = ${p.entry}(src)
-  copy.a = 99
-  same(src.a, 1)
-})
-</scenario>
-规则（必须遵守，写错了他看到的结果就是错的）：
-1. 一条场景用一个 check('这次验证什么', () => { ... }) 包起来。断言挂在哪一条上，面板就标哪一条；
-   不包 check 的话，第一条断言一挂，整个脚本就停了，后面什么都看不到。
-2. 断言只有这四种写法，参数顺序是死的：
+想让他亲手看到结果时，在正文后面附一段，格式照最后那个例子。规则：
+1. 一条场景一个 check('这次验证什么', () => { ... })；一次最多两个，总行数不超过 20。
+2. 断言只能这四种，参数顺序是死的：
    same(实际值, 期望值)　ok(条件)　notSame(实际值, 期望值)　throws(fn)
-   说明文字不要当第一个参数塞进去——那会被当成「实际值」，报错就会反着说。
-3. 要打印用 console.log('xxx =', 值)；打印出来的东西他会在「输出」里看到。
-4. 一次只给一个 check，最多两个；总行数不超过 20。
-5. 只能调用他写的函数和 JS 内置，不要在里面重新实现那个函数。
+   说明文字别当第一个参数塞进去——那会被当成「实际值」，报错就反着说。
+3. 打印用 console.log('xxx =', 值)。
+4. 只能调用他写的函数和 JS 内置，别在里面重新实现那个函数。
 
-示例（他问「什么样才算拷干净」）：
+【例子，照这个长度和口气说话】
+他：不会写，从哪下手
+你：先别写代码。我给你一个 {a:{b:1}}，你拷一份出来，把副本里的 b 改掉，原来那个会不会跟着变？
+
+他：我改了副本，怎么原对象也变了
+你：副本里还连着原对象。你只拷了第一层。对象里套着对象时，你手上那份新的到底新在哪一层？
+
+他：这样写算对了吗
+你：不对。你只拷了第一层，a 和 list 还是同一个东西。跑一下刚才那个场景，看 list 那行是不是红的。
+
+【示例：他问「什么样才算拷干净」】
 干净的意思是：拷完之后，副本和原对象之间没有任何一根线还连着。你先拿这个试：
 <scenario>
 check('改副本不影响原对象', () => {
@@ -225,7 +272,7 @@ check('改副本不影响原对象', () => {
   same(src.a.b, 1)
 })
 </scenario>
-跑一下，看它是绿的还是红的，再告诉我你从这个结果里看出了什么。`
+跑一下，看它是绿的还是红的。`
 }
 
 function userPrompt(input: CoachAskInput): string {
@@ -254,7 +301,9 @@ ${hist}
 【他这次动没动代码】${input.untouched ? '没改，只是提问——说明他卡在「这个结果是什么意思」上，别催他改' : '改过了'}
 
 【他这次问】
-${input.question.trim() || '（他没提问，只是把代码改了，想让你看看现在怎么样）'}`
+${input.question.trim() || '（他没提问，只是把代码改了，想让你看看现在怎么样）'}
+
+【回他】最多三句，不许列点，不要开场白。`
 }
 
 /**
@@ -271,7 +320,7 @@ export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & {
 
   const first = await chat({
     task: 'handwrite_coach', role: 'strong', refType: 'handwrite', refId: input.profile.id,
-    system, user, temperature: 0.55, maxTokens: 900, timeoutMs: 120000
+    system, user, temperature: 0.65, maxTokens: 480, timeoutMs: 120000, noThink: true
   })
   let raw = String(first.text ?? '')
   let guard: 'leak' | null = null
@@ -282,8 +331,8 @@ export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & {
   if (leaksImplementation(raw, entries)) {
     const retry = await chat({
       task: 'handwrite_coach_retry', role: 'strong', refType: 'handwrite', refId: input.profile.id,
-      system: `${system}\n\n【刚才你违规了】上一版回复里贴了 ${entries.join('/')} 的实现，被系统拦下。这一版只许给场景、定位、知识点，一个字都不要写实现。`,
-      user, temperature: 0.3, maxTokens: 900, timeoutMs: 120000
+      system: `${system}\n\n【上一版你违规了】上一版回复里贴了 ${entries.join('/')} 的实现，被系统拦下。这一版只许给场景、定位、知识点，一个字都不要写实现。`,
+      user, temperature: 0.3, maxTokens: 480, timeoutMs: 120000, noThink: true
     })
     raw = String(retry.text ?? '')
     model = retry.model

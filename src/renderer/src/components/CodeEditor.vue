@@ -36,11 +36,24 @@ const props = withDefaults(defineProps<{
    * 于是整块描边 + 极淡底，配合右下角那条气泡说话。
    */
   block?: { from: number; to: number } | null
+  /**
+   * 断点行（1 基）。行号槽点一下就切换，和调试器是同一份数据。
+   * 断点不是「标红」：它标的是「执行会停在这里」，所以用行号槽上的圆点而不是整行底色。
+   */
+  breakpoints?: number[]
+  /**
+   * 调试器当前暂停的那一行。
+   * 和 marks 的区别：marks 是「这一行有问题」，activeLine 是「程序现在站在这里」——
+   * 一个是诊断，一个是执行位置，配色也必须不一样，否则人会以为暂停行出错了。
+   */
+  activeLine?: number | null
 }>(), {
   readonly: false,
   minHeight: 320,
   marks: () => [],
-  block: null
+  block: null,
+  breakpoints: () => [],
+  activeLine: null
 })
 
 const emit = defineEmits<{
@@ -48,6 +61,8 @@ const emit = defineEmits<{
   (e: 'run'): void
   /** 鼠标进/出「被标出来的那块地方」——收起后的解释靠它重新浮上来 */
   (e: 'hoverFlag', inside: boolean): void
+  /** 点了行号槽：这一行的断点该开还是该关，由上层决定 */
+  (e: 'toggleBreakpoint', line: number): void
 }>()
 
 const ta = ref<HTMLTextAreaElement | null>(null)
@@ -73,6 +88,8 @@ const lineCount = computed(() => Math.max(1, text.value.split('\n').length))
 const lineNumbers = computed(() => Array.from({ length: lineCount.value }, (_, i) => i + 1))
 /** 错误行集合：叠层与行号槽共用，Set 比每行 indexOf 快，也防止重复行号叠两层 */
 const errLines = computed(() => new Set((props.marks ?? []).map((m) => m.line)))
+/** 断点行集合：行号槽上画圆点 */
+const bpLines = computed(() => new Set((props.breakpoints ?? []).filter((n) => Number.isInteger(n) && n >= 1)))
 /**
  * 块级框选的归一化结果。
  * 起止行都要夹到当前行数内：代码被删短之后，上一次的块不能画到墙外去。
@@ -398,12 +415,15 @@ function onPointerMove(e: PointerEvent) {
 
 <template>
   <div class="ce" :class="{ 'is-ro': readonly }" :style="{ '--ce-lh': `${lineH}px` }">
-    <!-- 行号槽：独立滚动容器，滚动位置由 textarea 的 scroll 事件驱动 -->
-    <div ref="gutter" class="ce-gutter" aria-hidden="true">
+    <!-- 行号槽：独立滚动容器，滚动位置由 textarea 的 scroll 事件驱动。
+         也是断点槽：点一下行号 = 在这一行设/取消断点（调试器那一侧的数据源） -->
+    <div ref="gutter" class="ce-gutter">
       <div class="ce-lns">
         <span
           v-for="n in lineNumbers" :key="n" class="ce-ln"
-          :class="{ cur: n === caretLine, err: errLines.has(n) }"
+          :class="{ cur: n === caretLine, err: errLines.has(n), bp: bpLines.has(n), act: n === activeLine }"
+          :title="bpLines.has(n) ? '点一下取消断点' : '点一下在这一行设断点'"
+          @click.stop="$emit('toggleBreakpoint', n)"
         >{{ n }}</span>
       </div>
     </div>
@@ -421,6 +441,8 @@ function onPointerMove(e: PointerEvent) {
           />
           <span v-for="m in marks" :key="'mk' + m.line + (m.kind ?? 'err')" class="ce-band" :class="m.kind === 'warn' ? 'warn' : 'err'" :style="bandStyle(m.line)" />
           <span class="ce-band cur" :style="bandStyle(caretLine)" />
+          <!-- 调试暂停行画在最后：它比光标行更「当下」，不能被盖住 -->
+          <span v-if="activeLine" class="ce-band act" :style="bandStyle(activeLine)" />
         </div>
         <pre
           class="ce-hl"
@@ -485,9 +507,21 @@ function onPointerMove(e: PointerEvent) {
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
   transition: color var(--dur-fast), background-color var(--dur-fast);
+  position: relative;
+  cursor: pointer;
 }
+.ce-ln:hover { color: var(--text-dim); background: color-mix(in oklab, var(--text) 5%, transparent) }
+/* 断点：一个红点，贴在行号左边。用点不用底色，因为「会停在这里」和「这行有错」是两件事 */
+.ce-ln.bp::after {
+  content: '';
+  position: absolute; left: 4px; top: 50%; width: 7px; height: 7px;
+  margin-top: -3.5px; border-radius: 50%;
+  background: var(--bad);
+}
+/* 暂停行：行号变琥珀色 + 底色，和光标行（淡蓝）区分得开 */
+.ce-ln.act { color: var(--warn); font-weight: 700; background: color-mix(in oklab, var(--warn) 14%, transparent) }
 .ce-ln.cur { color: var(--accent-2); background: color-mix(in oklab, var(--accent) 9%, transparent) }
-/* 出错行：行号变红 + 左侧红条，和「当前行」的高亮能同时看见（错误行通常就是光标所在行） */
+.ce-ln.act.cur { background: color-mix(in oklab, var(--warn) 16%, transparent) }
 .ce-ln.err { color: var(--bad); font-weight: 600 }
 .ce.is-ro .ce-ln.cur { color: var(--text-dim); background: transparent }
 .ce.is-ro .ce-band.cur { background: transparent }
@@ -498,6 +532,11 @@ function onPointerMove(e: PointerEvent) {
 .ce-band { position: absolute; left: 0; right: 0; display: block; border-radius: 2px }
 .ce-band.cur { background: color-mix(in oklab, var(--accent) 7%, transparent) }
 .ce-band.sel { background: color-mix(in oklab, var(--accent) 4%, transparent) }
+/* 调试暂停行：琥珀色底 + 左侧实心条，把「现在站在这里」和光标行分开 */
+.ce-band.act {
+  background: color-mix(in oklab, var(--warn) 15%, transparent);
+  box-shadow: inset 2px 0 0 var(--warn);
+}
 /* 出错行：淡红底 + 左缘实条。用 --bad 的半透明混合而不是纯色，
    叠在语法高亮上不盖住 token 颜色（叠层在 textarea 下面，文字仍是高亮层的） */
 .ce-band.err {

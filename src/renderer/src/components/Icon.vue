@@ -41,7 +41,9 @@ const P: Record<string, string[]> = {
   external: ['M14 4h6v6', 'M20 4 11 13', 'M18 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5'],
   lock: ['M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Z', 'M8 11V8a4 4 0 0 1 8 0v3', 'M12 15v2'],
   code: ['m16 18 6-6-6-6', 'm8 6-6 6 6 6'],
-  info: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z', 'M12 16v-4', 'M12 8h.01']
+  info: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z', 'M12 16v-4', 'M12 8h.01'],
+  /** 调试：一只虫子的极简画法（身子 + 触角 + 六条腿） */
+  bug: ['M9 8a3 3 0 1 1 6 0v6a3 3 0 1 1-6 0Z', 'M12 8V5', 'M9.5 5 8 3.5M14.5 5 16 3.5', 'M9 10H6M9 13H6M15 10h3M15 13h3']
 }
 const props = withDefaults(defineProps<{ name: string; size?: number | string; stroke?: number }>(), { size: 18, stroke: 1.7 })
 

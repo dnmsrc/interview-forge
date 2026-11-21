@@ -303,6 +303,64 @@ export interface CoachAskResult {
   ms: number
 }
 
+/**
+ * 调试器（断点 / 单步）。
+ *
+ * 和「跑一次场景」是两回事：跑场景只给最终的红绿，调试器要的是「走到第几步、
+ * 这一刻每个变量是什么」。执行发生在主进程开的一个隐藏窗口里（真正接 V8 调试器），
+ * 用户代码不进应用自己的渲染进程，界面只拿这里的快照。
+ */
+export interface DebugVar {
+  name: string
+  /** 值的类型：string / number / object / function … */
+  type: string
+  /** 给人看的短文本；对象会序列化成 JSON 预览 */
+  value: string
+}
+
+export interface DebugFrame {
+  /** 函数名；顶层是 '(全局)' */
+  fn: string
+  /** 这帧停在用户代码里还是教练给的场景脚本里 */
+  file: 'user' | 'driver'
+  /** 1 基行号，按 file 解释 */
+  line: number
+}
+
+/** 一次调试暂停的完整快照。界面只渲染它，不自己算任何东西 */
+export interface DebugState {
+  /** 会话是否还活着（false = 已结束/已停止，按钮该回到「调试」） */
+  active: boolean
+  paused: boolean
+  /** 代码执行完了（没有错误时是正常跑完） */
+  done: boolean
+  /**
+   * 为什么停在这里：
+   * start=刚进来停在第一行 / breakpoint=命中断点 / step=单步 /
+   * exception=抛错了 / watchdog=继续之后太久没停（疑似死循环，被强行按住） /
+   * finish=跑完了 / error=连环境都没起来
+   */
+  reason: 'start' | 'breakpoint' | 'step' | 'exception' | 'watchdog' | 'finish' | 'error'
+  /** 停在哪（paused 时有效）。停在场景脚本里时 file='driver' */
+  file: 'user' | 'driver' | null
+  line: number | null
+  fn: string | null
+  /** 调用栈，栈顶在前 */
+  frames: DebugFrame[]
+  /** 栈顶这一帧的局部变量（含闭包捕获的） */
+  vars: DebugVar[]
+  /** 执行到目前为止的 console 输出 */
+  logs: { level: string; text: string }[]
+  /** 抛出的异常；没抛就是 null */
+  error: { message: string; file: 'user' | 'driver' | null; line: number | null } | null
+  /** 当前生效的断点（用户代码行号，1 基）。实际落点可能因为空行被 V8 挪到下一句 */
+  breakpoints: number[]
+  /** 已经走过多少步（单步次数），给界面一个「确实在推进」的反馈 */
+  steps: number
+  /** 给用户的一句话说明（watchdog / error 时有用） */
+  note: string
+}
+
 /** 项目闯关（content/projects/*.json 的运行时视图）。关卡代码与测试都在主进程，前端只拿结果。 */
 export interface ProjectCard {
   id: string
@@ -636,7 +694,7 @@ export const API_METHODS: Record<string, string[]> = {
   settings: ['all', 'get', 'set'],
   game: ['overview', 'badges', 'events', 'drainEvents', 'bosses', 'chapters', 'reportExplorer'],
   project: ['list', 'detail', 'run', 'saveDraft', 'resetLevel', 'revertLevel', 'stepAnswer', 'diagnose', 'resetAll', 'coverage'],
-  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachReset'],
+  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachReset', 'debugStart', 'debugStep', 'debugStop'],
   progress: ['summary', 'resetAll']
 }
 
@@ -876,6 +934,16 @@ export interface ForgeApi {
     coachAsk(id: string, question: string, code: string, driver: string): Promise<CoachAskResult>
     /** 清空这道题的全部记录（代码回到空壳、对话清空）。不可撤销 */
     coachReset(id: string): Promise<{ ok: boolean }>
+
+    /**
+     * 开始调试。没设断点时停在第一行（从头单步）；设了断点就先停在第一个命中的断点上。
+     * 同一时刻只允许一个调试会话，旧会话会被主进程直接销毁。
+     */
+    debugStart(id: string, code: string, driver: string, breakpoints: number[]): Promise<DebugState>
+    /** 往前走一步。resume=继续到下一个断点，over/into/out=单步跳过/进入/退出 */
+    debugStep(id: string, action: 'resume' | 'over' | 'into' | 'out'): Promise<DebugState>
+    /** 结束调试并销毁隐藏窗口（被卡住的代码也一起回收） */
+    debugStop(id: string): Promise<{ ok: boolean }>
   }
   /** 学习进度总账：设置页「从零开始」用它列清单、清空后回报清掉了什么 */
   progress: {
