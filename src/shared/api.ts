@@ -350,12 +350,12 @@ export interface CoachAskResult {
 }
 
 /**
- * 执行轨迹（调试）。
+ * 单步调试（会话式）。
  *
- * 2026-11 按用户定位重做：点「开始调试」= 完整跑一遍并录下每一步执行到哪一行，
- * 然后界面上「你的代码 | 场景脚本」两栏对照逐行回放——他要的是看懂执行顺序
- * 和运行原理，不是断点单步。执行发生在主进程开的一个隐藏窗口里（接 V8 调试器），
- * 用户代码不进应用自己的渲染进程，界面只拿录好的轨迹。
+ * 2026-12 按用户定位重做：点「调试」= 停在他的代码第一行，之后每点一次「下一步」
+ * 才真正执行一行——和浏览器调试器一个手感。执行发生在主进程开的一个隐藏窗口里
+ * （接 V8 调试器，会话保活），用户代码不进应用自己的渲染进程，界面每次拿当前
+ * 快照（停在哪一行、栈顶变量是什么）。
  */
 export interface DebugVar {
   name: string
@@ -365,8 +365,8 @@ export interface DebugVar {
   value: string
 }
 
-/** 执行轨迹的一步：这一步停在哪份代码的哪一行 */
-export interface DebugTraceStep {
+/** 当前停的一帧：这份代码的第几行、栈顶变量是什么 */
+export interface DebugPos {
   file: 'user' | 'driver'
   /** 1 基行号，按 file 解释 */
   line: number
@@ -376,20 +376,18 @@ export interface DebugTraceStep {
   vars: DebugVar[]
 }
 
-/** 一次「开始调试」录下的完整执行轨迹。界面按步回放，不自己算任何东西 */
-export interface DebugTrace {
+/** 单步调试会话的一次快照。start / step / skip 都返回它，界面不做任何推断 */
+export interface DebugSession {
   ok: boolean
-  /** 按执行顺序排列的每一步 */
-  steps: DebugTraceStep[]
-  /** 整次执行的 console 输出 */
+  /** 当前停在哪儿；null = 没有停住的一帧（已结束，或起调试失败） */
+  pos: DebugPos | null
+  /** true = 执行已经结束（正常跑完 / 抛错 / 跳完），没有下一步了 */
+  done: boolean
+  /** 到目前为止的 console 输出（全量，最多 200 条） */
   logs: { level: string; text: string }[]
   /** 抛出的异常；没抛就是 null */
   error: { message: string; file: 'user' | 'driver' | null; line: number | null } | null
-  /** true = 步数或时间到了上限被迫中断（常见于死循环），轨迹只到一半 */
-  truncated: boolean
-  /** 录制耗时 ms */
-  ms: number
-  /** 给用户的一句话说明（截断 / 出错时有用的那句） */
+  /** 给用户的一句话说明（起不来 / 停住 / 异常时有用） */
   note: string
 }
 
@@ -728,7 +726,7 @@ export const API_METHODS: Record<string, string[]> = {
   settings: ['all', 'get', 'set'],
   game: ['overview', 'badges', 'events', 'drainEvents', 'bosses', 'chapters', 'reportExplorer'],
   project: ['list', 'detail', 'run', 'saveDraft', 'resetLevel', 'revertLevel', 'stepAnswer', 'diagnose', 'resetAll', 'coverage'],
-  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachModel', 'coachReset', 'coachDeleteMsg', 'coachClearMsgs', 'coachCompress', 'archifyRender', 'debugTrace', 'debugStop'],
+  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachModel', 'coachReset', 'coachDeleteMsg', 'coachClearMsgs', 'coachCompress', 'archifyRender', 'debugStart', 'debugStep', 'debugSkip', 'debugStop'],
   progress: ['summary', 'resetAll']
 }
 
@@ -987,11 +985,16 @@ export interface ForgeApi {
     archifyRender(id: string, type: 'workflow' | 'sequence', json: string, endpointId?: string): Promise<ArchifyResult>
 
     /**
-     * 开始调试：完整跑一遍（他的代码 + 场景脚本），录下每一步执行到哪一行、
-     * 当时栈顶的变量，回来给界面逐行回放。同步执行；await 之后的代码不会按行记录。
+     * 开始调试：挂好执行环境，停在他的代码第一行。会话保活——之后的
+     * debugStep / debugSkip 都作用在这同一个会话上，直到 debugStop。
+     * 同步执行；await 之后的代码不会按行停。
      */
-    debugTrace(id: string, code: string, driver: string): Promise<DebugTrace>
-    /** 兜底回收：销毁隐藏窗口（正常情况下 debugTrace 返回时窗口已经自己关了） */
+    debugStart(id: string, code: string, driver: string): Promise<DebugSession>
+    /** 下一步：真正执行到他的代码（或场景脚本）的下一行，返回那一帧的变量 */
+    debugStep(id: string): Promise<DebugSession>
+    /** 继续：放开跑到结束（或抛错），返回最终快照 */
+    debugSkip(id: string): Promise<DebugSession>
+    /** 结束调试：销毁隐藏窗口 */
     debugStop(id: string): Promise<{ ok: boolean }>
   }
   /** 学习进度总账：设置页「从零开始」用它列清单、清空后回报清掉了什么 */

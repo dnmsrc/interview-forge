@@ -23,7 +23,7 @@ import { toast } from '../lib/ui'
 import { ipc } from '../lib/ipc'
 import { renderCoachMd, unb64Utf8 } from '../lib/coach-md'
 import { diagnoseSyntax } from '@shared/code-diagnose.mjs'
-import type { CoachDeltaEvent, CoachMsg, CoachRun, CoachSession, CoachState, DebugTrace } from '@shared/api'
+import type { CoachDeltaEvent, CoachMsg, CoachRun, CoachSession, CoachState, DebugPos, DebugSession } from '@shared/api'
 import type { EndpointConfig } from '@shared/types'
 
 type SyntaxDiag = NonNullable<ReturnType<typeof diagnoseSyntax>>
@@ -268,19 +268,120 @@ function onMdClick(e: MouseEvent) {
   if (/^https?:\/\//.test(href)) void ipc.app.openExternal(href)
 }
 
-/* ---------------- 调试：执行轨迹回放 ---------------- */
+/* ---------------- 调试：会话式单步（浏览器调试手感） ---------------- */
 /**
- * 点「调试」= 把他的代码 + 场景脚本完整跑一遍，录下每一步执行到哪一行，
- * 然后在这里逐行回放（你的代码 | 场景脚本 两栏对照）。他要的是看懂执行顺序，
- * 不是断点单步——旧的断点交互 2026-11 已按这个定位整个换掉。
+ * 点「调试」= 停在他的代码第 1 行；之后每点一次「下一步」才真正执行一行，
+ * 变量面板跟着这一帧实时变（主进程的 V8 调试会话保活）。
+ * 「继续」= 放开跑到结束。「停止」= 销毁会话。
  */
-const trace = ref<DebugTrace | null>(null)
-const traceIdx = ref(0)
-const traceBusy = ref(false)
-const playing = ref(false)
-let playTimer: ReturnType<typeof setInterval> | null = null
-const PLAY_MS = 260
+const dbg = ref<DebugSession | null>(null)
+const dbgBusy = ref(false)
+/** 用户点了几次「下一步」：计数在界面侧，主进程只交当前帧 */
+const dbgSteps = ref(0)
+/** 走过的行（界面侧攒）：淡色标记「执行过」，当前行才是亮色 */
+const hitUser = ref(new Set<number>())
+const hitDriver = ref(new Set<number>())
 
+const curPos = computed(() => dbg.value?.pos ?? null)
+
+/** 编辑器里高亮哪一行：只有当前帧落在用户代码里才标 */
+const activeLine = computed(() => (curPos.value?.file === 'user' ? curPos.value.line : null))
+
+/** 两栏代码的行数组（执行高亮用） */
+const codeLines = computed(() => String(code.value ?? '').split('\n'))
+const driverLines = computed(() => String(driver.value ?? '').split('\n'))
+
+/** 调试状态一句话：停在哪份代码第几行、在哪个函数里、走了几步 */
+const dbgStatus = computed(() => {
+  const d = dbg.value
+  const p = curPos.value
+  if (!d) return ''
+  // 起调试失败：note 就是给用户看的诊断（语法错 / 没有可单步的代码），原样亮出来
+  if (!d.ok) return d.note
+  if (d.error) return d.error.file === 'driver' ? `场景脚本第 ${d.error.line} 行抛了错` : `你的代码第 ${d.error.line} 行抛了错`
+  if (d.done) return p ? `停在第 ${p.line} 行 · 执行已结束 · 走了 ${dbgSteps.value} 步` : `执行已结束 · 走了 ${dbgSteps.value} 步`
+  if (!p) return d.note || '没有停住的一帧'
+  const where = p.file === 'driver' ? `场景脚本第 ${p.line} 行` : `你的代码第 ${p.line} 行`
+  const fn = p.fn && !['顶层代码', '场景脚本'].includes(p.fn) ? ` · ${p.fn}()` : ''
+  return `停在 ${where}${fn} · 走了 ${dbgSteps.value} 步`
+})
+
+const dbgCanStep = computed(() => !!dbg.value && !dbg.value.done && !!curPos.value && !dbgBusy.value)
+
+/** 记一帧「执行过」：走过的行淡色标记 */
+function markHit(p: DebugPos | null) {
+  if (!p) return
+  if (p.file === 'user') { const s = new Set(hitUser.value); s.add(p.line); hitUser.value = s }
+  else { const s = new Set(hitDriver.value); s.add(p.line); hitDriver.value = s }
+}
+
+/** 关掉调试：界面清掉，主进程销毁窗口（窗口真的在跑代码，不能留着） */
+async function stopDebug() {
+  dbg.value = null
+  dbgSteps.value = 0
+  hitUser.value = new Set()
+  hitDriver.value = new Set()
+  try { await ipc.handwrite.debugStop(id.value) } catch { /* 会话已经没了也一样 */ }
+}
+
+async function startDebug() {
+  if (dbgBusy.value || !profile.value) return
+  dbgBusy.value = true
+  try {
+    const d = await ipc.handwrite.debugStart(id.value, code.value, driver.value)
+    dbg.value = d
+    dbgSteps.value = 0
+    hitUser.value = new Set()
+    hitDriver.value = new Set()
+    if (!d.ok) {
+      toast.err(d.note || '调试没起来')
+      return
+    }
+    markHit(d.pos)
+    tab.value = 'debug'
+    if (d.note) toast.info(d.note)
+  } catch (e: unknown) {
+    toast.err(`调试没起来：${e instanceof Error ? e.message : String(e)}`)
+  } finally {
+    dbgBusy.value = false
+  }
+}
+
+/** 下一步：真正执行一行（点一下走一下，代码是在动的） */
+async function stepOnce() {
+  if (!dbgCanStep.value) return
+  dbgBusy.value = true
+  try {
+    const d = await ipc.handwrite.debugStep(id.value)
+    dbg.value = d
+    dbgSteps.value += 1
+    markHit(d.pos)
+    if (!d.ok) toast.err(d.note || '这一步没走成')
+    else if (d.note) toast.info(d.note)
+  } catch (e: unknown) {
+    toast.err(`这一步没走成：${e instanceof Error ? e.message : String(e)}`)
+  } finally {
+    dbgBusy.value = false
+  }
+}
+
+/** 继续：放开跑到结束（或抛错） */
+async function skipRun() {
+  if (!dbgCanStep.value) return
+  dbgBusy.value = true
+  try {
+    const d = await ipc.handwrite.debugSkip(id.value)
+    dbg.value = d
+    markHit(d.pos)
+    if (d.error) toast.err(d.error.message)
+    else if (d.note) toast.info(d.note)
+    else toast.ok('跑完了')
+  } catch (e: unknown) {
+    toast.err(`没跑完：${e instanceof Error ? e.message : String(e)}`)
+  } finally {
+    dbgBusy.value = false
+  }
+}
 /** 可选的模型端点（只在对话头下拉里用；这条对话真正走哪个由 selectedEndpointId 决定） */
 const endpoints = ref<EndpointConfig[]>([])
 /** 这道题指定的端点；空串 = 跟随设置里的路由 */
@@ -306,105 +407,6 @@ const editorRef = ref<InstanceType<typeof CodeEditor> | null>(null)
 const profile = computed(() => session.value?.profile ?? null)
 const entry = computed(() => profile.value?.entry ?? '')
 
-/** 回放当前步：这一步停在哪份代码的第几行 */
-const curStep = computed(() => trace.value?.steps[traceIdx.value] ?? null)
-/** 两栏代码的行数组（回放高亮用） */
-const codeLines = computed(() => String(code.value ?? '').split('\n'))
-const driverLines = computed(() => String(driver.value ?? '').split('\n'))
-
-/** 编辑器里高亮哪一行：只有当前步落在用户代码里才标 */
-const activeLine = computed(() => (curStep.value?.file === 'user' ? curStep.value.line : null))
-
-/** 已经执行过的行（0..traceIdx 之间出现过的）：淡色标记「走过」，当前行才是亮色 */
-const hitUser = computed(() => {
-  const s = new Set<number>()
-  const t = trace.value
-  if (!t) return s
-  for (let i = 0; i <= Math.min(traceIdx.value, t.steps.length - 1); i++) {
-    if (t.steps[i].file === 'user') s.add(t.steps[i].line)
-  }
-  return s
-})
-const hitDriver = computed(() => {
-  const s = new Set<number>()
-  const t = trace.value
-  if (!t) return s
-  for (let i = 0; i <= Math.min(traceIdx.value, t.steps.length - 1); i++) {
-    if (t.steps[i].file === 'driver') s.add(t.steps[i].line)
-  }
-  return s
-})
-
-function stopPlay() {
-  playing.value = false
-  if (playTimer) { clearInterval(playTimer); playTimer = null }
-}
-function startPlay() {
-  const t = trace.value
-  if (!t?.steps.length) return
-  if (traceIdx.value >= t.steps.length - 1) traceIdx.value = 0
-  playing.value = true
-  if (playTimer) clearInterval(playTimer)
-  playTimer = setInterval(() => {
-    const tr = trace.value
-    if (!tr || traceIdx.value >= tr.steps.length - 1) { stopPlay(); return }
-    traceIdx.value += 1
-  }, PLAY_MS)
-}
-function stepFwd() {
-  const t = trace.value
-  if (!t) return
-  stopPlay()
-  if (traceIdx.value < t.steps.length - 1) traceIdx.value += 1
-}
-function stepBack() {
-  stopPlay()
-  if (traceIdx.value > 0) traceIdx.value -= 1
-}
-function seek(i: number) {
-  stopPlay()
-  traceIdx.value = Math.max(0, Math.min(i, (trace.value?.steps.length ?? 1) - 1))
-}
-
-/** 回放状态一句话：第几步、停在哪份代码第几行、在哪个函数里 */
-const traceStatus = computed(() => {
-  const t = trace.value
-  const c = curStep.value
-  if (!t) return ''
-  if (!t.steps.length) return t.note || '没有记录到任何一行'
-  const where = c!.file === 'driver' ? `场景脚本第 ${c!.line} 行` : `你的代码第 ${c!.line} 行`
-  const fn = c!.fn && !['顶层代码', '场景脚本'].includes(c!.fn) ? ` · ${c!.fn}()` : ''
-  return `第 ${traceIdx.value + 1}/${t.steps.length} 步 · ${where}${fn}`
-})
-
-/** 关掉回放：本地清掉，主进程窗口兜底回收（正常情况下录制完窗口已经自己关了） */
-async function closeTrace() {
-  stopPlay()
-  trace.value = null
-  try { await ipc.handwrite.debugStop(id.value) } catch { /* 会话已经没了也一样 */ }
-}
-
-async function startTrace() {
-  if (traceBusy.value || !profile.value) return
-  traceBusy.value = true
-  try {
-    const t = await ipc.handwrite.debugTrace(id.value, code.value, driver.value)
-    if (!t.ok) {
-      toast.err(t.note || t.error?.message || '调试没起来')
-      return
-    }
-    trace.value = t
-    traceIdx.value = 0
-    tab.value = 'debug'
-    if (t.steps.length) startPlay()
-    if (t.truncated) toast.info(t.note)
-  } catch (e: unknown) {
-    toast.err(`调试没起来：${e instanceof Error ? e.message : String(e)}`)
-  } finally {
-    traceBusy.value = false
-  }
-}
-
 /* ---------------- 加载 ---------------- */
 
 async function load() {
@@ -422,7 +424,7 @@ async function load() {
     msgs.value = s.msgs
     state.value = s.state
     run.value = s.lastRun
-    trace.value = null
+    dbg.value = null
     // 这道题上次选的模型（没选过就是 null = 跟随设置）
     selectedEndpointId.value = s.endpointId ?? ''
     // 打开时先扫一遍：上次留下的代码里要是有语法错，进来就看得见，不用等跑一次
@@ -480,10 +482,12 @@ watch(code, (v) => {
   // 保存走防抖：每敲一个字发一次 IPC 没必要，但切走页面时必须已经存下
   if (saveTimer) clearTimeout(saveTimer)
   saveTimer = setTimeout(() => { void ipc.handwrite.coachCode(id.value, v).catch(() => {}) }, 800)
-  // 代码一改，录好的轨迹就对不上了：回放必须作废，不能让高亮行指到错的地方
-  if (trace.value) {
-    stopPlay()
-    trace.value = null
+  // 代码一改，调试会话就作废了：窗口销毁，高亮行和变量不能指到错的地方
+  if (dbg.value) {
+    dbg.value = null
+    dbgSteps.value = 0
+    hitUser.value = new Set()
+    hitDriver.value = new Set()
     void ipc.handwrite.debugStop(id.value).catch(() => {})
   }
 })
@@ -613,7 +617,7 @@ async function reset() {
   }
   resetArm.value = false
   try {
-    await closeTrace()
+    await stopDebug()
     await ipc.handwrite.coachReset(id.value)
     await load()
     toast.ok('已经清空，从空壳重新开始')
@@ -662,7 +666,7 @@ onMounted(() => {
 // KeepAlive 回来时只在「题目换了」的情况下重载（同一个题不该把对话重新拉一遍）
 onActivated(() => {
   if (session.value && session.value.profile.id !== id.value) {
-    void closeTrace()
+    void stopDebug()
     void load()
   }
   // 端点列表每次激活都要重拉：去设置里加了新端点/改了路由再切回来，下拉必须跟上。
@@ -672,11 +676,10 @@ onActivated(() => {
 onBeforeUnmount(() => {
   if (syntaxTimer) clearTimeout(syntaxTimer)
   if (saveTimer) clearTimeout(saveTimer)
-  stopPlay()
   offDelta?.()
   offDelta = null
   // 离开页面：调试窗口必须关（它是真的在跑代码，不能留着）
-  void closeTrace()
+  void stopDebug()
   // 离开页面立刻落一次盘，不等防抖
   if (session.value) void ipc.handwrite.coachCode(id.value, code.value).catch(() => {})
 })
@@ -684,8 +687,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="work">
-    <!-- 顶栏：题目 + 参考接口。这只是题目给的参考形状，不是规格——他写成 class、
-         换名字都行，场景由 bot 按他当前的代码自适应生成 -->
+    <!-- 顶栏：题目。参考接口已撤——题目形状由场景脚本摆出来（运行响应里看得到），
+         顶部签名只会暗示「应该长这样」，与他写成 class、换名字都行的定位冲突 -->
     <header class="whead">
       <button class="icon-btn" title="返回列表" aria-label="返回手写题列表" @click="router.back()">
         <Icon name="arrowLeft" :size="16" />
@@ -693,10 +696,6 @@ onBeforeUnmount(() => {
       <div class="wtitle">
         <h1>{{ profile?.title ?? '手写代码' }}</h1>
         <p class="wbrief">{{ profile?.brief }}</p>
-      </div>
-      <div v-if="profile" class="wsig" title="参考形状，不是规格——用你自己的写法，场景会跟着你的代码生成">
-        <span class="wsig-label">参考接口</span>
-        <code>{{ profile.signature }}</code>
       </div>
       <span class="grow" />
       <span v-if="state.tried.length || state.found.length" class="micro faint hidden-sm">
@@ -726,30 +725,21 @@ onBeforeUnmount(() => {
             <span v-else class="micro faint ok-chip"><Icon name="check" :size="12" /> 语法没问题</span>
             <span class="grow" />
             <span class="micro faint">Ctrl + Enter 运行</span>
-            <button v-if="!trace" class="btn sm" :disabled="traceBusy" title="完整跑一遍并录下每一步执行到哪一行，然后逐行回放" @click="startTrace">
-              <Icon name="bug" :size="12" /> {{ traceBusy ? '录制中…' : '调试' }}
+            <button v-if="!dbg" class="btn sm" :disabled="dbgBusy" title="停在你的代码第一行，之后每点一次「下一步」执行一行，变量跟着变" @click="startDebug">
+              <Icon name="bug" :size="12" /> {{ dbgBusy ? '启动中…' : '调试' }}
             </button>
           </div>
 
-          <!-- 回放控制条：只在有轨迹时占一行，平时不存在，不挤压编辑区 -->
-          <div v-if="trace" class="dbg-bar">
-            <span class="dbg-dot" :class="playing ? 'run' : 'pause'" />
-            <span class="dbg-status">{{ traceStatus }}</span>
+          <!-- 单步控制条：只在调试会话存在时占一行。点一步走一步，代码真的在动 -->
+          <div v-if="dbg" class="dbg-bar">
+            <span class="dbg-dot" :class="dbg.error ? 'pause' : (dbg.done ? 'done' : 'run')" />
+            <span class="dbg-status">{{ dbgStatus }}</span>
             <span class="grow" />
-            <button class="btn xs" :disabled="traceIdx <= 0" title="上一步" @click="stepBack">← 上一步</button>
-            <button class="btn xs" :disabled="!trace.steps.length" :title="playing ? '暂停' : '自动播放'" @click="playing ? stopPlay() : startPlay()">
-              {{ playing ? '⏸ 暂停' : '▶ 播放' }}
-            </button>
-            <button class="btn xs" :disabled="!trace || traceIdx >= trace.steps.length - 1" title="下一步" @click="stepFwd">下一步 →</button>
-            <button class="btn xs ghost" title="关掉回放" @click="closeTrace">
+            <button class="btn xs" :disabled="!dbgCanStep" title="执行到下一行（每点一次走一行）" @click="stepOnce">下一步 →</button>
+            <button class="btn xs" :disabled="!dbgCanStep" title="放开跑到结束（或抛错）" @click="skipRun">继续 ▷</button>
+            <button class="btn xs ghost" title="结束调试，销毁窗口" @click="stopDebug">
               <Icon name="close" :size="11" /> 停止
             </button>
-          </div>
-          <div v-if="trace && trace.steps.length > 1" class="trace-seek">
-            <input
-              type="range" min="0" :max="trace.steps.length - 1" :value="traceIdx"
-              @input="seek(Number(($event.target as HTMLInputElement).value))"
-            >
           </div>
 
           <div class="ed-scroll">
@@ -775,8 +765,8 @@ onBeforeUnmount(() => {
               <button type="button" :class="{ on: tab === 'out' }" @click="tab = 'out'">
                 输出 <span v-if="run?.logs.length" class="n">{{ run.logs.length }}</span>
               </button>
-              <button v-if="trace" type="button" :class="{ on: tab === 'debug' }" @click="tab = 'debug'">
-                调试 <span v-if="trace.steps.length" class="n">{{ trace.steps.length }}</span>
+              <button v-if="dbg" type="button" :class="{ on: tab === 'debug' }" @click="tab = 'debug'">
+                调试 <span v-if="dbgSteps" class="n">{{ dbgSteps }}</span>
               </button>
             </div>
             <span class="grow" />
@@ -787,56 +777,56 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="resp-body">
-            <!-- 调试回放：你的代码 | 场景脚本 两栏对照，按执行顺序逐行高亮。
-                 录制已完成（主进程跑完就关窗口），这里只是回放，不依赖「正在执行」 -->
-            <template v-if="tab === 'debug' && trace">
+            <!-- 单步调试：你的代码 | 场景脚本 两栏对照，当前帧停在哪一行哪边亮。
+                 这是「正在执行」的一帧（主进程的 V8 会话保活），不是录像 -->
+            <template v-if="tab === 'debug' && dbg">
               <div class="dbg-wrap">
-                <div v-if="trace.note" class="dbg-note"><Icon name="info" :size="12" /> {{ trace.note }}</div>
-                <div v-if="trace.error" class="errbox dbg-err">
-                  <div class="err-t">{{ trace.error.message }}</div>
-                  <p v-if="trace.error.line" class="err-at">
-                    {{ trace.error.file === 'driver' ? '场景脚本' : '你的代码' }}第 {{ trace.error.line }} 行附近抛的
+                <div v-if="dbg.note && !dbg.ok" class="dbg-note"><Icon name="info" :size="12" /> {{ dbg.note }}</div>
+                <div v-if="dbg.error" class="errbox dbg-err">
+                  <div class="err-t">{{ dbg.error.message }}</div>
+                  <p v-if="dbg.error.line" class="err-at">
+                    {{ dbg.error.file === 'driver' ? '场景脚本' : '你的代码' }}第 {{ dbg.error.line }} 行附近抛的
                   </p>
                 </div>
 
-                <div v-if="!trace.steps.length" class="cases-none">
-                  没有记录到任何一行——代码可能只有函数声明（声明本身不会逐行执行），或者场景里没有真正调用它。
+                <div v-if="!curPos && !dbg.error" class="cases-none">
+                  没有停在可检查的一帧——代码可能只有函数声明（声明本身不会逐行执行），或者场景里没有真正调用它。
                 </div>
 
                 <template v-else>
                   <!-- 两栏对照：左边是他写的，右边是 bot 给的运行代码。哪边在执行，哪边亮 -->
                   <div class="trace-grid">
                     <section class="trace-code">
-                      <h4>你的代码 <span v-if="curStep?.file === 'user'" class="trace-here">← 执行到这里</span></h4>
+                      <h4>你的代码 <span v-if="curPos?.file === 'user'" class="trace-here">← 执行到这里</span></h4>
                       <pre><span
                         v-for="(ln, i) in codeLines" :key="i"
-                        class="drv-line" :class="{ act: curStep?.file === 'user' && i + 1 === curStep.line, hit: hitUser.has(i + 1) && !(curStep?.file === 'user' && i + 1 === curStep.line) }"
+                        class="drv-line" :class="{ act: curPos?.file === 'user' && i + 1 === curPos.line, hit: hitUser.has(i + 1) && !(curPos?.file === 'user' && i + 1 === curPos.line) }"
                       >{{ i + 1 }}  {{ ln }}</span></pre>
                     </section>
                     <section class="trace-code">
-                      <h4>场景脚本（运行代码） <span v-if="curStep?.file === 'driver'" class="trace-here">← 执行到这里</span></h4>
+                      <h4>场景脚本（运行代码） <span v-if="curPos?.file === 'driver'" class="trace-here">← 执行到这里</span></h4>
                       <pre v-if="driver"><span
                         v-for="(ln, i) in driverLines" :key="i"
-                        class="drv-line" :class="{ act: curStep?.file === 'driver' && i + 1 === curStep.line, hit: hitDriver.has(i + 1) && !(curStep?.file === 'driver' && i + 1 === curStep.line) }"
+                        class="drv-line" :class="{ act: curPos?.file === 'driver' && i + 1 === curPos.line, hit: hitDriver.has(i + 1) && !(curPos?.file === 'driver' && i + 1 === curPos.line) }"
                       >{{ i + 1 }}  {{ ln }}</span></pre>
-                      <div v-else class="cases-none">这道题还没有场景脚本——调试只跑了你的代码顶层。</div>
+                      <div v-else class="cases-none">这道题还没有场景脚本——调试只跑你的代码顶层。</div>
                     </section>
                   </div>
 
                   <div class="dbg-grid">
                     <section class="dbg-sec">
-                      <h4>这一步的变量 <span class="micro faint">{{ curStep?.vars.length ?? 0 }}</span></h4>
-                      <div v-if="!curStep?.vars.length" class="cases-none">这一步没有局部变量</div>
-                      <div v-for="v in curStep?.vars ?? []" :key="v.name" class="var-row">
+                      <h4>这一步的变量 <span class="micro faint">{{ curPos?.vars.length ?? 0 }}</span></h4>
+                      <div v-if="!curPos?.vars.length" class="cases-none">这一帧没有局部变量</div>
+                      <div v-for="v in curPos?.vars ?? []" :key="v.name" class="var-row">
                         <span class="v-name">{{ v.name }}</span>
                         <span class="v-type">{{ v.type }}</span>
                         <span class="v-val" :title="v.value">{{ v.value }}</span>
                       </div>
                     </section>
                     <section class="dbg-sec">
-                      <h4>输出 <span class="micro faint">{{ trace.logs.length }}</span></h4>
-                      <div v-if="!trace.logs.length" class="cases-none">整次执行没有 console 输出。</div>
-                      <div v-for="(l, i) in trace.logs" :key="i" class="logline" :class="l.level">
+                      <h4>输出 <span class="micro faint">{{ dbg.logs.length }}</span></h4>
+                      <div v-if="!dbg.logs.length" class="cases-none">到目前为止没有 console 输出。</div>
+                      <div v-for="(l, i) in dbg.logs" :key="i" class="logline" :class="l.level">
                         <span class="lv">{{ l.level }}</span>
                         <span class="tx">{{ l.text }}</span>
                       </div>
@@ -845,7 +835,7 @@ onBeforeUnmount(() => {
                 </template>
 
                 <div class="dbg-hint">
-                  点「调试」会完整跑一遍并录下每一步：执行到哪一行、当时变量是什么。回放可以播、可以逐步走、可以拖进度条。只记录同步执行：await / Promise 之后的代码不会出现在轨迹里。
+                  点「调试」停在你的代码第一行；「下一步」每点一次才真正执行一行，变量面板跟着这一帧实时变；「继续」放开跑到结束。只支持同步代码：await / Promise 之后的代码不会按行停。
                 </div>
               </div>
             </template>
@@ -1066,14 +1056,10 @@ onBeforeUnmount(() => {
 .wtitle { min-width: 0 }
 .wtitle h1 { margin: 0; font-size: var(--fs-md); font-weight: 650; letter-spacing: -.01em }
 .wbrief { margin: 2px 0 0; font-size: var(--fs-xs); color: var(--text-dim); line-height: 1.4 }
-.wsig { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: var(--r-pill); background: var(--surface-2); border: 1px solid var(--border); flex: 0 1 auto; min-width: 0 }
-.wsig-label { font-size: 10.5px; color: var(--text-faint); white-space: nowrap }
-.wsig code { font-family: var(--mono); font-size: 11.5px; color: var(--accent-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 /* 「从头再来」四个字不能被挤成竖排：按钮不许换行不许压缩，空间不够时先让题目简介收窄 */
 .whead .btn { flex: 0 0 auto; white-space: nowrap }
 .wtitle { min-width: 120px }
 .wbrief { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 42vw }
-@media (max-width: 1360px) { .wsig { display: none } }
 .btn.arm { color: var(--bad); border-color: color-mix(in oklab, var(--bad) 35%, var(--border)) }
 
 .loading { margin: var(--sp-6); display: grid; gap: var(--sp-2); justify-items: start }
@@ -1384,8 +1370,6 @@ onBeforeUnmount(() => {
 .dbg-hint { font-size: 10.5px; color: var(--text-faint); line-height: 1.5 }
 
 /* 回放进度条：贴在控制条下面，拖动直接跳步 */
-.trace-seek { flex: 0 0 auto; padding: 0 10px 4px; background: var(--surface-2); border-bottom: 1px solid var(--border) }
-.trace-seek input[type='range'] { width: 100%; accent-color: var(--accent); height: 18px }
 
 /* 场景脚本预览：只在暂停到场景那几行时出现 */
 .dbg-driver { border: 1px solid color-mix(in oklab, var(--accent) 20%, var(--border)); border-radius: var(--r-sm); overflow: hidden }

@@ -1,10 +1,20 @@
 /**
- * 手写工作台的调试器：跑一遍、录下每一步，界面上逐行回放。
+ * 手写工作台的调试器：会话式单步——和浏览器调试器一个手感。
  *
- * 2026-11 按用户定位重做。旧的「断点 + 手动单步」两轮实测都不是他要的：
- * 他要的是「点一下开始调试，同时看到运行代码和我写的代码，按顺序展示执行到哪一行」
- * ——看懂执行顺序和运行原理。所以这里不再等人点单步，而是自动从头步进到尾，
- * 把每一步（哪份代码第几行、当时栈顶变量）录成一条轨迹交回去，回放交给界面。
+ * 2026-12 按用户定位重做。上一版是「完整跑一遍录轨迹、界面上回放」，
+ * 实测做成了视频播放：点「下一步」只是挪回放指针，代码并没有在执行。
+ * 所以改成会话保活：停在第 1 行，每点一次「下一步」才真正执行一行，
+ * 变量面板跟着这一帧实时变。
+ *
+ * 单步的实现是「全行断点」：脚本解析完，给他代码 + 场景脚本的每一行挂断点，
+ * 「下一步」= resume，V8 停在下一个断点行。好处是只在自己的代码里停——
+ * 进函数体、check 回调、循环重入都能逐行停（stepInto 一进 check/same 的
+ * 实现帧就被放行、箭头函数体停不住，实测踩过）；「继续」= 摘掉全部断点
+ * 再 resume，一口气跑到结束。
+ *
+ * 为什么要哨兵行：入口行是 class 声明时不可停，V8 会把行断点滑进从未被
+ * 调用的 constructor，顶层代码没人拦、一口气跑完（实测踩过）。哨兵是
+ * 表达式语句，必定可停，断点设在它上面必中。
  *
  * 为什么还是隐藏窗口 + CDP：shared/project-core.mjs 的 runLevel 是同步跑完给
  * 红绿结果的，没有「停在半路」的能力；要逐行就得有一个能被暂停的 V8。
@@ -12,28 +22,29 @@
  *
  * 三条边界（沿袭旧版，都是实测踩过的）：
  * 1) 用户代码不进应用自己的渲染进程。这个隐藏窗口没有 preload、没有 Node、
- *    contextIsolation 开着；窗口从不 show()，不会抢焦点。录完立刻销毁。
- * 2) 代码拼成一个「函数体」再跑：const 声明才看得见场景脚本，行号映射稳定成
- *    「0 基行号 = 用户 1 基行号」。
+ *    contextIsolation 开着；窗口从不 show()，不会抢焦点。
+ * 2) 代码拼成一个「函数体」再跑：const 声明才看得见场景脚本，行号映射稳定。
  * 3) 执行包在 setTimeout 里：抛错才是「真·未捕获」，才能停在出错那一行。
  *
- * 限制：只有同步执行能逐行记录。await / Promise 之后的代码不会出现在轨迹里。
+ * 限制：只有同步执行能逐行停。await / Promise 之后的代码不会按行停。
  */
 import { BrowserWindow } from 'electron'
-import type { DebugTrace, DebugTraceStep, DebugVar } from '../../shared/api'
+import type { DebugSession, DebugPos, DebugVar } from '../../shared/api'
 
 /** 脚本的 sourceURL：断点按它找脚本，行号也按它算 */
 const RUN_URL = 'forge-run.js'
-/** 单步之间的等待：超时多半是已经跑完（或死循环，由总时长上限兜住） */
-const STEP_WAIT_MS = 2000
-/** 第一步（挂临时断点）的等待 */
+/** 单步 / 放行之间的等待：超时多半是已经跑完（或死循环，由看门狗兜住） */
+const STEP_WAIT_MS = 2500
+/** 第一步（哨兵断点）的等待 */
 const FIRST_WAIT_MS = 5000
-/** 轨迹步数上限：循环跑几百圈就该停了，死循环不能把窗口拖死 */
-const MAX_STEPS = 3000
-/** 录制总时长上限：到了就按「截断」收工 */
-const TRACE_TIMEOUT_MS = 45000
+/** 「继续」之后等多久认定代码还在跑：一秒内绝大多数场景都跑完了 */
+const SKIP_WAIT_MS = 8000
 /** 「是不是已经跑完了」的探测超时：超时说明渲染进程还在忙 */
 const PROBE_MS = 700
+/** 看门狗 pause 后给恢复响应的等待 */
+const PROBE_PAUSE_MS = 1500
+/** 最多给多少行挂断点：超长代码只保障前 400 行逐行 */
+const MAX_BP_LINES = 400
 const MAX_VARS = 12
 const MAX_LOGS = 200
 
@@ -46,8 +57,16 @@ interface Sess {
   scriptId: string
   /** 用户代码行数：行号超过它就是落在场景脚本里 */
   userLines: number
+  /** 脚本最后一行（0 基，函数尾 `}`）：停在这 = 执行结束 */
+  lastLine0: number
+  /** 已挂的全行断点 id：debugStep 靠它们停，debugSkip 前要摘掉 */
+  bps: string[]
+  /** true = 现在正停在暂停态（有可检查的一帧） */
+  paused: boolean
+  /** true = 执行已经结束（跑完 / 抛错），没有下一步了 */
+  done: boolean
   logs: { level: string; text: string }[]
-  error: DebugTrace['error']
+  error: DebugSession['error']
   /** 事件队列 + 等待者：CDP 的暂停是事件，不是返回值，必须先攒再生效 */
   queue: PauseParams[]
   waiter: ((p: PauseParams | null) => void) | null
@@ -69,7 +88,7 @@ function hiddenWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // 隐藏窗口默认会被 Chromium 降频；录制要求时间片正常，否则步进节奏会飘
+      // 隐藏窗口默认会被 Chromium 降频；单步要求时间片正常，否则步进节奏会飘
       backgroundThrottling: false,
       spellcheck: false
     }
@@ -156,21 +175,24 @@ function waitScript(s: Sess, ms: number): Promise<string | null> {
 /**
  * 暂停行号 → 哪份代码的第几行。
  *
- * 脚本形状固定为：第 1 行是 `window.__forgeRun = function(){`，之后才是用户代码。
- * CDP 行号是 0 基，所以用户第 L 行（1 基）落在 0 基第 L 行，正好一对一；
- * 超过用户行数的部分是场景脚本。
+ * 脚本形状固定为（0 基）：
+ *   第 0 行  `window.__forgeRun = function(){`   —— 包装行，回绕到这 = 跑完
+ *   第 1 行  `; window.__forgeEntry = 1`          —— 哨兵行（概念上的「用户第 1 行」）
+ *   第 2 行起 用户代码第 1 行起（0 基 L = 用户 L-1 行）
+ *   之后     场景脚本第 1 行起（0 基 L = 场景 L-userLines-1 行）
  */
 function mapLine(s: Sess, line0: number): { file: 'user' | 'driver'; line: number } {
-  if (line0 >= 1 && line0 <= s.userLines) return { file: 'user', line: line0 }
-  if (line0 > s.userLines) return { file: 'driver', line: Math.max(1, line0 - s.userLines) }
+  if (line0 >= 1 && line0 <= s.userLines + 1) return { file: 'user', line: line0 === 1 ? 1 : line0 - 1 }
+  if (line0 > s.userLines + 1) return { file: 'driver', line: line0 - s.userLines - 1 }
   return { file: 'user', line: 1 }
 }
 
 function buildScript(code: string, driver: string): string {
   const body = String(code ?? '').replace(/\s+$/, '')
   const drv = String(driver ?? '').replace(/\s+$/, '')
-  const inner = drv ? `${body}\n${drv}` : body
-  return `window.__forgeRun = function(){\n${inner}\n}\n//# sourceURL=${RUN_URL}`
+  const inner = [`; window.__forgeEntry = 1`, body].filter((x) => x).join('\n')
+  const tail = drv ? `\n${drv}` : ''
+  return `window.__forgeRun = function(){\n${inner}${tail}\n}\n//# sourceURL=${RUN_URL}`
 }
 
 function userLineCount(code: string): number {
@@ -262,7 +284,7 @@ async function previewValue(s: Sess, v: any): Promise<string> {
   return String(v.description ?? v.type ?? '?')
 }
 
-/** 栈顶帧的局部变量。作用域链从内往外走，同名的内层优先（js 的作用域规则） */
+/** 暂停帧的局部变量。作用域链从内往外走，同名的内层优先（js 的作用域规则） */
 async function collectVars(s: Sess, frame: any): Promise<DebugVar[]> {
   const out: DebugVar[] = []
   const seen = new Set<string>()
@@ -296,7 +318,7 @@ async function isDone(s: Sess): Promise<boolean> {
   return r === true
 }
 
-/** 结束录制：销毁隐藏窗口。被死循环卡住的代码也一起回收，不会拖住应用 */
+/** 结束调试：销毁隐藏窗口。被死循环卡住的代码也一起回收，不会拖住应用 */
 export async function debugStop(_id?: string): Promise<{ ok: boolean }> {
   const s = session
   if (!s) return { ok: true }
@@ -310,33 +332,153 @@ export async function debugStop(_id?: string): Promise<{ ok: boolean }> {
   return { ok: true }
 }
 
-function fail(note: string, error: DebugTrace['error'] = null): DebugTrace {
-  return { ok: false, steps: [], logs: [], error, truncated: false, ms: 0, note }
+function fail(note: string, error: DebugSession['error'] = null): DebugSession {
+  return { ok: false, pos: null, done: true, logs: [], error, note }
+}
+
+/** 未捕获异常的快照：从栈里找最深一层我们自己的帧，行号才有意义 */
+async function errorOf(s: Sess, p: PauseParams, sid: string): Promise<DebugSession['error']> {
+  const frames: any[] = p?.callFrames ?? []
+  const own = frames.find((f) => String(f?.location?.scriptId ?? '') === sid) ?? frames[0]
+  const line0 = Number(own?.location?.lineNumber ?? -1)
+  const m = Number.isFinite(line0) && line0 >= 0 ? mapLine(s, line0) : null
+  const raw = String(p?.data?.description ?? p?.data?.value ?? '')
+  return {
+    message: (raw.split('\n')[0] || '代码抛了一个错').trim(),
+    file: m?.file ?? null,
+    line: m?.line ?? null
+  }
+}
+
+function snapshot(s: Sess, pos: DebugPos | null, note = ''): DebugSession {
+  return { ok: true, pos, done: s.done, logs: [...s.logs], error: s.error, note }
+}
+
+/** 执行结束（或会话收场）的统一出口：done=true，会话保持到 debugStop */
+function finish(s: Sess, pos: DebugPos | null, note: string, error: DebugSession['error'] = null): DebugSession {
+  if (error) s.error = error
+  s.done = true
+  s.paused = false
+  return snapshot(s, pos, note)
 }
 
 /**
- * 开始调试：完整跑一遍（他的代码 + 场景脚本），录下每一步。
- *
- * 录制循环只有一个判断：暂停的栈顶帧在不在我们的脚本里——
- * 在，就记一行、再 stepInto；不在（preamble 的 check/same、或别的脚手架），
- * 就 stepOut 退回我们的脚本。这样 check/same 的内部行永远不会混进轨迹。
+ * 从一个暂停事件提炼「停在哪」；回绕到包装行 / 函数尾帧 = 执行结束（end）。
+ * 顶层帧不在我们的脚本里 → pos=null（调用方决定放行还是收场）。
  */
-export async function debugTrace(id: string, code: string, driver: string): Promise<DebugTrace> {
+async function posOf(s: Sess, p: PauseParams, sid: string): Promise<{ pos: DebugPos | null; end: boolean }> {
+  const frames: any[] = p?.callFrames ?? []
+  const top = frames[0]
+  if (!top || String(top.location?.scriptId ?? '') !== sid) return { pos: null, end: false }
+  const line0 = Number(top.location?.lineNumber ?? 0)
+  // 0 基 0 是包装行（函数结束回绕），lastLine0 是函数尾 `}`——语义都是「跑完了」
+  if (line0 === 0 || line0 >= s.lastLine0) return { pos: null, end: true }
+  const m = mapLine(s, line0)
+  const raw = String(top.functionName || '')
+  const fn = /__forgeRun/.test(raw)
+    ? (m.file === 'driver' ? '场景脚本' : '顶层代码')
+    : raw || (m.file === 'driver' ? '(匿名)' : '(全局)')
+  return { pos: { file: m.file, line: m.line, fn, vars: await collectVars(s, top) }, end: false }
+}
+
+/** 给我们脚本的每一行挂断点（去重、跳过包装/哨兵/函数尾行），返回挂上的 id */
+async function installLineBreakpoints(s: Sess, sid: string): Promise<string[]> {
+  const dbg = s.dbg
+  const ids: string[] = []
+  const seen = new Set<number>()
+  const last = Math.min(s.lastLine0, MAX_BP_LINES)
+  for (let row = 2; row < last; row++) {
+    if (seen.has(row)) continue
+    const r = await dbg.sendCommand('Debugger.setBreakpoint', {
+      location: { scriptId: sid, lineNumber: row, columnNumber: 0 }
+    }).catch(() => null)
+    const at = Number(r?.actualLocation?.lineNumber ?? row)
+    if (!r?.breakpointId) continue
+    if (seen.has(at)) {
+      // 解析位置和已挂的重合：撤掉这个冗余的，不然同一行停两次
+      await dbg.sendCommand('Debugger.removeBreakpoint', { breakpointId: r.breakpointId }).catch(() => null)
+      continue
+    }
+    seen.add(at)
+    ids.push(r.breakpointId)
+  }
+  return ids
+}
+
+/**
+ * 往前走一步：resume，等下一个断点（或异常 / 结束）。
+ *
+ * step 保留断点（停在下一行）；skip 先摘掉全部断点再 resume——没断点就不会
+ * 有 pause 事件，所以 skip 用短等待轮询 done，跑完立即收场，不傻等超时。
+ * 悬着的瞬间（超时没停）：先探测是不是跑完了，不是就 pause 按住它看一眼。
+ */
+async function advance(s: Sess, cmd: 'step' | 'skip'): Promise<DebugSession> {
+  const dbg = s.dbg
+  const sid = s.scriptId
+  const t0 = Date.now()
+  if (cmd === 'skip') {
+    for (const id of s.bps) await dbg.sendCommand('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => null)
+    s.bps = []
+  }
+  await dbg.sendCommand('Debugger.resume').catch(() => null)
+  s.paused = false
+
+  let p = await waitPause(s, cmd === 'skip' ? 400 : STEP_WAIT_MS)
+  while (!p) {
+    if (cmd === 'skip') {
+      // 没断点，pause 只可能来自异常：短等待 + 轮询 done，跑完立刻收
+      if (await isDone(s)) return finish(s, null, '')
+      if (Date.now() - t0 > SKIP_WAIT_MS) return finish(s, null, '代码还在跑，停不下来（可能死循环）。点「停止」回收窗口。')
+      p = await waitPause(s, 400)
+      continue
+    }
+    if (await isDone(s)) return finish(s, null, '')
+    await dbg.sendCommand('Debugger.pause').catch(() => null)
+    p = await waitPause(s, PROBE_PAUSE_MS)
+    if (!p) return finish(s, null, '没等到执行停止——代码可能跑得太久。再点一次试试，或直接「停止」。')
+  }
+
+  while (p) {
+    if (String(p?.reason ?? '') === 'exception') {
+      return finish(s, null, '', await errorOf(s, p, sid))
+    }
+    const { pos, end } = await posOf(s, p, sid)
+    if (end) return finish(s, null, '')
+    if (pos) {
+      s.paused = true
+      return snapshot(s, pos)
+    }
+    // 停在别人的脚本里（看门狗 pause 落进探测脚本）：放行等下一次暂停
+    await dbg.sendCommand('Debugger.resume').catch(() => null)
+    s.paused = false
+    p = await waitPause(s, cmd === 'skip' ? 400 : STEP_WAIT_MS)
+    if (!p) {
+      if (await isDone(s)) return finish(s, null, '')
+      return finish(s, null, '代码还在跑，停不下来（可能死循环）。点「停止」回收窗口。')
+    }
+  }
+  return finish(s, null, '')
+}
+
+/**
+ * 开始调试：挂好执行环境，停在哨兵行（概念上的「用户第 1 行」）。会话保活。
+ */
+export async function debugStart(id: string, code: string, driver: string): Promise<DebugSession> {
   await debugStop(id)
   const src = String(code ?? '')
   if (!src.trim()) {
     return fail('编辑器里还没有代码。先写个函数壳再调试——空代码没有可执行的行。')
   }
-  const t0 = Date.now()
   const win = hiddenWindow()
+  const srcTrim = buildScript(src, driver)
   const s: Sess = {
     qid: id, win, dbg: null, scriptId: '', userLines: userLineCount(src),
-    logs: [], error: null, queue: [], waiter: null, parsed: [], parsedWaiter: null
+    // 0 基最后一行是 `//# sourceURL=...` 注释；函数尾 `}` 在它前一行
+    lastLine0: srcTrim.split('\n').length - 2,
+    bps: [], paused: false, done: false, logs: [], error: null,
+    queue: [], waiter: null, parsed: [], parsedWaiter: null
   }
   session = s
-  const steps: DebugTraceStep[] = []
-  let truncated = false
-  let note = ''
 
   try {
     await win.loadURL('about:blank')
@@ -352,13 +494,13 @@ export async function debugTrace(id: string, code: string, driver: string): Prom
 
     // 1) 只定义不执行：这样脚本已经解析完、断点能落到真实行上，而且不影响行号映射
     const define = await dbg.sendCommand('Runtime.evaluate', {
-      expression: buildScript(src, driver),
+      expression: srcTrim,
       returnByValue: true
     })
     const ex = define?.exceptionDetails
     if (ex) {
       const line0 = Number(ex.lineNumber)
-      // 语法错误：行号是 0 基，映射规则同上（用户第 L 行 ↔ 0 基第 L 行）
+      // 语法错误：行号是 0 基，映射规则同上
       const m = mapLine(s, line0)
       const msg = String(ex.exception?.description ?? ex.text ?? '代码解析失败').split('\n')[0]
       await debugStop(id)
@@ -372,110 +514,69 @@ export async function debugTrace(id: string, code: string, driver: string): Prom
     if (!sid) throw new Error('脚本没有解析成功')
     s.scriptId = sid
 
-    // 2) 临时断点停在用户第 1 行（0 基第 1 行），命中后摘掉，从那儿开始步进
+    // 2) 哨兵行断点（0 基 1）：表达式语句必定可停，V8 不滑动，必中。
     const bp = await dbg.sendCommand('Debugger.setBreakpoint', {
       location: { scriptId: sid, lineNumber: 1, columnNumber: 0 }
     }).catch(() => null)
-    if (!bp?.breakpointId) throw new Error('第一行停不上——代码可能只有空行')
+    if (!bp?.breakpointId) throw new Error('哨兵行断点设不上')
     void dbg.sendCommand('Runtime.evaluate', {
       expression: 'setTimeout(window.__forgeRun, 0); setTimeout(function(){ window.__forgeDone = true }, 0)',
       awaitPromise: false
     }).catch(() => null)
 
-    let p = await waitPause(s, FIRST_WAIT_MS)
+    const p = await waitPause(s, FIRST_WAIT_MS)
     if (bp.breakpointId) await dbg.sendCommand('Debugger.removeBreakpoint', { breakpointId: bp.breakpointId }).catch(() => null)
     if (!p) {
       if (await isDone(s)) {
         await debugStop(id)
-        return { ok: true, steps: [], logs: [...s.logs], error: null, truncated: false, ms: Date.now() - t0, note: '代码没有可逐行执行的部分（可能只有函数声明）。' }
+        return fail('代码没有可逐行执行的部分（可能只有函数声明，或场景没有真正调用它）。')
       }
       await dbg.sendCommand('Debugger.pause').catch(() => null)
-      p = await waitPause(s, 1500)
-      if (!p) {
+      const p2 = await waitPause(s, PROBE_PAUSE_MS)
+      if (!p2) {
         await debugStop(id)
         return fail('没等到第一步就超时了，再点一次「调试」试试。')
       }
     }
 
-    // 3) 主循环：记一行 → stepInto；不在我们的脚本里 → resume 放行
-    while (p) {
-      // 总时限只在这一个地方管：不记步的循环（脚手架/探测脚本之间打转）也要能出去
-      if (Date.now() - t0 > TRACE_TIMEOUT_MS) {
-        truncated = true
-        note = '录制时间到了上限，轨迹只录到这里——代码可能跑得太久或停不下来。'
-        break
-      }
-      const reason = String(p?.reason ?? '')
-      const frames: any[] = p?.callFrames ?? []
-      const top = frames[0]
-
-      if (reason === 'exception') {
-        // 未捕获异常：从栈里找最深一层我们自己的帧，行号才有意义
-        const own = frames.find((f) => String(f?.location?.scriptId ?? '') === sid) ?? top
-        const line0 = Number(own?.location?.lineNumber ?? -1)
-        const m = Number.isFinite(line0) && line0 >= 0 ? mapLine(s, line0) : null
-        const raw = String(p?.data?.description ?? p?.data?.value ?? '')
-        s.error = {
-          message: (raw.split('\n')[0] || '代码抛了一个错').trim(),
-          file: m?.file ?? null,
-          line: m?.line ?? null
-        }
-        break
-      }
-
-      if (top && String(top.location?.scriptId ?? '') === sid) {
-        const line0 = Number(top.location?.lineNumber ?? 0)
-        // 0 基第 0 行是脚本包装行（window.__forgeRun = function(){）：step 走到函数
-        // 结束时会回绕到这一行——语义就是「跑完了」，不能记成「第 1 行」
-        if (line0 === 0) break
-        const m = mapLine(s, line0)
-        const raw = String(top.functionName || '')
-        const fn = /__forgeRun/.test(raw)
-          ? (m.file === 'driver' ? '场景脚本' : '顶层代码')
-          : raw || (m.file === 'driver' ? '(匿名)' : '(全局)')
-        const vars = await collectVars(s, top)
-        steps.push({ file: m.file, line: m.line, fn, vars })
-        if (steps.length >= MAX_STEPS) {
-          truncated = true
-          note = `步数到了上限（${MAX_STEPS}），轨迹只录到这里——多半是循环圈数太多或死循环。`
-          break
-        }
-        await dbg.sendCommand('Debugger.stepInto').catch(() => null)
-      } else {
-        /**
-         * 停在别人的脚本里：直接 resume 放行，不 stepOut。
-         * 会停进来的有三种：脚手架（check/same 的实现）、收尾的 done 标记
-         * （setTimeout 那句，独立脚本）、以及看门狗 pause 落进的 isDone 探测脚本。
-         * stepOut 在前两种能退回我们的代码，但在探测脚本里会跟看门狗互相打转
-         * （实测：壳代码没有可执行行时，断点滑到函数末尾，之后每次 pause 都落在
-         * 新的探测脚本里，scriptId 一直递增，stepOut 永远退不到头）。resume 的
-         * 语义正好：我们的脚本没有断点，resume 一直跑到下一次 pause 或结束。
-         */
-        await dbg.sendCommand('Debugger.resume').catch(() => null)
-      }
-
-      p = await waitPause(s, STEP_WAIT_MS)
-      if (!p) {
-        if (await isDone(s)) break
-        // 还在跑：按住它，录下这个悬着的瞬间再继续
-        await dbg.sendCommand('Debugger.pause').catch(() => null)
-        p = await waitPause(s, 1500)
-        if (!p) break
-      }
+    // 3) 第一帧：哨兵命中（正常停），或异常（第一行就抛错），或一口气跑完
+    if (String(p?.reason ?? '') === 'exception') {
+      s.error = await errorOf(s, p, s.scriptId)
+      s.done = true
+      s.paused = false
+      return snapshot(s, null, '第一行就抛错了——没有可单步的代码。')
     }
+    // 挂全行断点（之后每点一次「下一步」= resume 到下一个断点行）
+    s.bps = await installLineBreakpoints(s, s.scriptId)
 
-    await debugStop(id)
-    return {
-      ok: true,
-      steps,
-      logs: [...s.logs],
-      error: s.error,
-      truncated,
-      ms: Date.now() - t0,
-      note
+    const { pos, end } = await posOf(s, p, s.scriptId)
+    if (end || (await isDone(s))) {
+      await debugStop(id)
+      return fail('代码没有可逐行执行的部分（可能只有函数声明，或场景没有真正调用它）。')
     }
+    if (!pos) return fail('停在了没有意义的位置，再点一次「调试」试试。')
+    s.paused = true
+    return snapshot(s, pos)
   } catch (e: any) {
     await debugStop(id)
     return fail(`调试环境没起来：${String(e?.message ?? e)}`)
   }
+}
+
+/** 下一步：真正执行到下一个断点行 */
+export async function debugStep(id: string): Promise<DebugSession> {
+  const s = session
+  if (!s || s.qid !== id) return fail('调试会话已经结束了。再点一次「调试」重新开始。')
+  if (s.done) return snapshot(s, null, '执行已经结束，没有下一步了。')
+  if (!s.paused) return fail('没有停住的一帧。再点一次「调试」重新开始。')
+  return advance(s, 'step')
+}
+
+/** 继续：摘掉全部断点，放开跑到结束（或抛错） */
+export async function debugSkip(id: string): Promise<DebugSession> {
+  const s = session
+  if (!s || s.qid !== id) return fail('调试会话已经结束了。再点一次「调试」重新开始。')
+  if (s.done) return snapshot(s, null, '执行已经结束。')
+  if (!s.paused) return fail('没有停住的一帧。再点一次「调试」重新开始。')
+  return advance(s, 'skip')
 }
