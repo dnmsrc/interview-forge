@@ -122,11 +122,9 @@ function insertMsg(
  * 不写自我介绍、不喊口号：那些句子会让整段对话先套上一层腔调。
  */
 function opening(profile: CoachProfile): string {
-  return `卡在哪了？是想不出来要什么效果，还是写了但跑出来不对？
+  return `代码写在这儿，写完按 Ctrl+Enter 跑场景验证。
 
-你可以直接问：什么样算 ${profile.entry} 写对了、我这段哪一步不对、为什么会这样。
-
-左下角跑的是最近一次的验证场景，改完代码按 Ctrl+Enter 重跑。`
+想让我按你现在的代码出一场景，就说「跑个场景」；卡在哪、哪儿报错，直接问。`
 }
 
 /** 建会话行（幂等）。返回 code / driver / 这道题指定的模型 */
@@ -427,7 +425,6 @@ export async function coachAsk(id: string, question: string, code: string, drive
     userMsgId: uMsg.id,
     run,
     state: nextState,
-    guard: ans.guard,
     model: ans.model,
     ms: ans.ms,
     inTokens: ans.inTokens,

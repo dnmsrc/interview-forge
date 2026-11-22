@@ -265,12 +265,9 @@ export const impl = {
       return coachSvc.archifyRender(String(id ?? ''), type === 'sequence' ? 'sequence' : 'workflow', String(json ?? ''), endpointId ? String(endpointId) : undefined)
     },
 
-    // 调试（断点 / 单步）：真正接 V8，执行发生在主进程开的隐藏窗口里
-    async debugStart(id: string, code: string, driver: string, breakpoints: number[]) {
-      return debugSvc.debugStart(String(id ?? ''), String(code ?? ''), String(driver ?? ''), (breakpoints ?? []).map(Number))
-    },
-    async debugStep(id: string, action: 'resume' | 'over' | 'into' | 'out') {
-      return debugSvc.debugStep(String(id ?? ''), action)
+    // 调试（执行轨迹回放）：跑一遍录下每一步，执行发生在主进程开的隐藏窗口里
+    async debugTrace(id: string, code: string, driver: string) {
+      return debugSvc.debugTrace(String(id ?? ''), String(code ?? ''), String(driver ?? ''))
     },
     async debugStop(id: string) { return debugSvc.debugStop(String(id ?? '')) }
   },

@@ -331,8 +331,6 @@ export interface CoachAskResult {
   userMsgId?: number
   run: CoachRun | null
   state: CoachState
-  /** 'leak' = 它又贴了实现，被拦下来了；前端给一行灰字说明，不打断对话 */
-  guard: 'leak' | null
   model: string
   ms: number
   /** 这一轮的输入 token（提示词 + 上下文的量级，来自 usage 或字符估算） */
@@ -352,11 +350,12 @@ export interface CoachAskResult {
 }
 
 /**
- * 调试器（断点 / 单步）。
+ * 执行轨迹（调试）。
  *
- * 和「跑一次场景」是两回事：跑场景只给最终的红绿，调试器要的是「走到第几步、
- * 这一刻每个变量是什么」。执行发生在主进程开的一个隐藏窗口里（真正接 V8 调试器），
- * 用户代码不进应用自己的渲染进程，界面只拿这里的快照。
+ * 2026-11 按用户定位重做：点「开始调试」= 完整跑一遍并录下每一步执行到哪一行，
+ * 然后界面上「你的代码 | 场景脚本」两栏对照逐行回放——他要的是看懂执行顺序
+ * 和运行原理，不是断点单步。执行发生在主进程开的一个隐藏窗口里（接 V8 调试器），
+ * 用户代码不进应用自己的渲染进程，界面只拿录好的轨迹。
  */
 export interface DebugVar {
   name: string
@@ -366,46 +365,31 @@ export interface DebugVar {
   value: string
 }
 
-export interface DebugFrame {
-  /** 函数名；顶层是 '(全局)' */
-  fn: string
-  /** 这帧停在用户代码里还是教练给的场景脚本里 */
+/** 执行轨迹的一步：这一步停在哪份代码的哪一行 */
+export interface DebugTraceStep {
   file: 'user' | 'driver'
   /** 1 基行号，按 file 解释 */
   line: number
+  /** 停在哪个函数里（顶层叫 顶层代码 / 场景脚本） */
+  fn: string
+  /** 这一步栈顶的局部变量快照 */
+  vars: DebugVar[]
 }
 
-/** 一次调试暂停的完整快照。界面只渲染它，不自己算任何东西 */
-export interface DebugState {
-  /** 会话是否还活着（false = 已结束/已停止，按钮该回到「调试」） */
-  active: boolean
-  paused: boolean
-  /** 代码执行完了（没有错误时是正常跑完） */
-  done: boolean
-  /**
-   * 为什么停在这里：
-   * start=刚进来停在第一行 / breakpoint=命中断点 / step=单步 /
-   * exception=抛错了 / watchdog=继续之后太久没停（疑似死循环，被强行按住） /
-   * finish=跑完了 / error=连环境都没起来
-   */
-  reason: 'start' | 'breakpoint' | 'step' | 'exception' | 'watchdog' | 'finish' | 'error'
-  /** 停在哪（paused 时有效）。停在场景脚本里时 file='driver' */
-  file: 'user' | 'driver' | null
-  line: number | null
-  fn: string | null
-  /** 调用栈，栈顶在前 */
-  frames: DebugFrame[]
-  /** 栈顶这一帧的局部变量（含闭包捕获的） */
-  vars: DebugVar[]
-  /** 执行到目前为止的 console 输出 */
+/** 一次「开始调试」录下的完整执行轨迹。界面按步回放，不自己算任何东西 */
+export interface DebugTrace {
+  ok: boolean
+  /** 按执行顺序排列的每一步 */
+  steps: DebugTraceStep[]
+  /** 整次执行的 console 输出 */
   logs: { level: string; text: string }[]
   /** 抛出的异常；没抛就是 null */
   error: { message: string; file: 'user' | 'driver' | null; line: number | null } | null
-  /** 当前生效的断点（用户代码行号，1 基）。实际落点可能因为空行被 V8 挪到下一句 */
-  breakpoints: number[]
-  /** 已经走过多少步（单步次数），给界面一个「确实在推进」的反馈 */
-  steps: number
-  /** 给用户的一句话说明（watchdog / error 时有用） */
+  /** true = 步数或时间到了上限被迫中断（常见于死循环），轨迹只到一半 */
+  truncated: boolean
+  /** 录制耗时 ms */
+  ms: number
+  /** 给用户的一句话说明（截断 / 出错时有用的那句） */
   note: string
 }
 
@@ -742,7 +726,7 @@ export const API_METHODS: Record<string, string[]> = {
   settings: ['all', 'get', 'set'],
   game: ['overview', 'badges', 'events', 'drainEvents', 'bosses', 'chapters', 'reportExplorer'],
   project: ['list', 'detail', 'run', 'saveDraft', 'resetLevel', 'revertLevel', 'stepAnswer', 'diagnose', 'resetAll', 'coverage'],
-  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachModel', 'coachReset', 'coachDeleteMsg', 'coachClearMsgs', 'coachCompress', 'archifyRender', 'debugStart', 'debugStep', 'debugStop'],
+  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachModel', 'coachReset', 'coachDeleteMsg', 'coachClearMsgs', 'coachCompress', 'archifyRender', 'debugTrace', 'debugStop'],
   progress: ['summary', 'resetAll']
 }
 
@@ -998,16 +982,14 @@ export interface ForgeApi {
      * 主进程负责：补齐应用侧字段 → 校验 → 不合法时自动让模型修一轮 → 产出 HTML。
      * 返回 html 原文（对话里用 iframe srcdoc 内嵌）与文件路径（新窗口打开用）。
      */
-    archifyRender(id: string, type: 'workflow' | 'sequence', json: string): Promise<ArchifyResult>
+    archifyRender(id: string, type: 'workflow' | 'sequence', json: string, endpointId?: string): Promise<ArchifyResult>
 
     /**
-     * 开始调试。没设断点时停在第一行（从头单步）；设了断点就先停在第一个命中的断点上。
-     * 同一时刻只允许一个调试会话，旧会话会被主进程直接销毁。
+     * 开始调试：完整跑一遍（他的代码 + 场景脚本），录下每一步执行到哪一行、
+     * 当时栈顶的变量，回来给界面逐行回放。同步执行；await 之后的代码不会按行记录。
      */
-    debugStart(id: string, code: string, driver: string, breakpoints: number[]): Promise<DebugState>
-    /** 往前走一步。resume=继续到下一个断点，over/into/out=单步跳过/进入/退出 */
-    debugStep(id: string, action: 'resume' | 'over' | 'into' | 'out'): Promise<DebugState>
-    /** 结束调试并销毁隐藏窗口（被卡住的代码也一起回收） */
+    debugTrace(id: string, code: string, driver: string): Promise<DebugTrace>
+    /** 兜底回收：销毁隐藏窗口（正常情况下 debugTrace 返回时窗口已经自己关了） */
     debugStop(id: string): Promise<{ ok: boolean }>
   }
   /** 学习进度总账：设置页「从零开始」用它列清单、清空后回报清掉了什么 */
