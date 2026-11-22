@@ -210,10 +210,10 @@ function normalizeError(raw: any, profile: CoachProfile, codeLines: number) {
       source: 'code', kind: 'runtime',
       title: isEntry ? `场景要调用 ${ref}，但你的代码里还没有这个函数` : `用到了一个没定义的变量：${ref}`,
       reason: isEntry
-        ? `场景脚本按约定的名字调用 ${ref}，可你现在的代码里没有这个声明——它可能改了名、被注释掉了，或者还没开始写。`
+        ? `场景按题目约定的名字调用 ${ref}，你现在的代码里没有这个名字——可能改了名、被注释掉了，或者还没接上约定。用什么形式实现随你（function、class、const 都行），但最后得能被 ${ref} 这个名字调起来。`
         : `这行代码里用到的 ${ref} 之前没有声明过，运行到这里就断了。`,
       fix: isEntry
-        ? `先把函数壳写上：function ${ref}(...) { }，再把思路一行一行填进去。`
+        ? `把 ${ref} 补出来，形式由你定；如果是有意换了写法，先回看题目约定的接口。`
         : `检查拼写；如果它是你想定义的变量，先在前面用 let / const / function 声明。`
     }
   }
