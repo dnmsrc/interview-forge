@@ -74,7 +74,7 @@ function onCoachDelta(e: CoachDeltaEvent) {
   const ph = msgs.value.find((m) => m.id === STREAM_ID)
   if (ph) {
     if (e.kind === 'reason') ph.reasoning = (ph.reasoning ?? '') + (e.delta ?? '')
-    else if (e.kind === 'text') ph.text += e.delta ?? ''
+    else if (e.kind === 'text' || e.kind === 'note') ph.text += e.delta ?? ''
     else if (e.kind === 'reset') { ph.text = ''; ph.reasoning = '' }
     scheduleScroll()
     return
@@ -406,6 +406,8 @@ async function ask(text?: string) {
       tab.value = r.run.cases.length ? 'cases' : 'out'
     }
     if (r.guard === 'leak') toast.info('刚才它想直接贴实现，被我拦下了——按它给的场景自己写')
+    // 思考/正文被输出预算截断：话可能说了一半，得让用户知道这不是模型「故意的」
+    if (r.truncated) toast.info('这一轮被输出预算截断了，回答或思考可能不完整；再问一次或换个模型都行')
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e)
     fallbackNote.value = ''

@@ -42,8 +42,19 @@ export function classifyError(e, ctx) {
   const msg = String(e?.message ?? e ?? '')
   // HTTP 非 2xx 在调用处已转成普通 Error，这里按文本前缀兜底识别
   if (msg.startsWith('HTTP ')) return { kind: 'http', retryable: true, message: msg }
+  if (msg.includes('思考把输出预算')) {
+    // 思考 token 与正文共用 max_tokens 的端点（如百度千帆的思考模型）独有：
+    // 思考没写完预算就烧光，正文一个字没轮到。重试同参数大概率复发，调用方应换策略（加大预算重答）
+    return { kind: 'budget', retryable: false, message: '模型的思考太长，把输出预算花完了，正文没写出来。可再问一次（会自动加大预算重答）' }
+  }
   if (msg.includes('模型返回空内容')) {
-    return { kind: 'empty', retryable: true, message: '模型返回空内容，可重试一次；连续出现请重启模型服务' }
+    return {
+      kind: 'empty',
+      retryable: true,
+      message: ctx?.local
+        ? '模型返回空内容，可重试一次；连续出现请重启模型服务'
+        : '模型返回空内容，可重试一次；连续出现请换个端点或调大该端点的输出上限'
+    }
   }
 
   // 沿 cause 链找系统级错误码（undici 把 ECONNREFUSED 包在 error.cause 里）

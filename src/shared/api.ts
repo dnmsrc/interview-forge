@@ -305,8 +305,8 @@ export interface CoachSession {
 export interface CoachDeltaEvent {
   turnId: number
   handwriteId: string
-  kind: 'reason' | 'text' | 'reset' | 'final' | 'reason-zh'
-  /** reason/text：增量片段；final：完整正文；reason-zh：完整译文 */
+  kind: 'reason' | 'text' | 'reset' | 'final' | 'reason-zh' | 'note'
+  /** reason/text：增量片段；final：完整正文；reason-zh：完整译文；note：系统说明（渲染成引用块） */
   delta?: string
   /** final 时的整条消息（正文/场景/思考都已经是最终值） */
   msg?: CoachMsg
@@ -327,6 +327,8 @@ export interface CoachAskResult {
   fallbackFrom?: string
   /** 给界面看的一句人话（「本地 qwen 没连上，这条是内置 4B 回的」） */
   fallbackNote?: string
+  /** true = 思考或正文被输出预算截断（话可能说了一半），界面提示 */
+  truncated?: boolean
 }
 
 /**

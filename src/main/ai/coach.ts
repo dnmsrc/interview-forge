@@ -43,6 +43,8 @@ export interface CoachAnswer {
   guard: 'leak' | null
   model: string
   ms: number
+  /** true = 这一轮被 max_tokens 截断（思考或正文说到一半），界面提示可能不完整 */
+  truncated?: boolean
 }
 
 /** 从签名里取出全部入口函数名：`myCall(fn) · myApply(fn, args)` → [myCall, myApply] */
@@ -358,6 +360,9 @@ export async function translateReasoning(reasoning: string, endpointId?: string)
     user: s,
     temperature: 0.1,
     maxTokens: Math.max(500, Math.ceil(s.length / 2)),
+    // 翻译任务绝不能让端点自作主张思考：fast 路由指向百度这类默认思考的托管模型时，
+    // 思考会把 max_tokens 整段烧光、译文一个字都没有（实测如此），必须显式关掉
+    reasoningEffort: 'none',
     timeoutMs: 150000
   })
   return String(r.text ?? '').trim()
@@ -381,24 +386,45 @@ export async function coachAnswer(input: CoachAskInput, sink?: CoachDeltaSink): 
    * 设置页的「显示思考过程」可随时关掉（关掉后回到纯对话，快一倍以上）。
    */
   const showThink = settingGet<boolean>('ai.thinking') !== false
+  /**
+   * 思考量必须用 reasoning_effort 管住。实测百度千帆的 glm-5.3-flash：
+   * 不传 effort 时它把 max_tokens 当思考池——思考永远占 ~92% 预算（1400/3200/4800/8192
+   * 四档全部如此，思考 1378→2796→4576→7584 tokens 随预算水涨船高），正文永远轮不上。
+   * 传 medium 后思考 ~150 tokens，正文 1300+ 字完整；none 彻底不思考。
+   */
   const budget = showThink
-    ? { maxTokens: 1400, timeoutMs: 180000 }
-    : { maxTokens: 480, timeoutMs: 120000 }
+    ? { maxTokens: 3200, timeoutMs: 240000, reasoningEffort: 'medium' as const }
+    : { maxTokens: 480, timeoutMs: 120000, reasoningEffort: 'none' as const }
 
   const common = {
     task: 'handwrite_coach', role: 'strong' as const, endpointId: input.endpointId, refType: 'handwrite', refId: input.profile.id,
     fallback: true, system, user, temperature: 0.65, think: showThink, ...budget
   }
-  // 带 sink 走流式（思考与正文边生成边推给界面）；没 sink 保持一次性返回
-  const first = sink
-    ? await chatStream(common, { onReason: (d) => sink.onReason?.(d), onText: (d) => sink.onText?.(d) })
-    : await chat(common)
+  // 带 sink 走流式（思考与正文边生成边推给界面）；没 sink 保持一次性返回。
+  // budget（思考烧光预算、正文 0 字）自动补救：清掉半截思考，加大预算重答一次——
+  // 这类端点关不掉思考，重试同参数必复发，唯一的救法是给更多 token。
+  let first: Awaited<ReturnType<typeof chatStream>>
+  try {
+    first = sink
+      ? await chatStream(common, { onReason: (d) => sink.onReason?.(d), onText: (d) => sink.onText?.(d) })
+      : await chat(common)
+  } catch (e: any) {
+    if (e?.kind !== 'budget') throw e
+    sink?.onReset?.()
+    sink?.onText?.('> ⚠️ 刚才的思考太长，把输出预算花光了，已自动加大预算重答。\n\n')
+    const rescue = { ...common, task: 'handwrite_coach_rescue', maxTokens: 6400, timeoutMs: 300000 }
+    first = sink
+      ? await chatStream(rescue, { onReason: (d) => sink.onReason?.(d), onText: (d) => sink.onText?.(d) })
+      : await chat(rescue)
+  }
   let raw = String(first.text ?? '')
   let reasoning = String(first.reasoning ?? '')
   let guard: 'leak' | null = null
   let model = first.model
   let ms = first.ms
   let tokens = first.outTokens
+  // 预算被截断（length）：思考或正文可能说到一半。补救重答成功则按重答版算
+  let truncated = first.finishReason === 'length'
   // 哪一版是兜底端点给的，就按那一版提示用户（重试那版通常也是同一个兜底端点）
   let fallbackFrom = first.fallbackFrom
   let fallbackNote = first.fallbackNote
@@ -413,14 +439,26 @@ export async function coachAnswer(input: CoachAskInput, sink?: CoachDeltaSink): 
       system: `${system}\n\n【上一版你违规了】上一版回复里贴了 ${entries.join('/')} 的实现，被系统拦下。这一版只许给场景、定位、知识点，一个字都不要写实现。`,
       user, temperature: 0.3, think: showThink, ...budget
     }
-    const retry = sink
-      ? await chatStream(retryCommon, { onReason: (d) => sink.onReason?.(d), onText: (d) => sink.onText?.(d) })
-      : await chat(retryCommon)
+    let retry: Awaited<ReturnType<typeof chatStream>>
+    try {
+      retry = sink
+        ? await chatStream(retryCommon, { onReason: (d) => sink.onReason?.(d), onText: (d) => sink.onText?.(d) })
+        : await chat(retryCommon)
+    } catch (e: any) {
+      if (e?.kind !== 'budget') throw e
+      sink?.onReset?.()
+      sink?.onText?.('> ⚠️ 刚才的思考太长，把输出预算花光了，已自动加大预算重答。\n\n')
+      const rescue = { ...retryCommon, task: 'handwrite_coach_rescue', maxTokens: 6400, timeoutMs: 300000 }
+      retry = sink
+        ? await chatStream(rescue, { onReason: (d) => sink.onReason?.(d), onText: (d) => sink.onText?.(d) })
+        : await chat(rescue)
+    }
     raw = String(retry.text ?? '')
     reasoning = String(retry.reasoning ?? '') || reasoning
     model = retry.model
     ms += retry.ms
     tokens += retry.outTokens
+    truncated = retry.finishReason === 'length'
     if (retry.fallbackFrom) { fallbackFrom = retry.fallbackFrom; fallbackNote = retry.fallbackNote }
     // 重试版实际走的端点才是这一轮真正的答案来源
     if (retry.endpointId) endpointId = retry.endpointId
@@ -443,7 +481,8 @@ export async function coachAnswer(input: CoachAskInput, sink?: CoachDeltaSink): 
     endpointId,
     fallbackFrom,
     fallbackNote,
-    tokens
+    tokens,
+    truncated
   }
 }
 

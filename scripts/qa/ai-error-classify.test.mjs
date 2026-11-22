@@ -44,6 +44,15 @@ check('HTTP 错误→http 且可重试', r5.kind === 'http' && r5.retryable === 
 // 6. 空内容
 const r6 = classifyError(new Error('模型返回空内容'), LOCAL)
 check('空内容→empty 且可重试', r6.kind === 'empty' && r6.retryable === true, r6.kind)
+check('本地空内容提示重启服务', r6.message.includes('重启'), r6.message)
+const r6b = classifyError(new Error('模型返回空内容'), REMOTE)
+check('云端空内容不提示重启本地服务', r6b.kind === 'empty' && !r6b.message.includes('重启模型服务'), r6b.message)
+
+// 6b. 思考烧光预算（百度千帆思考模型实测）：budget 不重试同参数，提示换策略
+const r6c = classifyError(new Error('思考把输出预算吃光了：max_tokens=1400 全部花在思考上，正文没开始写'), REMOTE)
+check('思考烧光预算→budget', r6c.kind === 'budget', r6c.kind)
+check('budget 同参数重试无意义', r6c.retryable === false, `retryable=${r6c.retryable}`)
+check('budget 提示加大预算重答', r6c.message.includes('预算'), r6c.message)
 
 // 7. 其它未知网络错误：归 network 且可重试，不吞掉原始信息
 const r7 = classifyError(new Error('socket hang up'), REMOTE)

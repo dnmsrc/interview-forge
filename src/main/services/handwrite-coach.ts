@@ -427,7 +427,8 @@ export async function coachAsk(id: string, question: string, code: string, drive
     ms: ans.ms,
     endpointId: ans.endpointId,
     fallbackFrom: ans.fallbackFrom,
-    fallbackNote: ans.fallbackNote
+    fallbackNote: ans.fallbackNote,
+    truncated: ans.truncated === true
   }
 }
 

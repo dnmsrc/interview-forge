@@ -27,7 +27,7 @@ export function isLocalTutor(ep: EndpointConfig): boolean {
 }
 
 /** 连接层故障分类：让"模型服务没启动"这种秒级失败有专门的可读提示，而不是笼统的 fetch failed。 */
-export type AiErrorKind = 'service-down' | 'timeout' | 'http' | 'network' | 'empty' | 'unknown'
+export type AiErrorKind = 'service-down' | 'timeout' | 'http' | 'network' | 'empty' | 'budget' | 'unknown'
 export interface ClassifiedError { kind: AiErrorKind; message: string; retryable: boolean }
 
 export function endpoints(): EndpointConfig[] {
@@ -109,12 +109,23 @@ export interface ChatOpts {
    * 推理时只有 ~5 tok/s，想 800 个 token 就是两三分钟——调用方要同步放宽超时。
    */
   think?: boolean
+  /**
+   * 思考力度（OpenAI 兼容的 reasoning_effort，云端思考模型认这个）。
+   *
+   * 不传 effort 时，部分托管思考模型（百度千帆的 glm-5.3-flash 实测）会把
+   * max_tokens 当思考池——思考永远占 ~92% 预算，加预算它跟着涨，正文永远轮不上。
+   * 传了之后思考量才受控：medium 实测 ~150 tokens，none 实测彻底不思考。
+   * 端点不认这个参数报 400 时，网关会自动去掉该参数重试一次。
+   */
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high'
 }
 export interface ChatResult {
   text: string
   /** 模型这一轮的思考过程（开了思考链才有）。调用方不要把它塞回上下文，只拿来展示 */
   reasoning?: string
   model: string; endpointId: string; inTokens: number; outTokens: number; ms: number
+  /** 本轮结束原因：stop=自然写完；length=思考/正文被 max_tokens 截断（话可能说了一半） */
+  finishReason?: string
   /** 这次是降级来的：原本该走的端点 id。没降级就没有这个字段 */
   fallbackFrom?: string
   /** 给界面看的一句人话说明（「A 没连上，这条是 B 回的」） */
@@ -205,6 +216,11 @@ async function chatOnce(o: ChatOpts, ep: EndpointConfig, fallbackFrom?: string):
   // 只有调用方明确要「看它怎么想」（think=true）才打开——那类任务必须自己放宽 max_tokens 与超时。
   const wantThink = o.think === true ? true : o.think === false ? false : isLocalTutor(ep) ? false : undefined
   if (wantThink !== undefined && ep.local) body.chat_template_kwargs = { enable_thinking: wantThink }
+  // 云端思考模型的思考力度。默认一律 'none'：判分/出题/翻译/探活这些任务用户看不到思考，
+  // 被默认思考烧光预算纯属浪费（实测 fast 路由指到百度 glm-5.3-flash 时，
+  // 不传 effort 它把 max_tokens 当思考池，思考占 ~92%）。要展示思考的任务显式传 medium/high。
+  // 不认该参数的端点报 400 时在请求处去参重试。
+  body.reasoning_effort = o.reasoningEffort ?? 'none'
   const maxTok = o.maxTokens ?? ep.maxTokens
   if (maxTok) body.max_tokens = maxTok
 
@@ -223,14 +239,27 @@ async function chatOnce(o: ChatOpts, ep: EndpointConfig, fallbackFrom?: string):
         signal: ac.signal
       })
       clearTimeout(timer)
-      if (!res.ok) { lastErr = `HTTP ${res.status} ${(await res.text()).slice(0, 200)}`; lastKind = 'http'; throw new Error(lastErr) }
+      if (!res.ok) {
+        const txt = await res.text()
+        // 端点不认 reasoning_effort（严格校验未知参数）：去掉重试，别让整个调用废掉
+        if (res.status === 400 && body.reasoning_effort && /reasoning_effort/i.test(txt)) delete body.reasoning_effort
+        lastErr = `HTTP ${res.status} ${txt.slice(0, 200)}`; lastKind = 'http'; throw new Error(lastErr)
+      }
       const j: any = await res.json()
       const msg: any = j?.choices?.[0]?.message ?? {}
       const text: string = msg.content ?? ''
       // Qwen3 / DeepSeek 系把思考放 reasoning_content；有的 OpenAI 兼容层叫 reasoning
       const reasoning = String(msg.reasoning_content ?? msg.reasoning ?? '').trim()
+      const finish: string | null = j?.choices?.[0]?.finish_reason ?? null
       if (!text.trim()) {
-        lastErr = '模型返回空内容'; lastKind = 'empty'; throw new Error(lastErr)
+        // 与流式同口径：思考流出来了且被 length 截断 → 预算烧光（budget）；
+        // 真的什么都没有 → empty。budget 重试同参数必复发，标成不可重试。
+        const budgetBurned = Boolean(reasoning) && finish === 'length'
+        lastErr = budgetBurned
+          ? `思考把输出预算吃光了：max_tokens=${maxTok ?? '未设'} 全部花在思考上，正文没开始写`
+          : '模型返回空内容'
+        lastKind = budgetBurned ? 'budget' : 'empty'
+        throw new Error(lastErr)
       }
       const usage = j?.usage ?? {}
       const out: ChatResult = {
@@ -240,7 +269,8 @@ async function chatOnce(o: ChatOpts, ep: EndpointConfig, fallbackFrom?: string):
         endpointId: ep.id,
         inTokens: usage.prompt_tokens ?? 0,
         outTokens: usage.completion_tokens ?? 0,
-        ms: Date.now() - t0
+        ms: Date.now() - t0,
+        finishReason: finish ?? undefined
       }
       logUsage(o, out, true, fallbackFrom ? `fallback:${fallbackFrom}` : undefined)
       if (isLocalTutor(ep)) touchTutor()
@@ -326,6 +356,8 @@ async function chatOnceStream(o: ChatOpts, ep: EndpointConfig, fallbackFrom: str
   }
   const wantThink = o.think === true ? true : o.think === false ? false : isLocalTutor(ep) ? false : undefined
   if (wantThink !== undefined && ep.local) body.chat_template_kwargs = { enable_thinking: wantThink }
+  // 云端思考模型的思考力度（默认 'none'，理由见 chatOnce 同名注释）；不认该参数的端点报 400 时在请求处去参重发
+  body.reasoning_effort = o.reasoningEffort ?? 'none'
   const maxTok = o.maxTokens ?? ep.maxTokens
   if (maxTok) body.max_tokens = maxTok
 
@@ -349,12 +381,19 @@ async function chatOnceStream(o: ChatOpts, ep: EndpointConfig, fallbackFrom: str
     })
     if (!res.ok) {
       const msg = `HTTP ${res.status} ${(await res.text()).slice(0, 200)}`
+      // 端点不认 reasoning_effort（严格校验未知参数）：此时还没吐过任何增量，去参重发是干净的
+      if (res.status === 400 && body.reasoning_effort && /reasoning_effort/i.test(msg)) {
+        clearTimeout(idle)
+        const { reasoningEffort: _drop, ...rest } = o
+        return await chatOnceStream(rest, ep, fallbackFrom, cb)
+      }
       throw new Error(msg)
     }
     if (!res.body) { const e = new Error('模型返回空内容'); (e as any).kind = 'empty'; throw e }
 
     let buf = ''
     let usage: any = null
+    let finish: string | null = null
     for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
       kick()
       buf += new TextDecoder().decode(chunk, { stream: true })
@@ -372,13 +411,20 @@ async function chatOnceStream(o: ChatOpts, ep: EndpointConfig, fallbackFrom: str
         const tDelta = String(d.content ?? '')
         if (rDelta) { reasoning += rDelta; streamed = true; cb.onReason?.(rDelta) }
         if (tDelta) { text += tDelta; streamed = true; cb.onText?.(tDelta) }
+        if (j?.choices?.[0]?.finish_reason) finish = j.choices[0].finish_reason
         if (j?.usage) usage = j.usage
       }
     }
     if (!text.trim()) {
-      // 思考把 max_tokens 吃光时正文会是空的：这种情况换成谁也回不出来，标记后抛出
-      const e = new Error('模型返回空内容（可能思考链把输出预算吃光了）')
-      ;(e as any).kind = 'empty'
+      // 思考把 max_tokens 吃光时正文会是空的。区分两种情况：
+      //  - budget：思考确实流出来了、被 length 截断——换端点也没用（同参数大概率复发），
+      //    要靠调用方换策略（如关掉思考重答），标记 kind='budget'；
+      //  - empty：思考和正文都没有，才走端点级降级。
+      const budgetBurned = Boolean(reasoning.trim()) && finish === 'length'
+      const e = budgetBurned
+        ? new Error(`思考把输出预算吃光了：max_tokens=${maxTok ?? '未设'} 全部花在思考上（约 ${Math.ceil(reasoning.length / 3)} tokens），正文没开始写`)
+        : new Error('模型返回空内容（可能思考链把输出预算吃光了）')
+      ;(e as any).kind = budgetBurned ? 'budget' : 'empty'
       ;(e as any).streamed = streamed
       throw e
     }
@@ -390,7 +436,8 @@ async function chatOnceStream(o: ChatOpts, ep: EndpointConfig, fallbackFrom: str
       // 流式响应大多不带 usage：按字符数粗估（中文 ~3 字符/token），记账口径够用
       inTokens: usage?.prompt_tokens ?? Math.ceil((String(o.system ?? '').length + o.user.length) / 3),
       outTokens: usage?.completion_tokens ?? Math.ceil((text.length + reasoning.length) / 3),
-      ms: Date.now() - t0
+      ms: Date.now() - t0,
+      finishReason: finish ?? undefined
     }
     logUsage(o, out, true, fallbackFrom ? `fallback:${fallbackFrom}` : undefined)
     if (isLocalTutor(ep)) touchTutor()
