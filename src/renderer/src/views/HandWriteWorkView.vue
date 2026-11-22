@@ -424,6 +424,9 @@ onActivated(() => {
     void stopDebug()
     void load()
   }
+  // 端点列表每次激活都要重拉：去设置里加了新端点/改了路由再切回来，下拉必须跟上。
+  // （KeepAlive 复用实例，onMounted 不再跑；这里只刷模型标签，不动对话状态）
+  void loadModelLabel()
 })
 onBeforeUnmount(() => {
   if (syntaxTimer) clearTimeout(syntaxTimer)
