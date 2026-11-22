@@ -124,6 +124,8 @@ export interface ChatResult {
   /** 模型这一轮的思考过程（开了思考链才有）。调用方不要把它塞回上下文，只拿来展示 */
   reasoning?: string
   model: string; endpointId: string; inTokens: number; outTokens: number; ms: number
+  /** 命中提示词缓存的输入 token（端点上报才有；流式没有 usage 时为 0，界面显示「未知」） */
+  cachedTokens?: number
   /** 本轮结束原因：stop=自然写完；length=思考/正文被 max_tokens 截断（话可能说了一半） */
   finishReason?: string
   /** 这次是降级来的：原本该走的端点 id。没降级就没有这个字段 */
@@ -269,6 +271,8 @@ async function chatOnce(o: ChatOpts, ep: EndpointConfig, fallbackFrom?: string):
         endpointId: ep.id,
         inTokens: usage.prompt_tokens ?? 0,
         outTokens: usage.completion_tokens ?? 0,
+        // OpenAI 兼容层把缓存放 prompt_tokens_details.cached_tokens；有的端点直接给 cached_tokens
+        cachedTokens: Number(usage.prompt_tokens_details?.cached_tokens ?? usage.cached_tokens ?? 0) || 0,
         ms: Date.now() - t0,
         finishReason: finish ?? undefined
       }
@@ -436,6 +440,7 @@ async function chatOnceStream(o: ChatOpts, ep: EndpointConfig, fallbackFrom: str
       // 流式响应大多不带 usage：按字符数粗估（中文 ~3 字符/token），记账口径够用
       inTokens: usage?.prompt_tokens ?? Math.ceil((String(o.system ?? '').length + o.user.length) / 3),
       outTokens: usage?.completion_tokens ?? Math.ceil((text.length + reasoning.length) / 3),
+      cachedTokens: Number(usage?.prompt_tokens_details?.cached_tokens ?? usage?.cached_tokens ?? 0) || 0,
       ms: Date.now() - t0,
       finishReason: finish ?? undefined
     }

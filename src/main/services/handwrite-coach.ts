@@ -14,10 +14,12 @@
 import { all, get, run as exec } from '../db'
 import { handwriteCoachProfile } from './handwrite'
 import { coachAnswer, entryNames, reasoningNeedsZh, translateReasoning } from '../ai/coach'
+import { chat } from '../ai/gateway'
 import { runLevel } from '../../shared/project-core.mjs'
 import type {
-  CoachAskResult, CoachDeltaEvent, CoachMsg, CoachProfile, CoachRun, CoachSession, CoachState
+  ArchifyResult, CoachAskResult, CoachDeltaEvent, CoachMsg, CoachProfile, CoachRun, CoachSession, CoachState
 } from '../../shared/api'
+import { archifyRender as archifyRenderSvc, REPAIR_SYSTEM } from './archify'
 
 /** 主进程 → 渲染层的推送口（ipc.ts 用 event.sender 适配，服务本身不碰 Electron） */
 export interface CoachNotify {
@@ -398,7 +400,9 @@ export async function coachAsk(id: string, question: string, code: string, drive
 
   const run = ans.scenario ? await execScenario(profile, src, ans.scenario) : null
 
-  insertMsg(profile.id, 'user', q || '（改完代码，看看现在怎么样）', null, null, null)
+  // 接住用户消息的真 id：渲染层先把消息用自造负 id 顶上去（等模型期间就要显示），
+  // 回复落库后用这个 id 替换——不然删除用户消息时负 id 匹配不到库里的行（实测踩过）。
+  const uMsg = insertMsg(profile.id, 'user', q || '（改完代码，看看现在怎么样）', null, null, null)
   const msg = insertMsg(profile.id, 'coach', ans.text, ans.scenario, run, ans.reasoning)
   const nextState = updateState(state, ans.scenario, run)
   writeState(profile.id, nextState)
@@ -420,11 +424,15 @@ export async function coachAsk(id: string, question: string, code: string, drive
 
   return {
     msg,
+    userMsgId: uMsg.id,
     run,
     state: nextState,
     guard: ans.guard,
     model: ans.model,
     ms: ans.ms,
+    inTokens: ans.inTokens,
+    outTokens: ans.tokens,
+    cachedTokens: ans.cachedTokens,
     endpointId: ans.endpointId,
     fallbackFrom: ans.fallbackFrom,
     fallbackNote: ans.fallbackNote,
@@ -440,4 +448,94 @@ export function coachReset(id: string): { ok: boolean } {
   exec('DELETE FROM handwrite_session WHERE handwrite_id=?', [id])
   ensureSession(profile)
   return { ok: true }
+}
+
+/**
+ * 删除单条对话消息。上下文每轮都从库里现读（msgsOf），所以删掉的自然不计入——
+ * 不需要任何「排除名单」机制，库里没有就是没有。
+ */
+export function coachDeleteMsg(id: string, msgId: number): { ok: boolean } {
+  const profile = handwriteCoachProfile(id)
+  if (!profile) throw new Error('这道题还不能进工作台')
+  exec('DELETE FROM handwrite_msg WHERE handwrite_id=? AND id=?', [id, Number(msgId)])
+  return { ok: true }
+}
+
+/**
+ * 只清对话，不清代码/状态卡/断点——和「从头再来」的区别就在这：
+ * 他可能只是聊跑偏了，代码还是好的，清对话重新问就行。
+ * 清完重插开场白：session 还在（代码不动），ensureSession 不会替我们插，这里手动插。
+ */
+export function coachClearMsgs(id: string): { ok: boolean } {
+  const profile = handwriteCoachProfile(id)
+  if (!profile) throw new Error('这道题还不能进工作台')
+  exec('DELETE FROM handwrite_msg WHERE handwrite_id=?', [id])
+  insertMsg(profile.id, 'coach', opening(profile), null, null, null)
+  return { ok: true }
+}
+
+/** 压缩上下文的提示词：只给摘要要保留什么，别教它怎么说话（它自己会写） */
+const COMPRESS_SYSTEM = `你是对话压缩器。把这段「工程师陪练对话」压缩成一份摘要，给下一次对话当历史背景。只输出摘要正文，不要任何说明、前缀或后缀。
+
+摘要必须保留：
+1. 题目要交付什么（函数签名 / 目标行为）。
+2. 他的代码现在写到什么程度（有哪些函数、大致思路）。
+3. 已经试过哪些场景、得到过哪些结论（对的和错的都要留）。
+4. 已经指出过的问题和纠正。
+5. 当前进行到哪一步、下一步在干什么。
+
+摘要不要保留：客套话、重复的问法、被删掉的分支讨论。用简体中文，行内代码用 \`x\` 包，总量不超过 300 字。`
+
+/**
+ * 压缩上下文：全部历史 → 模型做一次摘要 → 之后对话只带摘要 + 新轮次。
+ *
+ * 为什么值得做：coachAsk 的上下文是「状态卡 + 最近 6 轮」，旧轮次虽然不在窗口里，
+ * 但整段聊天记录还在库里拖着重开速度，而且他想翻旧讨论时信息密度很低。
+ * 压缩后库里只剩开场白 + 摘要，翻起来快，新轮次的 6 格窗口也全是有效信息。
+ */
+export async function coachCompress(id: string, endpointId?: string): Promise<{ ok: boolean; summary: string; note?: string }> {
+  const profile = handwriteCoachProfile(id)
+  if (!profile) throw new Error('这道题还不能进工作台')
+  const msgs = msgsOf(profile.id, KEEP_MSGS)
+  const talk = msgs.filter((m) => m.role === 'user' || m.role === 'coach')
+  // 开场白 + 少于三轮对话：没什么可压的，白花一次模型调用
+  if (talk.length < 5) {
+    return { ok: false, summary: '', note: '对话还很短，不用压缩' }
+  }
+  const transcript = talk
+    .map((m) => `${m.role === 'user' ? '他' : '陪练'}：${m.text}${m.scenario ? `\n[场景脚本]\n${m.scenario}` : ''}`)
+    .join('\n\n')
+  const r = await chat({
+    task: 'handwrite_compress', role: 'strong', endpointId: String(endpointId ?? '').trim() || undefined,
+    refType: 'handwrite', refId: id,
+    system: COMPRESS_SYSTEM,
+    user: transcript,
+    maxTokens: 900, timeoutMs: 120000, reasoningEffort: 'none'
+  })
+  const summary = String(r.text ?? '').trim()
+  if (!summary) throw new Error('模型没返回摘要，稍后再试')
+  // 重写消息表：开场白 + 摘要。代码、状态卡、断点都不动
+  exec('DELETE FROM handwrite_msg WHERE handwrite_id=?', [id])
+  ensureSession(profile)
+  insertMsg(profile.id, 'coach', `【历史摘要】\n\n${summary}`, null, null, null)
+  return { ok: true, summary }
+}
+
+/**
+ * 渲染模型给的 archify 图形。自动修复那一轮走这道题存的端点（和对话同一来源），
+ * 修复调用失败就按原错误回落成代码块——图形不能挡对话。
+ */
+export async function archifyRender(
+  id: string, type: 'workflow' | 'sequence', rawJson: string, endpointId?: string
+): Promise<ArchifyResult> {
+  return archifyRenderSvc(id, type, rawJson, async (schemaError, json) => {
+    const r = await chat({
+      task: 'handwrite_archify_repair', role: 'strong', endpointId: String(endpointId ?? '').trim() || undefined,
+      refType: 'handwrite', refId: id,
+      system: REPAIR_SYSTEM,
+      user: `校验错误：\n${schemaError}\n\n原 JSON：\n${json}`,
+      maxTokens: 1600, timeoutMs: 90000, reasoningEffort: 'none'
+    })
+    return String(r.text ?? '')
+  })
 }

@@ -250,7 +250,7 @@ function systemPrompt(p: CoachProfile): string {
 4. 不要自称 AI、助手、教练、老师，也别提「我在看你的代码」。
 5. 反问最多一个，也可以不问。他问什么就答什么，别每次都往回带。
 6. 场景脚本不是每轮都要给，需要让他当场看结果时才给。
-7. 输出用简体中文 markdown：行内代码用 \`x\` 包起来，专有名词可用 **加粗**。列表偶尔可以，但一项一行、最多三项，别写成提纲。
+7. 输出一律用简体中文 markdown（对话区会渲染）：标识符/API/命令用 \`x\` 包起来，专有名词可用 **加粗**。要分步讲就用列表（一项一行、最多三项），要对比就用小表格（两三列），讲结构可以给一行 \`###\` 小标题——但正文短句的规矩不变，markdown 是排版，不是话多。
 
 硬性规矩（比说话方式更要紧）：
 1. 绝对不要给他实现。不写函数体、不给完整解法、不用「大概像这样」变相贴代码。
@@ -273,6 +273,39 @@ function systemPrompt(p: CoachProfile): string {
 1. 只用 rect / circle / text / line / path + arrow 标记，深色底适配：背景透明，线与文字用 #8ab4ff 和 #e8eaed，强调用 #f28b82。
 2. 一个 svg 最多 12 个元素，文字用中文，宽不超 520 高不超 220，viewBox 一定要写。
 3. 不是每轮都画：只有概念里确实有结构或先后关系才画。示意图讲概念，不是实现——不许在图里写代码。
+
+【交互图形（流程/时序要能探索时用，比 svg 示意图表现力强得多）】
+系统会把 \`\`\`archify-workflow 或 \`\`\`archify-sequence 代码块里的 JSON 渲染成可交互的网页图形。字段名严格照写、别加多余字段（多一个字段整个图形就渲染失败）。只讲概念时用 svg 示意图；流程有分支/参与者超过三个/他明确要「能点的图」时才用这个。
+
+\`\`\`archify-workflow（流程图，泳道 + 步骤）：
+{
+  "schema_version": 1,
+  "diagram_type": "workflow",
+  "meta": { "title": "流程标题" },
+  "lanes": [ { "id": "lane1", "label": "主流程" } ],
+  "nodes": [
+    { "id": "n1", "lane": "lane1", "col": 0, "type": "backend", "label": "拷贝第一层" },
+    { "id": "n2", "lane": "lane1", "col": 1, "type": "backend", "label": "判断: 内层还是对象?" }
+  ],
+  "edges": [ { "from": "n1", "to": "n2", "label": "然后" } ]
+}
+node 的 type 只能是：frontend / backend / database / cloud / security / messagebus / external。col 0～5（步骤顺序）。edges 的 label 写「什么条件下走这条」。label 要短（十字以内），太长会把盒子撑爆、相邻步骤挤在一起导致渲染失败。
+
+\`\`\`archify-sequence（时序图，参与者之间传消息）：
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": { "title": "时序标题" },
+  "participants": [
+    { "id": "p1", "type": "frontend", "label": "他的代码" },
+    { "id": "p2", "type": "backend", "label": "JS 引擎" }
+  ],
+  "messages": [
+    { "from": "p1", "to": "p2", "y": 200, "label": "调用 deepClone(src)" },
+    { "from": "p2", "to": "p1", "y": 260, "label": "返回副本", "variant": "return" }
+  ]
+}
+participant 至少 2 个。messages 的 y 必须 ≥160 且从上到下递增（一行比一行大）。variant 只在返回/强调/安全时写。
 
 【例子，照这个长度和口气说话】
 他：不会写，从哪下手
@@ -375,7 +408,7 @@ export async function translateReasoning(reasoning: string, endpointId?: string)
  * 第二遍仍违规才裁掉代码块——因为裁掉会伤到正文，能重写就别裁。
  * 本地小模型一次通过率大概五五开，所以第二遍不是浪费，是必要的兜底。
  */
-export async function coachAnswer(input: CoachAskInput, sink?: CoachDeltaSink): Promise<CoachAnswer & { endpointId: string; tokens: number; fallbackFrom?: string; fallbackNote?: string }> {
+export async function coachAnswer(input: CoachAskInput, sink?: CoachDeltaSink): Promise<CoachAnswer & { endpointId: string; tokens: number; inTokens?: number; cachedTokens?: number; fallbackFrom?: string; fallbackNote?: string }> {
   const entries = entryNames(input.profile)
   const system = systemPrompt(input.profile)
   const user = userPrompt(input)
@@ -423,6 +456,8 @@ export async function coachAnswer(input: CoachAskInput, sink?: CoachDeltaSink): 
   let model = first.model
   let ms = first.ms
   let tokens = first.outTokens
+  let inTokens = first.inTokens
+  let cachedTokens = first.cachedTokens ?? 0
   // 预算被截断（length）：思考或正文可能说到一半。补救重答成功则按重答版算
   let truncated = first.finishReason === 'length'
   // 哪一版是兜底端点给的，就按那一版提示用户（重试那版通常也是同一个兜底端点）
@@ -458,6 +493,8 @@ export async function coachAnswer(input: CoachAskInput, sink?: CoachDeltaSink): 
     model = retry.model
     ms += retry.ms
     tokens += retry.outTokens
+    inTokens = retry.inTokens
+    cachedTokens = retry.cachedTokens ?? 0
     truncated = retry.finishReason === 'length'
     if (retry.fallbackFrom) { fallbackFrom = retry.fallbackFrom; fallbackNote = retry.fallbackNote }
     // 重试版实际走的端点才是这一轮真正的答案来源
@@ -482,6 +519,8 @@ export async function coachAnswer(input: CoachAskInput, sink?: CoachDeltaSink): 
     fallbackFrom,
     fallbackNote,
     tokens,
+    inTokens,
+    cachedTokens,
     truncated
   }
 }

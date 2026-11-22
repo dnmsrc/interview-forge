@@ -32,14 +32,42 @@ const coachMd = new MarkdownIt({
 const baseFence = coachMd.renderer.rules.fence
 coachMd.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const t = tokens[idx]
-  if ((t.info || '').trim().toLowerCase() === 'svg') {
+  const info = (t.info || '').trim().toLowerCase()
+  if (info === 'svg') {
     const svg = t.content
     if (looksSafeSvg(svg)) {
       return `<img class="coach-svg" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}" alt="示意图" loading="lazy" />`
     }
     // 不像合法 svg（截断、写了别的标签）就按代码块原样展示，别把坏图塞给用户
   }
+  // archify 交互图形：先渲染成占位槽（带 base64 的 JSON），组件挂载后异步调主进程
+  // 渲染，成功换成 iframe。渲染是慢操作（可能带一次模型自动修复），不能阻塞 md 渲染。
+  if (info.startsWith('archify-')) {
+    const type = info.slice('archify-'.length)
+    if (type === 'workflow' || type === 'sequence') {
+      const b64 = b64Utf8(t.content)
+      return `<div class="archify-slot" data-atype="${type}" data-json="${b64}" data-done="">`
+        + `<div class="archify-head"><span>交互图形 · ${type === 'workflow' ? '流程图' : '时序图'}</span></div>`
+        + `<div class="archify-body">图形生成中…</div></div>`
+    }
+  }
   return baseFence ? baseFence(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)
+}
+
+/** utf-8 安全的 base64（属性里存 JSON 用；直接 b64 会把中文变 latin1 乱码）。分块转换，大 JSON 不炸栈 */
+function b64Utf8(s: string): string {
+  const bytes = new TextEncoder().encode(s)
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  }
+  return btoa(bin)
+}
+
+/** b64Utf8 的逆操作：组件扫描占位槽时还原 JSON */
+export function unb64Utf8(b64: string): string {
+  const bin = atob(b64)
+  return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)))
 }
 
 export function renderCoachMd(s: unknown): string {

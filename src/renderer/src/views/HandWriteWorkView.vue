@@ -21,7 +21,7 @@ import CodeEditor from '../components/CodeEditor.vue'
 import Icon from '../components/Icon.vue'
 import { toast } from '../lib/ui'
 import { ipc } from '../lib/ipc'
-import { renderCoachMd } from '../lib/coach-md'
+import { renderCoachMd, unb64Utf8 } from '../lib/coach-md'
 import { diagnoseSyntax } from '@shared/code-diagnose.mjs'
 import type { CoachDeltaEvent, CoachMsg, CoachRun, CoachSession, CoachState, DebugState } from '@shared/api'
 import type { EndpointConfig } from '@shared/types'
@@ -101,6 +101,164 @@ function toggleThinkLang(m: CoachMsg) {
   thinkLang[String(m.id)] = thinkLang[String(m.id)] === 'raw' ? 'zh' : 'raw'
 }
 
+/* ---------------- 复制 / 删除 / 清空 / 压缩 ---------------- */
+
+/** 复制消息原文（markdown 源码）：对话区虽然可选中，按钮更省事 */
+async function copyMsg(m: CoachMsg) {
+  try {
+    await navigator.clipboard.writeText(m.text)
+    toast.ok('已复制 markdown 原文')
+  } catch (e: unknown) {
+    toast.err(`复制失败：${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+/**
+ * 删除单条消息。上下文每轮从库里现读，删掉的自然不计入——
+ * 界面和库里同时删，不需要刷新整页。
+ */
+async function delMsg(m: CoachMsg) {
+  if (m.id === STREAM_ID) return
+  try {
+    await ipc.handwrite.coachDeleteMsg(id.value, m.id)
+    msgs.value = msgs.value.filter((x) => x.id !== m.id)
+    toast.ok('已删除，这轮不再计入上下文')
+  } catch (e: unknown) {
+    toast.err(`删除失败：${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+/** 只清对话（代码/状态/断点保留）。两段式确认，和「从头再来」同一套手感 */
+const clearArm = ref(false)
+async function clearMsgs() {
+  if (!clearArm.value) {
+    clearArm.value = true
+    setTimeout(() => { clearArm.value = false }, 4000)
+    return
+  }
+  clearArm.value = false
+  try {
+    await ipc.handwrite.coachClearMsgs(id.value)
+    await load()
+    toast.ok('对话已清空，代码还在')
+  } catch (e: unknown) {
+    toast.err(`清空失败：${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+/** 压缩上下文：全部历史 → 一次模型摘要。之后对话只带摘要 + 新轮次 */
+const compressing = ref(false)
+const compressArm = ref(false)
+async function compressMsgs() {
+  if (!compressArm.value) {
+    compressArm.value = true
+    setTimeout(() => { compressArm.value = false }, 4000)
+    return
+  }
+  compressArm.value = false
+  compressing.value = true
+  try {
+    const r = await ipc.handwrite.coachCompress(id.value, selectedEndpointId.value || undefined)
+    await load()
+    toast.ok(r.note ?? `已压缩成 ${r.summary.length} 字摘要，上下文轻了`)
+  } catch (e: unknown) {
+    toast.err(`压缩失败：${e instanceof Error ? e.message : String(e)}`)
+  } finally {
+    compressing.value = false
+  }
+}
+
+/* ---------------- 统计栏（轮数 / 上下文 / 速度 / 缓存） ---------------- */
+
+/** 最近一轮的记账（来自 usage；流式没回 usage 的项显示为空） */
+const lastStats = ref<{ inTok: number; outTok: number; cached: number; ms: number; model: string } | null>(null)
+/** 会喂给模型的最近对话量：口径与 gateway 一致（中文 ~3 字符/token），按最近 6 轮 + 场景脚本算 */
+const ctxTokens = computed(() => {
+  const win = msgs.value.filter((m) => m.id !== STREAM_ID).slice(-6)
+  const chars = win.reduce((n, m) => n + m.text.length + (m.scenario?.length ?? 0), 0)
+  return Math.ceil(chars / 3)
+})
+/** 对话轮数 = 他发过多少条消息 */
+const rounds = computed(() => msgs.value.filter((m) => m.role === 'user').length)
+/** 本轮输出速度：outTokens / ms。流式没回 usage 时算不出，显示为空 */
+const tokPerSec = computed(() => {
+  const s = lastStats.value
+  if (!s?.ms || !s.outTok) return null
+  return (s.outTok / (s.ms / 1000)).toFixed(1)
+})
+const cacheHit = computed(() => {
+  const s = lastStats.value
+  if (!s || s.cached <= 0 || s.inTok <= 0) return null
+  return Math.min(100, Math.round((s.cached / s.inTok) * 100))
+})
+
+/* ---------------- archify 交互图形：占位槽 → 主进程渲染 → iframe ---------------- */
+
+/** 渲染结果按 JSON 内容缓存：同一段图（流式重渲染、翻旧消息）不再重复调引擎 */
+const archifyResults = reactive<Record<string, { html?: string; error?: string; file?: string; note?: string }>>({})
+const archifyPending = new Set<string>()
+
+function archifyKey(slot: Element): string {
+  return `${slot.getAttribute('data-atype')}|${slot.getAttribute('data-json')?.slice(0, 96) ?? ''}|${slot.getAttribute('data-json')?.length ?? 0}`
+}
+
+/** 扫占位槽：流式那条（data-stream）跳过——半截 JSON 渲染必然失败，还白花一次修复调用 */
+function scanArchify() {
+  for (const slot of Array.from(document.querySelectorAll('.archify-slot[data-done=""]'))) {
+    if (slot.closest('[data-stream]')) continue
+    slot.setAttribute('data-done', '1')
+    const k = archifyKey(slot)
+    const r = archifyResults[k]
+    if (r) { fillArchify(slot, r); continue }
+    if (archifyPending.has(k)) continue
+    archifyPending.add(k)
+    const type = (slot.getAttribute('data-atype') === 'sequence' ? 'sequence' : 'workflow') as 'workflow' | 'sequence'
+    const json = unb64Utf8(slot.getAttribute('data-json') ?? '')
+    void ipc.handwrite.archifyRender(id.value, type, json, selectedEndpointId.value || undefined)
+      .then((res) => {
+        archifyResults[k] = res.ok ? { html: res.html, file: res.file, note: res.note } : { error: res.note ?? '渲染失败' }
+      })
+      .catch((e: unknown) => { archifyResults[k] = { error: e instanceof Error ? e.message : String(e) } })
+      .finally(() => { archifyPending.delete(k); void nextTick(scanArchify) })
+  }
+}
+
+/** 把结果填进占位槽：成功换 iframe，失败回落成代码块 + 一行原因 */
+function fillArchify(slot: Element, r: { html?: string; error?: string; file?: string; note?: string }) {
+  const body = slot.querySelector('.archify-body')
+  if (!body) return
+  if (r.html) {
+    const frame = document.createElement('iframe')
+    frame.className = 'archify-frame'
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin')
+    frame.srcdoc = r.html
+    body.replaceChildren(frame)
+    const head = slot.querySelector('.archify-head')
+    if (head && r.file) {
+      const open = document.createElement('button')
+      open.type = 'button'
+      open.className = 'archify-open'
+      open.textContent = '新窗口打开'
+      open.addEventListener('click', () => { void ipc.app.openExternal(r.file!) })
+      head.appendChild(open)
+    }
+    return
+  }
+  // 失败回落：图渲染不出来就把原 JSON 原样摆回来，别让内容凭空消失
+  const err = document.createElement('div')
+  err.className = 'archify-err'
+  err.textContent = r.note ?? r.error ?? '渲染失败'
+  const pre = document.createElement('pre')
+  pre.className = 'archify-fallback'
+  try { pre.textContent = unb64Utf8(slot.getAttribute('data-json') ?? '') } catch { pre.textContent = '(JSON 读取失败)' }
+  body.replaceChildren(err, pre)
+}
+
+/** 消息渲染完（新消息、流式推进、删除）都扫一遍；data-stream 挡住流式那条 */
+watch(() => `${msgs.value.length}|${msgs.value.at(-1)?.text.length ?? 0}|${msgs.value.at(-1)?.scenario?.length ?? 0}`, () => {
+  void nextTick(scanArchify)
+})
+
 /** 教练 markdown 里的外链：Electron 里导航会整窗跳走，一律交给系统浏览器 */
 function onMdClick(e: MouseEvent) {
   const a = (e.target as HTMLElement).closest?.('a')
@@ -166,8 +324,9 @@ const activeLine = computed(() => (dbg.value?.paused && dbg.value.file === 'user
 const dbgStatus = computed(() => {
   const d = dbg.value
   if (!d) return ''
-  if (d.reason === 'start') return `停在第一步（第 ${d.line} 行）`
+  // 场景脚本的行先说：断点/第一步落到场景脚本里时，「第 N 行」指的是脚本那一段
   if (d.file === 'driver') return `停在场景脚本第 ${d.line} 行`
+  if (d.reason === 'start') return `停在第一步（第 ${d.line} 行）`
   if (d.reason === 'breakpoint') return `命中断点 · 第 ${d.line} 行`
   if (d.reason === 'step') return `第 ${d.line} 行${d.fn && d.fn !== '顶层代码' ? ` · ${d.fn}` : ''}`
   if (d.reason === 'exception') return '抛错停在这里'
@@ -396,7 +555,12 @@ async function ask(text?: string) {
     const i = msgs.value.findIndex((m) => m.id === STREAM_ID)
     if (i >= 0) msgs.value.splice(i, 1, r.msg)
     else msgs.value.push(r.msg)
+    // 用户那条占位消息换成库里的真 id：删除消息要按真 id 删，负 id 匹配不到库里的行
+    const u = msgs.value.find((m) => m.role === 'user' && m.text === q && m.id < 0)
+    if (u && r.userMsgId) u.id = r.userMsgId
     state.value = r.state
+    // 记账：这一轮的 token / 速度 / 缓存命中，统计栏显示用
+    lastStats.value = { inTok: r.inTokens ?? 0, outTok: r.outTokens ?? 0, cached: r.cachedTokens ?? 0, ms: r.ms, model: r.model }
     // 这次是兜底端点回的：得让用户知道，不然他会以为主力模型突然变笨了
     fallbackNote.value = r.fallbackNote ?? ''
     if (r.fallbackNote) toast.info(r.fallbackNote)
@@ -756,6 +920,19 @@ onBeforeUnmount(() => {
             <span>{{ modelLabel }}</span>
           </div>
           <span class="grow" />
+          <!-- 清空/压缩只动对话，不动代码；都是两段式确认，防手滑 -->
+          <button
+            v-if="msgs.length > 1" type="button"
+            class="model-pick" :class="{ arm: compressArm }" :disabled="compressing"
+            title="把全部历史压成一段摘要，之后对话只带摘要 + 新轮次"
+            @click="compressMsgs"
+          >{{ compressArm ? '再点一次确认' : (compressing ? '压缩中…' : '压缩对话') }}</button>
+          <button
+            v-if="msgs.length > 1" type="button"
+            class="model-pick" :class="{ arm: clearArm }"
+            title="只清对话（代码、状态卡、断点都保留）"
+            @click="clearMsgs"
+          >{{ clearArm ? '再点一次确认' : '清空对话' }}</button>
           <!-- 每道题各记各的：换了只影响这一题，不连带别的题 -->
           <n-popselect :value="selectedEndpointId" :options="modelOptions" trigger="click" size="small" @update:value="chooseModel">
             <button type="button" class="model-pick" title="这道对话用哪个模型（只影响这一题）">
@@ -772,9 +949,9 @@ onBeforeUnmount(() => {
         </div>
 
         <div ref="scrollEl" class="msgs" @click="onMdClick">
-          <div v-for="m in msgs" :key="m.id" class="msg" :class="m.role">
+          <div v-for="m in msgs" :key="m.id" class="msg" :class="m.role" :data-stream="m.id === STREAM_ID ? '1' : undefined">
             <div class="bubble">
-              <!-- 教练的话是 markdown：加粗/列表/行内代码/代码块/示意图都在这里渲染 -->
+              <!-- 教练的话是 markdown：加粗/列表/表格/代码块/示意图/交互图形都在这里渲染 -->
               <div v-if="m.role === 'coach'" class="md-body" v-html="renderCoachMd(m.text)" />
               <template v-else>
                 <template v-for="(p, i) in partsOf(m.text)" :key="i">
@@ -784,6 +961,12 @@ onBeforeUnmount(() => {
               </template>
               <!-- 流式生成中的光标：有字跟着字闪，没字单独闪（说明在思考） -->
               <span v-if="m.id === STREAM_ID" class="caret" aria-hidden="true" />
+            </div>
+
+            <!-- 每条消息的操作：悬停才出现。复制拿 markdown 原文；删除的不计上下文 -->
+            <div v-if="m.id !== STREAM_ID" class="msg-acts">
+              <button type="button" class="msg-act" title="复制这条的 markdown 原文" @click="copyMsg(m)">复制</button>
+              <button type="button" class="msg-act danger" title="删除这条（之后的对话不再把它算进上下文）" @click="delMsg(m)">删除</button>
             </div>
 
             <!-- 思考过程：流式生成时强制展开（就是要看着它想），平时默认折叠、点开才占地方。
@@ -837,6 +1020,18 @@ onBeforeUnmount(() => {
           <div v-if="asking" class="typing">
             <span class="dots"><i /><i /><i /></span> 正在看你的代码…
           </div>
+        </div>
+
+        <!-- 统计栏：轮数 / 上下文量级 / 本轮 token / 速度 / 缓存命中。没数据的项目自动不出现 -->
+        <div class="coach-stats">
+          <span class="cs-item" title="你发过多少条消息">{{ rounds }} 轮</span>
+          <span class="cs-item" title="会喂给模型的最近对话（含状态卡口径估算）">上下文 ~{{ ctxTokens }} tok</span>
+          <template v-if="lastStats">
+            <span class="cs-item" title="最近一轮：模型名 · 耗时">{{ lastStats.model }} · {{ lastStats.ms }}ms</span>
+            <span v-if="lastStats.outTok" class="cs-item" title="最近一轮输出 token（思考 + 正文）">↑{{ lastStats.outTok }} tok</span>
+            <span v-if="tokPerSec" class="cs-item" title="最近一轮输出速度">{{ tokPerSec }} tok/s</span>
+            <span v-if="cacheHit !== null" class="cs-item ok" title="提示词缓存命中的输入 token 占比">缓存命中 {{ cacheHit }}%</span>
+          </template>
         </div>
 
         <div class="composer">
@@ -972,6 +1167,9 @@ onBeforeUnmount(() => {
 }
 .model-pick:hover { border-color: var(--accent); color: var(--text); background: var(--surface-2) }
 .model-pick:focus-visible { box-shadow: var(--ring-soft) }
+/* 两段式确认态：第二次点才执行，颜色提示「这一次会真的动手」 */
+.model-pick.arm { color: var(--bad); border-color: color-mix(in oklab, var(--bad) 35%, var(--border)) }
+.model-pick:disabled { opacity: .55; cursor: default }
 /* 降级提示条：用警示色但压得很淡，它不是错误，只是「换人了」 */
 .fb-tip {
   flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
@@ -1020,28 +1218,43 @@ onBeforeUnmount(() => {
   font-size: 10.5px; padding: 0 2px; text-decoration: underline dotted;
 }
 
-/* ---------- 教练 markdown 排版 ---------- */
+/* ---------- 教练 markdown 排版 ----------
+   v-html 注入的内容不带 scoped 的 data-v 属性，所以子元素选择器必须用 :deep()，
+   否则全部不生效（实测：表格边框/底纹全丢了）。 */
 .md-body { min-width: 0 }
-.md-body p { margin: 0 0 6px }
-.md-body p:last-child { margin-bottom: 0 }
-.md-body ul, .md-body ol { margin: 4px 0; padding-left: 18px }
-.md-body li { margin: 2px 0 }
-.md-body code {
+.md-body :deep(p) { margin: 0 0 6px }
+.md-body :deep(p:last-child) { margin-bottom: 0 }
+.md-body :deep(ul), .md-body :deep(ol) { margin: 4px 0; padding-left: 18px }
+.md-body :deep(li) { margin: 2px 0 }
+.md-body :deep(code) {
   font-family: var(--mono); font-size: 11.5px; padding: 1px 5px;
   border-radius: var(--r-sm); background: var(--surface-3); border: 1px solid var(--border);
 }
-.md-body pre.coach-code {
+.md-body :deep(pre.coach-code) {
   margin: 6px 0; padding: 8px 10px; overflow: auto;
   background: var(--surface-3); border: 1px solid var(--border); border-radius: var(--r-sm);
 }
-.md-body pre.coach-code code { background: none; border: 0; padding: 0; font-size: 11.5px; white-space: pre }
-.md-body a { color: var(--accent); text-decoration: underline }
-.md-body strong { color: var(--text); font-weight: 650 }
-.md-body blockquote { margin: 6px 0; padding: 2px 10px; border-left: 2px solid var(--border); color: var(--text-dim) }
-.md-body img { max-width: 100%; border-radius: var(--r-sm) }
+.md-body :deep(pre.coach-code code) { background: none; border: 0; padding: 0; font-size: 11.5px; white-space: pre }
+.md-body :deep(a) { color: var(--accent); text-decoration: underline }
+.md-body :deep(strong) { color: var(--text); font-weight: 650 }
+.md-body :deep(blockquote) { margin: 6px 0; padding: 2px 10px; border-left: 2px solid var(--border); color: var(--text-dim) }
+.md-body :deep(img) { max-width: 100%; border-radius: var(--r-sm) }
+/* 小标题：对话里的结构分节，比正文重一点但不喧宾夺主 */
+.md-body :deep(h1), .md-body :deep(h2), .md-body :deep(h3), .md-body :deep(h4) {
+  margin: 10px 0 4px; font-size: 13px; font-weight: 650; color: var(--text); letter-spacing: -.01em;
+}
+.md-body :deep(h1:first-child), .md-body :deep(h2:first-child), .md-body :deep(h3:first-child), .md-body :deep(h4:first-child) { margin-top: 0 }
+/* 表格：对比/清单用。细边框 + 斑马纹，深浅主题都靠 color-mix 适配 */
+.md-body :deep(table) { margin: 8px 0; border-collapse: collapse; font-size: 12px; max-width: 100%; display: block; overflow-x: auto }
+.md-body :deep(th), .md-body :deep(td) {
+  padding: 4px 10px; border: 1px solid var(--border); text-align: left; white-space: nowrap;
+}
+.md-body :deep(th) { background: var(--surface-2); font-weight: 650; color: var(--text-dim) }
+.md-body :deep(tbody tr:nth-child(2n)) { background: color-mix(in oklab, var(--surface-2) 45%, transparent) }
+.md-body :deep(hr) { margin: 8px 0; border: 0; border-top: 1px solid var(--border) }
 /* bot 画的示意图：占据气泡全部宽度但封顶。底色固定深色——提示词让模型按深底配色
    （浅蓝线 + 浅灰字），浅色主题下若跟 surface 变量走，浅字会看不见 */
-.md-body img.coach-svg { display: block; margin: 6px auto; width: 100%; max-width: 520px; height: auto; background: #20242e; border: 1px solid var(--border) }
+.md-body :deep(img.coach-svg) { display: block; margin: 6px auto; width: 100%; max-width: 520px; height: auto; background: #20242e; border: 1px solid var(--border) }
 
 /* 流式光标：跟着最后一块内容闪 */
 .caret {
@@ -1068,6 +1281,46 @@ onBeforeUnmount(() => {
 @keyframes blink { 0%, 60%, 100% { opacity: .25 } 30% { opacity: 1 } }
 
 .composer { flex: 0 0 auto; display: flex; gap: var(--sp-2); align-items: flex-end; padding: 8px 10px; border-top: 1px solid var(--border); background: var(--surface-2) }
+
+/* ---------- 统计栏：像状态条一样贴在输入框上沿，没数据的项自动消失 ---------- */
+.coach-stats {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 14px;
+  padding: 4px 12px; border-top: 1px solid var(--border);
+  font-size: 11px; color: var(--text-faint); background: var(--surface-2);
+}
+.cs-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap }
+.cs-item.ok { color: color-mix(in oklab, var(--ok, #34a853) 70%, var(--text-dim)) }
+
+/* ---------- 消息操作（复制/删除）：悬停出现，流式那条没有 ---------- */
+.msg { position: relative }
+.msg-acts {
+  display: none; gap: 2px; margin-top: -2px; padding: 0 2px;
+}
+.msg:hover .msg-acts { display: inline-flex }
+.msg-act {
+  border: 0; background: none; padding: 2px 6px; border-radius: var(--r-sm, 6px);
+  font-size: 10.5px; color: var(--text-faint); cursor: pointer;
+}
+.msg-act:hover { background: var(--surface-2); color: var(--text-dim) }
+.msg-act.danger:hover { color: var(--bad) }
+/* 正文可选：思考区、时间戳这些不需要选的保持默认 */
+.msg .bubble, .msg .msg-acts { user-select: text }
+
+/* ---------- archify 交互图形 ---------- */
+.archify-slot { margin: 8px 0; border: 1px solid var(--border); border-radius: var(--r-sm, 8px); overflow: hidden; background: var(--surface-2) }
+.archify-head {
+  display: flex; align-items: center; gap: 8px; padding: 4px 10px;
+  font-size: 11px; color: var(--text-dim); border-bottom: 1px solid var(--border);
+}
+.archify-open {
+  margin-left: auto; border: 1px solid var(--border); background: var(--surface);
+  border-radius: var(--r-sm, 6px); padding: 1px 8px; font-size: 10.5px; color: var(--text-dim); cursor: pointer;
+}
+.archify-open:hover { color: var(--text); border-color: var(--text-faint) }
+.archify-body { padding: 6px }
+.archify-frame { display: block; width: 100%; height: 420px; border: 0; background: transparent; border-radius: 6px }
+.archify-err { padding: 6px 4px; font-size: 11.5px; color: var(--bad) }
+.archify-fallback { margin: 0; padding: 8px; font-size: 11px; white-space: pre-wrap; max-height: 260px; overflow: auto }
 .composer textarea {
   flex: 1 1 auto; min-width: 0; resize: none; padding: 7px 9px; font-family: var(--font);
   font-size: 12.5px; line-height: 1.5; border-radius: var(--r-md); background: var(--surface);

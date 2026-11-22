@@ -271,6 +271,18 @@ export interface CoachMsg {
   at: string
 }
 
+/** archify 交互图形的渲染结果。html 是自包含网页原文，file 是磁盘路径（可能为空） */
+export interface ArchifyResult {
+  ok: boolean
+  type: 'workflow' | 'sequence'
+  /** 渲染出的自包含 HTML 原文（iframe srcdoc 内嵌用）；失败时为空 */
+  html?: string
+  /** 产出的磁盘文件绝对路径；「新窗口打开」用 */
+  file?: string
+  /** 一句话结果说明（自动修复过/校验失败原因） */
+  note?: string
+}
+
 /**
  * 进展状态卡。它是对早期对话的压缩替身：
  * 上下文只带「状态卡 + 最近几轮」，对话再长，喂给模型的长度也基本不变。
@@ -315,12 +327,20 @@ export interface CoachDeltaEvent {
 /** 问一次教练的结果。msg 是教练这条（含场景与自动运行结果） */
 export interface CoachAskResult {
   msg: CoachMsg
+  /** 用户这条消息在库里的真 id：渲染层先用自造负 id 占位，落库后替换（删除要用真 id） */
+  userMsgId?: number
   run: CoachRun | null
   state: CoachState
   /** 'leak' = 它又贴了实现，被拦下来了；前端给一行灰字说明，不打断对话 */
   guard: 'leak' | null
   model: string
   ms: number
+  /** 这一轮的输入 token（提示词 + 上下文的量级，来自 usage 或字符估算） */
+  inTokens?: number
+  /** 这一轮思考 + 正文花了多少输出 token */
+  outTokens?: number
+  /** 命中提示词缓存的 token 数（端点上报才有；没有就是 0/未知） */
+  cachedTokens?: number
   /** 这一条实际是哪个端点回的 */
   endpointId?: string
   /** 有值说明这是降级来的：原本该走的端点没连上 */
@@ -722,7 +742,7 @@ export const API_METHODS: Record<string, string[]> = {
   settings: ['all', 'get', 'set'],
   game: ['overview', 'badges', 'events', 'drainEvents', 'bosses', 'chapters', 'reportExplorer'],
   project: ['list', 'detail', 'run', 'saveDraft', 'resetLevel', 'revertLevel', 'stepAnswer', 'diagnose', 'resetAll', 'coverage'],
-  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachModel', 'coachReset', 'debugStart', 'debugStep', 'debugStop'],
+  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachModel', 'coachReset', 'coachDeleteMsg', 'coachClearMsgs', 'coachCompress', 'archifyRender', 'debugStart', 'debugStep', 'debugStop'],
   progress: ['summary', 'resetAll']
 }
 
@@ -967,6 +987,18 @@ export interface ForgeApi {
     coachModel(id: string, endpointId: string | null): Promise<{ ok: boolean; endpointId: string | null }>
     /** 清空这道题的全部记录（代码回到空壳、对话清空）。不可撤销 */
     coachReset(id: string): Promise<{ ok: boolean }>
+    /** 删除单条对话消息。删掉的不计上下文（上下文每轮从库里现读） */
+    coachDeleteMsg(id: string, msgId: number): Promise<{ ok: boolean }>
+    /** 只清对话（代码、状态卡、断点都保留），回到开场白。与 coachReset 不同：不清代码 */
+    coachClearMsgs(id: string): Promise<{ ok: boolean }>
+    /** 压缩上下文：把全部历史交给模型做一次摘要，之后对话只带摘要 + 新轮次 */
+    coachCompress(id: string, endpointId?: string): Promise<{ ok: boolean; summary: string; note?: string }>
+    /**
+     * 把模型输出的 archify JSON 渲染成交互图形网页。
+     * 主进程负责：补齐应用侧字段 → 校验 → 不合法时自动让模型修一轮 → 产出 HTML。
+     * 返回 html 原文（对话里用 iframe srcdoc 内嵌）与文件路径（新窗口打开用）。
+     */
+    archifyRender(id: string, type: 'workflow' | 'sequence', json: string): Promise<ArchifyResult>
 
     /**
      * 开始调试。没设断点时停在第一行（从头单步）；设了断点就先停在第一个命中的断点上。

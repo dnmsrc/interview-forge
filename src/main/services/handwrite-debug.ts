@@ -314,7 +314,15 @@ function exceptionOf(p: PauseParams): NonNullable<DebugState['error']> {
 async function stateFromPause(s: Sess, p: PauseParams): Promise<DebugState> {
   const callFrames: any[] = p?.callFrames ?? []
   const top = callFrames[0]
-  const at = top ? mapLine(s, Number(top.location?.lineNumber ?? 0)) : null
+  const line0 = Number(top?.location?.lineNumber ?? 0)
+  // 0 基第 0 行是脚本包装行（window.__forgeRun = function(){），不是用户代码。
+  // step 走到函数结束时会回绕到这一行——语义就是「跑完了」，不能映射成
+  // 「停在第 1 行」，否则界面看起来像单步坏了（实测就是这样骗过所有人的）。
+  if (line0 === 0 && p?.reason !== 'exception') {
+    s.done = true
+    return doneState(s, '代码执行结束——再点单步没有下一行了；要看变量就回到前面某一步')
+  }
+  const at = top ? mapLine(s, line0) : null
   // 页面里预装的 check/same/ok 是「场景脚本的脚手架」，不是他写的代码，不进调用栈
   const visible = callFrames.filter((f: any) => !/^window\.(check|same|ok|notSame|throws)\b/.test(String(f.functionName || '')))
   const frames: DebugFrame[] = visible.slice(0, MAX_FRAMES).map((f: any) => {

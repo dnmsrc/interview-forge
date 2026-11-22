@@ -254,6 +254,16 @@ export const impl = {
       return coachSvc.coachModel(String(id ?? ''), endpointId == null || endpointId === '' ? null : String(endpointId))
     },
     async coachReset(id: string) { return coachSvc.coachReset(String(id ?? '')) },
+    async coachDeleteMsg(id: string, msgId: number) {
+      return coachSvc.coachDeleteMsg(String(id ?? ''), Number(msgId))
+    },
+    async coachClearMsgs(id: string) { return coachSvc.coachClearMsgs(String(id ?? '')) },
+    async coachCompress(id: string, endpointId?: string) {
+      return coachSvc.coachCompress(String(id ?? ''), endpointId ? String(endpointId) : undefined)
+    },
+    async archifyRender(id: string, type: 'workflow' | 'sequence', json: string, endpointId?: string) {
+      return coachSvc.archifyRender(String(id ?? ''), type === 'sequence' ? 'sequence' : 'workflow', String(json ?? ''), endpointId ? String(endpointId) : undefined)
+    },
 
     // 调试（断点 / 单步）：真正接 V8，执行发生在主进程开的隐藏窗口里
     async debugStart(id: string, code: string, driver: string, breakpoints: number[]) {
