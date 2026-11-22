@@ -853,7 +853,7 @@ onBeforeUnmount(() => {
               <div>
                 <b>这里跑的是「场景」，不是你的代码本身</b>
                 <p>
-                  场景是 bot 给的一小段调用：拿具体输入喂你写的 {{ entry }}，把结果和期望摆出来对比。
+                  场景是 bot 给的一小段调用：拿具体输入喂你写出来的入口，把结果和期望摆出来对比。
                   你没有场景时，这里就没东西可跑——去右边问一句就行。
                 </p>
                 <button class="btn" @click="askForScenario">让 Bot 给一个场景</button>

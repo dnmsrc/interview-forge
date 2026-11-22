@@ -252,7 +252,9 @@ export function handwriteCoachProfile(id: string): CoachProfile | null {
     signature: String(c.signature ?? `${entry}()`),
     brief: String(c.brief ?? f.tagline ?? ''),
     goal: String(c.goal ?? ''),
-    start: String(c.start ?? '') || `function ${entry}() {\n  \n}\n`,
+    // start 不再进编辑器：工作台只给空白 + 题目描述，写法完全由用户自己定。
+    // 保留字段只是为了 ensureSession 能把历史遗留的 start 存档识别出来清掉。
+    start: String(c.start ?? ''),
     tags: tagsOf(f)
   }
 }

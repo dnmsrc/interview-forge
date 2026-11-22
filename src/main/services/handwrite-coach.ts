@@ -131,13 +131,19 @@ function opening(profile: CoachProfile): string {
 function ensureSession(profile: CoachProfile): { code: string; driver: string; endpointId: string | null } {
   const row = get<SessionRow>('SELECT * FROM handwrite_session WHERE handwrite_id=?', [profile.id])
   if (row) {
-    // code 为 null 才是「从没保存过」；空串是用户自己清空的，不能拿 start 盖回去
-    return { code: row.code ?? profile.start, driver: row.driver ?? '', endpointId: row.endpoint_id ?? null }
+    // 历史遗留：早期版本会把题库的 start 骨架塞进编辑器。凡和 start 一模一样的存档
+    // 都算「没动过笔」，一次性清成空白；用户真正写出来的代码永远不碰。
+    if (row.code != null && row.code !== '' && row.code === profile.start) {
+      exec('UPDATE handwrite_session SET code=?, updated_at=? WHERE handwrite_id=?', ['', now(), profile.id])
+      row.code = ''
+    }
+    // code 为 null 是「从没保存过」，空串是用户自己清空的——两种都给空白
+    return { code: row.code ?? '', driver: row.driver ?? '', endpointId: row.endpoint_id ?? null }
   }
   exec(`INSERT INTO handwrite_session(handwrite_id, code, driver, state, updated_at) VALUES(?,?,?,?,?)`,
-    [profile.id, profile.start, '', JSON.stringify(emptyState()), now()])
+    [profile.id, '', '', JSON.stringify(emptyState()), now()])
   insertMsg(profile.id, 'coach', opening(profile), null, null, null)
-  return { code: profile.start, driver: '', endpointId: null }
+  return { code: '', driver: '', endpointId: null }
 }
 
 export function coachOpen(id: string): CoachSession | null {
