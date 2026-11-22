@@ -684,8 +684,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="work">
-    <!-- 顶栏：题目 + 接口约定。接口这行不能省——AI 的场景按这个名字调用，
-         用户改了函数名就会满屏 "is not defined"，那时候他不会想到是名字的问题 -->
+    <!-- 顶栏：题目 + 参考接口。这只是题目给的参考形状，不是规格——他写成 class、
+         换名字都行，场景由 bot 按他当前的代码自适应生成 -->
     <header class="whead">
       <button class="icon-btn" title="返回列表" aria-label="返回手写题列表" @click="router.back()">
         <Icon name="arrowLeft" :size="16" />
@@ -694,8 +694,8 @@ onBeforeUnmount(() => {
         <h1>{{ profile?.title ?? '手写代码' }}</h1>
         <p class="wbrief">{{ profile?.brief }}</p>
       </div>
-      <div v-if="profile" class="wsig">
-        <span class="wsig-label">接口约定</span>
+      <div v-if="profile" class="wsig" title="参考形状，不是规格——用你自己的写法，场景会跟着你的代码生成">
+        <span class="wsig-label">参考接口</span>
         <code>{{ profile.signature }}</code>
       </div>
       <span class="grow" />
@@ -868,6 +868,10 @@ onBeforeUnmount(() => {
                 <div class="err-t">{{ run.error.diag?.title ?? run.error.message }}</div>
                 <p v-if="run.error.diag?.reason" class="err-reason">{{ run.error.diag.reason }}</p>
                 <p v-if="run.error.diag?.fix" class="err-fix"><b>怎么改</b> {{ run.error.diag.fix }}</p>
+                <!-- 场景过时（他换了写法）：一键让 bot 按现在的代码重出一段，不用自己想措辞 -->
+                <p v-if="run.error.diag?.adapt" class="err-adapt">
+                  <button type="button" :disabled="asking" @click="ask('按我现在的代码重新出一段场景')">按我的代码重出场景</button>
+                </p>
                 <p v-if="run.error.line" class="err-at">
                   第 {{ run.error.line }} 行
                   <button type="button" @click="jump(run.error!.line!)">跳到这一行</button>
@@ -1118,6 +1122,13 @@ onBeforeUnmount(() => {
 .err-reason { margin: 0; color: var(--text-dim); line-height: 1.6 }
 .err-fix { margin: 0; line-height: 1.6 }
 .err-fix b { color: var(--accent-2); margin-right: 4px }
+.err-adapt { margin: 6px 0 0 }
+.err-adapt button {
+  border: 1px solid var(--accent); background: color-mix(in oklab, var(--accent) 12%, transparent);
+  color: var(--accent); cursor: pointer; border-radius: 6px; padding: 3px 10px; font-size: var(--fs-xs);
+}
+.err-adapt button:hover:not(:disabled) { background: color-mix(in oklab, var(--accent) 22%, transparent) }
+.err-adapt button:disabled { opacity: .55; cursor: default }
 .err-at { margin: 0; font-size: var(--fs-xs); color: var(--text-faint) }
 .err-at button { margin-left: 6px; border: 0; background: none; color: var(--accent); cursor: pointer; font-size: var(--fs-xs); padding: 0; text-decoration: underline }
 .errbox pre { margin: 6px 0 0; white-space: pre-wrap; font-family: var(--mono); font-size: 11.5px; color: var(--text-dim) }

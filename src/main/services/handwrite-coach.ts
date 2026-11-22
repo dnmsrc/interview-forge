@@ -199,22 +199,30 @@ function normalizeError(raw: any, profile: CoachProfile, codeLines: number) {
   const userLine = line && line >= 1 && line <= Math.max(codeLines, 1) ? line : undefined
   const err: {
     name?: string; message: string; stack: string; line?: number
-    diag?: { source: 'code' | 'tests'; kind: 'syntax' | 'runtime'; title: string; reason?: string; fix?: string; line?: number }
+    diag?: { source: 'code' | 'tests'; kind: 'syntax' | 'runtime'; title: string; reason?: string; fix?: string; line?: number; adapt?: boolean }
   } = { name, message, stack: String(raw?.stack ?? ''), line: userLine, diag: raw?.diag ?? null }
 
   const missing = /^(.+?) is not defined$/.exec(message)
   if (missing && name === 'ReferenceError' && !err.diag) {
     const ref = missing[1].trim()
     const isEntry = entryNames(profile).includes(ref)
-    err.diag = {
-      source: 'code', kind: 'runtime',
-      title: isEntry ? `场景要调用 ${ref}，但你的代码里还没有这个函数` : `用到了一个没定义的变量：${ref}`,
-      reason: isEntry
-        ? `场景按题目约定的名字调用 ${ref}，你现在的代码里没有这个名字——可能改了名、被注释掉了，或者还没接上约定。用什么形式实现随你（function、class、const 都行），但最后得能被 ${ref} 这个名字调起来。`
-        : `这行代码里用到的 ${ref} 之前没有声明过，运行到这里就断了。`,
-      fix: isEntry
-        ? `把 ${ref} 补出来，形式由你定；如果是有意换了写法，先回看题目约定的接口。`
-        : `检查拼写；如果它是你想定义的变量，先在前面用 let / const / function 声明。`
+    if (isEntry) {
+      // 他换了写法（比如把工厂函数写成了 class），场景还在调旧名字——这不是他写错，
+      // 是场景过时了。教学上要把这两个方向分开：让他改代码去凑旧场景，等于又回到
+      // 「预设写法」的老路；正确动作是让 bot 按他现在的代码重新出一段场景。
+      err.diag = {
+        source: 'code', kind: 'runtime', adapt: true,
+        title: `场景还在调 ${ref}，你的代码里已经不用这个名字了`,
+        reason: `这段场景是按你之前的代码生成的。你换了写法它没跟上——不是你写错了，用什么形式实现（函数、class、const）都行。`,
+        fix: `让 bot 按你现在的代码重新出一段场景，接着跑。`
+      }
+    } else {
+      err.diag = {
+        source: 'code', kind: 'runtime',
+        title: `用到了一个没定义的变量：${ref}`,
+        reason: `这行代码里用到的 ${ref} 之前没有声明过，运行到这里就断了。`,
+        fix: `检查拼写；如果它是你想定义的变量，先在前面用 let / const / function 声明。`
+      }
     }
   }
 
@@ -278,11 +286,36 @@ async function execScenario(profile: CoachProfile, code: string, driver: string)
     message: c?.message ? String(c.message) : undefined,
     line: Number.isFinite(c?.line) && Number(c.line) >= 1 && Number(c.line) <= codeLines ? Number(c.line) : undefined
   }))
+  let error = r.error ? normalizeError(r.error, profile, codeLines) : null
+  /**
+   * 场景过时检测（用例层）：check() 会把场景里抛的 ReferenceError 吞成一条失败用例，
+   * 错误走不到 normalizeError——所以「场景调的名字他代码里已经没有」只能在这里认。
+   * 他换了写法（工厂函数改成 class、改了名）都不是错，是场景该跟着重出；
+   * 只认参考接口里的名字：他自己代码里的笔误也会走这条路径，不能误标成「场景旧了」。
+   */
+  if (!error) {
+    const stale = cases.find((c: { ok: boolean; message?: string }) => {
+      const m = /^(.+?) is not defined$/.exec(c.message ?? '')
+      return !c.ok && m !== null && entryNames(profile).includes(m[1].trim())
+    })
+    if (stale) {
+      const ref = /^(.+?) is not defined$/.exec(stale.message ?? '')![1].trim()
+      error = {
+        name: 'ReferenceError', message: stale.message!, stack: '',
+        diag: {
+          source: 'code', kind: 'runtime', adapt: true,
+          title: `场景还在调 ${ref}，你的代码里没有这个名字`,
+          reason: '这段场景是按你之前的代码生成的，你换了写法它没跟上——不是你写错了，函数、class、改名字都行。',
+          fix: '让 bot 按你现在的代码重新出一段场景，接着跑。'
+        }
+      }
+    }
+  }
   return {
     driver,
     cases,
     logs: Array.isArray(r.logs) ? r.logs : [],
-    error: r.error ? normalizeError(r.error, profile, codeLines) : null,
+    error,
     ms: Number(r.ms ?? 0)
   }
 }

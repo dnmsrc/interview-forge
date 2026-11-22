@@ -82,13 +82,16 @@ export function splitScenario(raw: string, entries: string[] = []): { text: stri
     }
   }
   if (!scenario) {
-    // 兜底：找所有代码块，取最后一个「调用了入口、没定义入口、而且确实在观察结果」的
+    // 兜底：找所有代码块，取最后一个「调用了他的代码、没定义实现、而且确实在观察结果」的。
+    // 「调用了他的代码」不要求是参考入口——他把工厂函数写成 class 后，场景调的是
+    // new BrowserLoop()，照样得认；再卡入口名，自适应场景就会被整段丢弃。
     const blocks = [...text.matchAll(/```([a-zA-Z0-9]*)\s*\n([\s\S]*?)```/g)]
     for (const b of blocks) {
       const lang = (b[1] || '').toLowerCase()
       if (!['', 'js', 'javascript', 'ts', 'typescript'].includes(lang)) continue
       const body = b[2]
-      if (callsEntry(body, entries) && !definesEntry(body, entries) && observes(body)) {
+      const engages = callsEntry(body, entries) || /[A-Za-z_$][\w$]*\s*\(/.test(body)
+      if (engages && !definesEntry(body, entries) && observes(body)) {
         scenario = body.trim()
         text = text.replace(b[0], '')
       }
@@ -99,17 +102,17 @@ export function splitScenario(raw: string, entries: string[] = []): { text: stri
   return { text, scenario: scenario && scenario.trim() ? scenario.trim() : null }
 }
 
-/** 这段代码里有没有「定义」入口函数 */
+/** 这段代码里有没有「定义」入口函数（含 class——他把工厂写成类时，类定义是实现不是场景） */
 function definesEntry(body: string, entries: string[] = []): boolean {
   const names = entries.length ? entries : []
   // 模式里用 @ 占位，逐个替换成入口函数名；不拼字符串再 new RegExp 的写法里漏转义
   const pick = (pattern: string) => names.some((n) => new RegExp(pattern.replace(/@/g, escapeRe(n))).test(body))
   if (names.length) {
     return pick('function\\s+@\\b') || pick('@\\s*=\\s*function\\b') || pick('@\\s*=\\s*\\(') ||
-      pick('const\\s+@\\s*=') || pick('let\\s+@\\s*=') || pick('var\\s+@\\s*=')
+      pick('const\\s+@\\s*=') || pick('let\\s+@\\s*=') || pick('var\\s+@\\s*=') || pick('class\\s+@\\b')
   }
-  // 不知道入口名时，任何函数定义都算
-  return /\b(function\s+[A-Za-z_$][\w$]*\s*\(|[A-Za-z_$][\w$]*\s*=\s*function)/.test(body)
+  // 不知道入口名时，任何函数/类定义都算
+  return /\b(function\s+[A-Za-z_$][\w$]*\s*\(|[A-Za-z_$][\w$]*\s*=\s*function|class\s+[A-Za-z_$][\w$]*)/.test(body)
 }
 
 function callsEntry(body: string, entries: string[] = []): boolean {
@@ -132,7 +135,10 @@ function observes(body: string): boolean {
 function usableScenario(s: string, entries: string[]): boolean {
   if (!s.trim()) return false
   if (s.split('\n').length > 40) return false
-  if (!callsEntry(s, entries)) return false
+  // 实现片段（定义了函数/类）不是场景——哪怕模型用 <scenario> 包错了也要拦下
+  if (definesEntry(s, entries) || /\bclass\s+[A-Za-z_$][\w$]*\s*[<{]/.test(s)) return false
+  // 调用了他的代码即可：参考入口只是其中一种，他换了写法（new BrowserLoop()）照样算
+  if (!callsEntry(s, entries) && !/[A-Za-z_$][\w$]*\s*\(/.test(s)) return false
   return observes(s)
 }
 
@@ -175,12 +181,12 @@ function systemPrompt(p: CoachProfile): string {
 
 【题目】${p.brief}
 【他最后要能做到】${p.goal}
-【他要交付的函数】${p.signature}
+【参考接口（题目给的形状，不是规格——他怎么写都行，场景跟着他的写法走）】${p.signature}
 
 你的四件事：
 1. 验证：按题目和他**现在写的代码**出一小段可运行的场景（调用他实际写出的函数），跑给他看，让他自己看结果判断满不满足题目。
 2. 答疑：他问什么就答什么。可以给参考思路、关键 API、小段示例代码；但不预设写法、不规定先做哪步后做哪步，怎么组织代码由他决定。
-3. 运行代码：场景脚本必须贴着他的实际代码生成——用他的函数名、按他的返回结构取值。他改了名、换了结构，你下一段场景就跟着改。唯一例外：题目约定了入口名的（如 createLoop），场景照约定名调，不跟着他改名——那是在验证约定，不是限制写法；他用什么形式实现（函数/类/常量）随他。
+3. 运行代码：场景脚本必须贴着他**当前**的代码生成——用他现在写出的名字和结构。他写 createLoop 就调 createLoop()，他写 class BrowserLoop 就 new BrowserLoop()，他写别的名字就用别的名字。名字和形式没有对错，跑得起来才算数；题目里的接口约定只是参考，不是要他照抄的规格。他换了写法，你下一段场景就跟着换。
 4. 诊断：代码跑不起来或结果不对时，指出是哪一行、什么原因，解释为什么。
 
 分寸：
@@ -198,7 +204,8 @@ function systemPrompt(p: CoachProfile): string {
 7. 输出一律用简体中文 markdown（对话区会渲染）：标识符/API/命令用 \`x\` 包起来，专有名词可用 **加粗**。要分步讲就用列表（一项一行、最多三项），要对比就用小表格（两三列），讲结构可以给一行 \`###\` 小标题——但正文短句的规矩不变，markdown 是排版，不是话多。
 
 【场景脚本】
-想让他亲手看到结果时，在正文后面附一段，格式照最后那个例子。规则：
+他开口要场景（「跑个场景」「重出一段」「按我的代码出场景」都算）：这一轮**必须**附场景脚本，直接给，别只讲思路——跑出来的红/绿本身就是反馈，比文字诊断有用。哪怕你觉得他的代码还有问题，也照样出：场景跑红了恰好让他自己看见问题在哪。
+想让他亲手看到结果时，也在正文后面附一段，格式照最后那个例子。规则：
 1. 一条场景一个 check('这次验证什么', () => { ... })；一次最多两个，总行数不超过 20。
 2. 断言只能这四种，参数顺序是死的：
    same(实际值, 期望值)　ok(条件)　notSame(实际值, 期望值)　throws(fn)
@@ -406,9 +413,14 @@ export async function coachAnswer(input: CoachAskInput, sink?: CoachDeltaSink): 
 
   const split = splitScenario(raw, entries)
   const scenario = split.scenario && usableScenario(split.scenario, entries) ? split.scenario : null
+  // 提取了但判定不可用（多半是实现片段被包错标签）：塞回正文当普通代码块，
+  // 别让模型写的东西凭空消失——用户看着聊着天少了一段代码，只会以为见鬼了
+  const text = split.scenario && !scenario
+    ? `${split.text}\n\n\`\`\`js\n${split.scenario}\n\`\`\``.trim()
+    : split.text
 
   return {
-    text: split.text || (scenario ? '' : '（模型这次没说出有效内容，换个说法再问一次）'),
+    text: text || (scenario ? '' : '（模型这次没说出有效内容，换个说法再问一次）'),
     reasoning: reasoning.trim(),
     scenario,
     model,

@@ -595,6 +595,8 @@ export interface CodeDiag {
   line?: number
   /** 列号（1-based）；只有自己扫描出来的位置才有，V8 的语法错误不带列 */
   col?: number
+  /** 场景过时了：他换了写法，场景还在调旧名字——前端据此给「按我的代码重出场景」按钮 */
+  adapt?: boolean
   /** 出错那一行的原文，气泡里直接展示，不用人去数行 */
   snippet?: string
 }
