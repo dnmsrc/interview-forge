@@ -29,7 +29,7 @@
  * 限制：只有同步执行能逐行停。await / Promise 之后的代码不会按行停。
  */
 import { BrowserWindow } from 'electron'
-import type { DebugSession, DebugPos, DebugVar } from '../../shared/api'
+import type { DebugSession, DebugPos, DebugVar, DebugInspect } from '../../shared/api'
 
 /** 脚本的 sourceURL：断点按它找脚本，行号也按它算 */
 const RUN_URL = 'forge-run.js'
@@ -63,6 +63,8 @@ interface Sess {
   bps: string[]
   /** true = 现在正停在暂停态（有可检查的一帧） */
   paused: boolean
+  /** 暂停帧的 callFrameId：悬停取值（evaluateOnCallFrame）必须有它；resume 后清空 */
+  frameId: string | null
   /** true = 执行已经结束（跑完 / 抛错），没有下一步了 */
   done: boolean
   logs: { level: string; text: string }[]
@@ -359,6 +361,7 @@ function finish(s: Sess, pos: DebugPos | null, note: string, error: DebugSession
   if (error) s.error = error
   s.done = true
   s.paused = false
+  s.frameId = null
   return snapshot(s, pos, note)
 }
 
@@ -375,6 +378,8 @@ async function posOf(s: Sess, p: PauseParams, sid: string): Promise<{ pos: Debug
   if (line0 === 0 || line0 >= s.lastLine0) return { pos: null, end: true }
   const m = mapLine(s, line0)
   const raw = String(top.functionName || '')
+  // 记下暂停帧：悬停取值（debugInspect）对这一帧求值，拿到的才是「这一步」的值
+  s.frameId = String(top.callFrameId ?? '') || null
   const fn = /__forgeRun/.test(raw)
     ? (m.file === 'driver' ? '场景脚本' : '顶层代码')
     : raw || (m.file === 'driver' ? '(匿名)' : '(全局)')
@@ -422,6 +427,7 @@ async function advance(s: Sess, cmd: 'step' | 'skip'): Promise<DebugSession> {
   }
   await dbg.sendCommand('Debugger.resume').catch(() => null)
   s.paused = false
+  s.frameId = null
 
   let p = await waitPause(s, cmd === 'skip' ? 400 : STEP_WAIT_MS)
   while (!p) {
@@ -451,6 +457,7 @@ async function advance(s: Sess, cmd: 'step' | 'skip'): Promise<DebugSession> {
     // 停在别人的脚本里（看门狗 pause 落进探测脚本）：放行等下一次暂停
     await dbg.sendCommand('Debugger.resume').catch(() => null)
     s.paused = false
+    s.frameId = null
     p = await waitPause(s, cmd === 'skip' ? 400 : STEP_WAIT_MS)
     if (!p) {
       if (await isDone(s)) return finish(s, null, '')
@@ -475,7 +482,7 @@ export async function debugStart(id: string, code: string, driver: string): Prom
     qid: id, win, dbg: null, scriptId: '', userLines: userLineCount(src),
     // 0 基最后一行是 `//# sourceURL=...` 注释；函数尾 `}` 在它前一行
     lastLine0: srcTrim.split('\n').length - 2,
-    bps: [], paused: false, done: false, logs: [], error: null,
+    bps: [], paused: false, frameId: null, done: false, logs: [], error: null,
     queue: [], waiter: null, parsed: [], parsedWaiter: null
   }
   session = s
@@ -579,4 +586,35 @@ export async function debugSkip(id: string): Promise<DebugSession> {
   if (s.done) return snapshot(s, null, '执行已经结束。')
   if (!s.paused) return fail('没有停住的一帧。再点一次「调试」重新开始。')
   return advance(s, 'skip')
+}
+
+/**
+ * 悬停取值：调试停在一帧上时，对鼠标下的表达式求值。
+ *
+ * 和浏览器调试器一样——悬停在任何变量（`n`、`loop`）或属性链（`loop.macros`）上，
+ * 浮层直接给值。求值发生在暂停帧上（evaluateOnCallFrame），所以拿到的是
+ * 「这一步」的作用域里的值，不是全局的。
+ *
+ * 安全边界：throwOnSideEffect 挡掉赋值 / 函数调用这类会改变执行状态的写法，
+ * 悬停只是「看」，不能把程序改了；再配 1.5s 超时，防止表达式本身卡死。
+ */
+export async function debugInspect(id: string, expression: string): Promise<DebugInspect> {
+  const s = session
+  const expr = String(expression ?? '').trim()
+  if (!s || s.qid !== id) return { ok: false, value: '', note: '会话已结束' }
+  if (!expr || expr.length > 200) return { ok: false, value: '', note: '' }
+  if (s.done || !s.paused || !s.frameId) return { ok: false, value: '', note: '只有停在断点上才能看值' }
+  const r: any = await Promise.race([
+    s.dbg.sendCommand('Debugger.evaluateOnCallFrame', {
+      callFrameId: s.frameId,
+      expression: expr,
+      returnByValue: false,
+      throwOnSideEffect: true
+    }).catch((e: any) => ({ __err: String(e?.message ?? e) })),
+    sleep(1500).then(() => ({ __err: '取值超时' }))
+  ])
+  if (r?.__err) return { ok: false, value: '', note: r.__err }
+  if (r?.exceptionDetails) return { ok: false, value: '', note: '这个表达式取不到值' }
+  if (!r?.result) return { ok: false, value: '', note: '' }
+  return { ok: true, value: await previewValue(s, r.result), note: '' }
 }

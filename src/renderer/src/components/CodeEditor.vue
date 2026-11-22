@@ -47,13 +47,26 @@ const props = withDefaults(defineProps<{
    * 一个是诊断，一个是执行位置，配色也必须不一样，否则人会以为暂停行出错了。
    */
   activeLine?: number | null
+  /**
+   * 调试悬停取值：当前暂停帧的变量快照。
+   * 悬停在一个普通变量名上时优先查这里（零延迟，不走 IPC）；
+   * 查不到（属性链、快照没记的名字）才走 hoverEval 求值。
+   */
+  hoverVars?: { name: string; type: string; value: string }[]
+  /**
+   * 悬停表达式求值回调（主进程对暂停帧 evaluateOnCallFrame）。
+   * 传了它悬停才生效；调试没暂停时上层传 null，悬停自动关闭。
+   */
+  hoverEval?: ((expr: string) => Promise<{ ok: boolean; value: string; note: string }>) | null
 }>(), {
   readonly: false,
   minHeight: 320,
   marks: () => [],
   block: null,
   breakpoints: () => [],
-  activeLine: null
+  activeLine: null,
+  hoverVars: () => [],
+  hoverEval: null
 })
 
 const emit = defineEmits<{
@@ -83,6 +96,9 @@ const selRange = ref<[number, number] | null>(null)
 /** 与 textarea 的 13px × 1.65 对齐；挂载后按计算值校正，避免 subpixel 累积偏移 */
 const lineH = ref(13 * 1.65)
 const padTop = ref(10)
+/** 左内边距与等宽字符宽：悬停取值要靠它们把鼠标坐标换算成「第几行第几列」 */
+const padLeft = ref(14)
+const charW = ref(7.8)
 
 const lineCount = computed(() => Math.max(1, text.value.split('\n').length))
 const lineNumbers = computed(() => Array.from({ length: lineCount.value }, (_, i) => i + 1))
@@ -143,6 +159,7 @@ function onInput(e: Event) {
   const el = e.target as HTMLTextAreaElement
   text.value = el.value
   emit('update:modelValue', el.value)
+  hideVarTip()
   syncCaret()
 }
 
@@ -182,6 +199,7 @@ function syncScroll() {
   scrollTop.value = el.scrollTop
   scrollLeft.value = el.scrollLeft
   if (gutter.value) gutter.value.scrollTop = el.scrollTop
+  hideVarTip()
 }
 
 function onScroll() {
@@ -355,8 +373,18 @@ onMounted(() => {
     const cs = getComputedStyle(el)
     const lh = Number.parseFloat(cs.lineHeight)
     const pt = Number.parseFloat(cs.paddingTop)
+    const pl = Number.parseFloat(cs.paddingLeft)
     if (Number.isFinite(lh) && lh > 0) lineH.value = lh
     if (Number.isFinite(pt) && pt >= 0) padTop.value = pt
+    if (Number.isFinite(pl) && pl >= 0) padLeft.value = pl
+    // 等宽字符宽实测：悬停坐标 → 列号全靠它，猜错一个像素就查错变量
+    const probe = document.createElement('span')
+    probe.textContent = 'MMMMMMMMMM'
+    probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${cs.font}`
+    document.body.appendChild(probe)
+    const w = probe.getBoundingClientRect().width / 10
+    probe.remove()
+    if (Number.isFinite(w) && w > 0) charW.value = w
     if (!props.readonly) {
       el.focus()
       // 受控赋值会把光标落在文末，focus 时浏览器会「滚动到光标」——于是编辑器一打开
@@ -411,6 +439,129 @@ function onPointerMove(e: PointerEvent) {
     emit('hoverFlag', inside)
   }
 }
+
+/* ---------------- 调试悬停取值：鼠标停在变量上，浮层直接给值 ---------------- */
+
+/** JS 关键字不是变量：悬停在上面不该弹「取不到值」的浮层。this 除外——它有值 */
+const KEYWORDS = new Set(['const', 'let', 'var', 'function', 'return', 'if', 'else', 'for', 'while',
+  'do', 'break', 'continue', 'new', 'class', 'extends', 'super', 'import', 'export', 'from',
+  'typeof', 'instanceof', 'in', 'of', 'delete', 'void', 'switch', 'case', 'default', 'try',
+  'catch', 'finally', 'throw', 'await', 'async', 'yield', 'true', 'false', 'null', 'undefined'])
+
+/** 悬停浮层：位置相对编辑器容器，title 是表达式，value 是当前帧里的值 */
+const varTip = ref<{ x: number; y: number; below: boolean; title: string; value: string } | null>(null)
+/** 悬停防抖 + 竞态序号：鼠标快速划过一串变量时，只有最后一次求值能上屏 */
+let tipTimer: ReturnType<typeof setTimeout> | null = null
+let tipSeq = 0
+
+function hideVarTip() {
+  if (tipTimer) { clearTimeout(tipTimer); tipTimer = null }
+  tipSeq++
+  varTip.value = null
+}
+
+/**
+ * 把「行内的显示列」换算成「字符串下标」。
+ * tab 按编辑器的 tab-size:2 展开成 2 列——不处理它，含 tab 的行会查错列。
+ */
+function colToIndex(line: string, col: number): number {
+  let width = 0
+  for (let i = 0; i < line.length; i++) {
+    if (width >= col) return i
+    width += line[i] === '\t' ? 2 : 1
+  }
+  return line.length
+}
+
+/** 鼠标下是不是一个可求值的表达式：标识符或属性链（loop.macros），拒绝函数调用 */
+const EXPR_RE = /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/
+
+/**
+ * 鼠标下的表达式：由光标位置向两侧扩到标识符边界，再向左吃掉 `.属性` 链。
+ * 等宽字体是坐标换算的前提——字体、内边距在挂载时实测，不靠猜。
+ */
+function tokenAt(lineNo: number, col: number): string | null {
+  const line = (text.value.split('\n')[lineNo] ?? '')
+  const at = colToIndex(line, col)
+  const isWord = (ch: string | undefined) => !!ch && /[\w$]/.test(ch)
+  if (!isWord(line[at])) return null
+  let s = at
+  let e = at
+  while (s > 0 && isWord(line[s - 1])) s--
+  while (e < line.length - 1 && isWord(line[e + 1])) e++
+  // 向左扩展属性链：loop.macros → 光标在 macros 上时整个链一起求值
+  while (s >= 2 && line[s - 1] === '.' && isWord(line[s - 2])) {
+    s -= 2
+    while (s > 0 && isWord(line[s - 1])) s--
+  }
+  const token = line.slice(s, e + 1)
+  if (!EXPR_RE.test(token) || KEYWORDS.has(token)) return null
+  return token
+}
+
+function onTaMouseMove(e: MouseEvent) {
+  const enabled = props.hoverEval || props.hoverVars.length
+  const el = ta.value
+  if (!enabled || !el) return
+  const r = el.getBoundingClientRect()
+  const x = e.clientX - r.left + el.scrollLeft - padLeft.value
+  const y = e.clientY - r.top + el.scrollTop - padTop.value
+  const lineNo = Math.floor(y / lineH.value)
+  // floor 不是 round：字符正中央（n.5 个字宽）round 会跳到下一列，
+  // 单字符变量（参数 n）就永远悬停不中（实测踩过）
+  const col = Math.floor(x / charW.value)
+  const token = tokenAt(lineNo, col)
+  if (tipTimer) { clearTimeout(tipTimer); tipTimer = null }
+  if (!token) { hideVarTip(); return }
+  // 挪到新 token 上：旧浮层立刻收掉（DevTools 同款行为），不等新值回来再换——
+  // 否则取值慢的时候，鼠标已经移走了旧值还挂在屏幕上
+  if (varTip.value && varTip.value.title !== token) varTip.value = null
+  const mx = e.clientX - r.left
+  const my = e.clientY - r.top
+  tipTimer = setTimeout(() => { void resolveTip(token, mx, my) }, 140)
+}
+
+/** 先查快照（零延迟），查不到再走主进程求值；序号防竞态，旧响应不上屏 */
+async function resolveTip(token: string, mx: number, my: number) {
+  const seq = ++tipSeq
+  const snap = props.hoverVars.find((v) => v.name === token)
+  if (snap) {
+    showTip(token, snap.value, mx, my)
+    return
+  }
+  if (!props.hoverEval) return
+  try {
+    const r = await props.hoverEval(token)
+    if (seq !== tipSeq) return
+    if (r?.ok && r.value) showTip(token, r.value, mx, my)
+    else hideVarTip()
+  } catch {
+    if (seq === tipSeq) hideVarTip()
+  }
+}
+
+function showTip(token: string, value: string, mx: number, my: number) {
+  const box = editEl.value
+  if (!box) return
+  // 贴在鼠标上方；靠顶时翻到下面，靠右时往回收，浮层不出编辑器
+  const w = box.clientWidth
+  const below = my < 90
+  varTip.value = {
+    x: Math.max(60, Math.min(mx, w - 60)),
+    y: below ? my + 18 : my - 8,
+    below,
+    title: token,
+    value
+  }
+}
+
+function onTaMouseLeave() {
+  hideVarTip()
+}
+
+// 悬停能力没了（调试结束 / 没停在帧上）时，浮层必须跟着收——
+// 否则鼠标没再动过，上一次的旧值就一直挂在屏幕上（实测踩过）
+watch(() => [props.hoverEval, props.hoverVars.length], () => { hideVarTip() })
 </script>
 
 <template>
@@ -468,7 +619,15 @@ function onPointerMove(e: PointerEvent) {
         @keyup="syncCaret"
         @select="syncCaret"
         @focus="syncCaret"
+        @mousemove="onTaMouseMove"
+        @mouseleave="onTaMouseLeave"
       />
+      <!-- 悬停取值浮层：调试暂停时，鼠标下的变量/属性链直接浮出当前值 -->
+      <div v-if="varTip" class="ce-vartip" :class="{ below: varTip.below }" :style="{ left: `${varTip.x}px`, top: `${varTip.y}px` }">
+        <span class="vt-name">{{ varTip.title }}</span>
+        <span class="vt-sep">:</span>
+        <span class="vt-val">{{ varTip.value }}</span>
+      </div>
       <!-- 浮现层：脱离布局流，浮在编辑器右下角。判据的结论从这里说话，不挤占代码的宽度 -->
       <div class="ce-aside"><slot name="aside" :top="asideTop" /></div>
     </div>
@@ -622,4 +781,28 @@ function onPointerMove(e: PointerEvent) {
 }
 .ce-ta::selection { background: color-mix(in oklab, var(--accent) 26%, transparent); color: transparent }
 .ce.is-ro .ce-ta { caret-color: transparent; cursor: default }
+
+/* 悬停取值浮层：贴着鼠标上方，配色跟浏览器调试器的值提示同一套语义 */
+.ce-vartip {
+  position: absolute;
+  z-index: 5;
+  transform: translate(-50%, -100%);
+  max-width: min(420px, 90%);
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 18%);
+  font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  pointer-events: none;
+}
+/* 靠顶翻转：showTip 里已经把 y 翻到鼠标下方，这里去掉向上的位移 */
+.ce-vartip.below { transform: translate(-50%, 0) }
+.ce-vartip .vt-name { color: var(--accent-2); font-weight: 600 }
+.ce-vartip .vt-sep { color: var(--text-faint); margin: 0 4px }
+.ce-vartip .vt-val { color: var(--text) }
 </style>

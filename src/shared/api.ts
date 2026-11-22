@@ -391,6 +391,18 @@ export interface DebugSession {
   note: string
 }
 
+/**
+ * 悬停取值：调试停在一帧上时，对鼠标下的表达式求值（evaluateOnCallFrame）。
+ * throwOnSideEffect 挡住写操作——悬停只是「看」，不能改程序的状态。
+ */
+export interface DebugInspect {
+  ok: boolean
+  /** 求值成功的短文本预览（对象走 JSON，函数只给名字） */
+  value: string
+  /** 求值失败的一句话原因；成功时为空串 */
+  note: string
+}
+
 /** 项目闯关（content/projects/*.json 的运行时视图）。关卡代码与测试都在主进程，前端只拿结果。 */
 export interface ProjectCard {
   id: string
@@ -726,7 +738,7 @@ export const API_METHODS: Record<string, string[]> = {
   settings: ['all', 'get', 'set'],
   game: ['overview', 'badges', 'events', 'drainEvents', 'bosses', 'chapters', 'reportExplorer'],
   project: ['list', 'detail', 'run', 'saveDraft', 'resetLevel', 'revertLevel', 'stepAnswer', 'diagnose', 'resetAll', 'coverage'],
-  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachModel', 'coachReset', 'coachDeleteMsg', 'coachClearMsgs', 'coachCompress', 'archifyRender', 'debugStart', 'debugStep', 'debugSkip', 'debugStop'],
+  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachModel', 'coachReset', 'coachDeleteMsg', 'coachClearMsgs', 'coachCompress', 'archifyRender', 'debugStart', 'debugStep', 'debugSkip', 'debugStop', 'debugInspect'],
   progress: ['summary', 'resetAll']
 }
 
@@ -996,6 +1008,11 @@ export interface ForgeApi {
     debugSkip(id: string): Promise<DebugSession>
     /** 结束调试：销毁隐藏窗口 */
     debugStop(id: string): Promise<{ ok: boolean }>
+    /**
+     * 悬停取值：调试停在一帧上时，对鼠标下的表达式求值（编辑器悬停提示用）。
+     * 只读（throwOnSideEffect），只有暂停态才有意义；否则 ok=false + 原因。
+     */
+    debugInspect(id: string, expression: string): Promise<DebugInspect>
   }
   /** 学习进度总账：设置页「从零开始」用它列清单、清空后回报清掉了什么 */
   progress: {

@@ -382,6 +382,20 @@ async function skipRun() {
     dbgBusy.value = false
   }
 }
+
+/**
+ * 悬停取值：编辑器里鼠标下的表达式交给主进程，对暂停帧求值。
+ * 快照里已有的名字（编辑器组件先查 hoverVars）根本不会走到这里；
+ * 属性链（loop.macros）才走这一趟 IPC。失败静默——悬停是顺手的事，
+ * 取不到就不浮，不能为一个提示弹错误打断人。
+ */
+async function inspectExpr(expr: string) {
+  try {
+    return await ipc.handwrite.debugInspect(id.value, expr)
+  } catch {
+    return { ok: false, value: '', note: '' }
+  }
+}
 /** 可选的模型端点（只在对话头下拉里用；这条对话真正走哪个由 selectedEndpointId 决定） */
 const endpoints = ref<EndpointConfig[]>([])
 /** 这道题指定的端点；空串 = 跟随设置里的路由 */
@@ -750,6 +764,8 @@ onBeforeUnmount(() => {
               :marks="marks"
               :breakpoints="[]"
               :active-line="activeLine"
+              :hover-vars="curPos?.vars ?? []"
+              :hover-eval="dbg && curPos ? inspectExpr : null"
               @run="runNow"
             />
           </div>
@@ -815,15 +831,6 @@ onBeforeUnmount(() => {
 
                   <div class="dbg-grid">
                     <section class="dbg-sec">
-                      <h4>这一步的变量 <span class="micro faint">{{ curPos?.vars.length ?? 0 }}</span></h4>
-                      <div v-if="!curPos?.vars.length" class="cases-none">这一帧没有局部变量</div>
-                      <div v-for="v in curPos?.vars ?? []" :key="v.name" class="var-row">
-                        <span class="v-name">{{ v.name }}</span>
-                        <span class="v-type">{{ v.type }}</span>
-                        <span class="v-val" :title="v.value">{{ v.value }}</span>
-                      </div>
-                    </section>
-                    <section class="dbg-sec">
                       <h4>输出 <span class="micro faint">{{ dbg.logs.length }}</span></h4>
                       <div v-if="!dbg.logs.length" class="cases-none">到目前为止没有 console 输出。</div>
                       <div v-for="(l, i) in dbg.logs" :key="i" class="logline" :class="l.level">
@@ -835,7 +842,7 @@ onBeforeUnmount(() => {
                 </template>
 
                 <div class="dbg-hint">
-                  点「调试」停在你的代码第一行；「下一步」每点一次才真正执行一行，变量面板跟着这一帧实时变；「继续」放开跑到结束。只支持同步代码：await / Promise 之后的代码不会按行停。
+                  点「调试」停在你的代码第一行；「下一步」每点一次才真正执行一行；「继续」放开跑到结束。看值像浏览器调试器一样：鼠标悬停在变量上，浮层直接显示它这一帧的值（支持属性链，如 loop.macros）。只支持同步代码：await / Promise 之后的代码不会按行停。
                 </div>
               </div>
             </template>
@@ -1348,17 +1355,9 @@ onBeforeUnmount(() => {
   background: color-mix(in oklab, var(--warn) 8%, var(--surface-2));
   border: 1px solid color-mix(in oklab, var(--warn) 22%, var(--border));
 }
-.dbg-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: var(--sp-3); align-items: start }
+.dbg-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); align-items: start }
 .dbg-sec { min-width: 0 }
 .dbg-sec h4 { margin: 0 0 5px; font-size: 11px; font-weight: 650; color: var(--text-faint); letter-spacing: .03em }
-.var-row {
-  display: flex; align-items: baseline; gap: 6px; padding: 2px 0;
-  font-family: var(--mono); font-size: 11.5px;
-  border-bottom: 1px dashed color-mix(in oklab, var(--border) 70%, transparent);
-}
-.v-name { flex: 0 0 auto; max-width: 36%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent-2) }
-.v-type { flex: 0 0 auto; font-size: 10px; color: var(--text-faint) }
-.v-val { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim) }
 .frame-row {
   display: flex; gap: 8px; justify-content: space-between; padding: 2px 6px;
   border-radius: var(--r-sm); font-family: var(--mono); font-size: 11.5px; color: var(--text-dim);

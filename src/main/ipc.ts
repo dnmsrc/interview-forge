@@ -271,7 +271,10 @@ export const impl = {
     },
     async debugStep(id: string) { return debugSvc.debugStep(String(id ?? '')) },
     async debugSkip(id: string) { return debugSvc.debugSkip(String(id ?? '')) },
-    async debugStop(id: string) { return debugSvc.debugStop(String(id ?? '')) }
+    async debugStop(id: string) { return debugSvc.debugStop(String(id ?? '')) },
+    async debugInspect(id: string, expression: string) {
+      return debugSvc.debugInspect(String(id ?? ''), String(expression ?? ''))
+    }
   },
 
   // 从零开始：清空全部学习进度（不动 AI 配置与题库缓存）
