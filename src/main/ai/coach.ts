@@ -11,7 +11,7 @@
  *  2) 一次只推一步 —— 靠提示词约束，没法机械校验；
  *  3) 上下文不许无限长 —— 早期对话由「状态卡」压缩代替，只带最近几轮。
  */
-import { chat, NoEndpoint } from './gateway'
+import { chat, chatStream, NoEndpoint } from './gateway'
 import { settingGet } from '../db'
 import type { CoachProfile, CoachRun, CoachState } from '../../shared/api'
 
@@ -244,11 +244,11 @@ function systemPrompt(p: CoachProfile): string {
 说话方式（这条最要紧）：
 1. 像旁边工位的人随口说。短句，一次最多三句，能一句说完就别说两句。正文超过三句就是话多了。
 2. 不要开场白、不要总结、不要复述他刚说的话、不要小标题。
-3. 绝对不能列点：不写「- 」「1. 」「· 」，要讲两点就写成两句话。
-4. 这些词不许出现：首先、其次、另外、总之、其实、建议你、加油、很棒、不错、希望对你有帮助、让我们。
-5. 不要自称 AI、助手、教练、老师，也别提「我在看你的代码」。
-6. 反问最多一个，也可以不问。他问什么就答什么，别每次都往回带。
-7. 场景脚本不是每轮都要给，需要让他当场看结果时才给。
+3. 这些词不许出现：首先、其次、另外、总之、其实、建议你、加油、很棒、不错、希望对你有帮助、让我们。
+4. 不要自称 AI、助手、教练、老师，也别提「我在看你的代码」。
+5. 反问最多一个，也可以不问。他问什么就答什么，别每次都往回带。
+6. 场景脚本不是每轮都要给，需要让他当场看结果时才给。
+7. 输出用简体中文 markdown：行内代码用 \`x\` 包起来，专有名词可用 **加粗**。列表偶尔可以，但一项一行、最多三项，别写成提纲。
 
 硬性规矩（比说话方式更要紧）：
 1. 绝对不要给他实现。不写函数体、不给完整解法、不用「大概像这样」变相贴代码。
@@ -265,6 +265,12 @@ function systemPrompt(p: CoachProfile): string {
    说明文字别当第一个参数塞进去——那会被当成「实际值」，报错就反着说。
 3. 打印用 console.log('xxx =', 值)。
 4. 只能调用他写的函数和 JS 内置，别在里面重新实现那个函数。
+
+【示意图】
+讲结构、流程、时序这种「画出来才看得懂」的概念时，正文里附一幅极简 svg 示意图，包在 \`\`\`svg 代码块里：
+1. 只用 rect / circle / text / line / path + arrow 标记，深色底适配：背景透明，线与文字用 #8ab4ff 和 #e8eaed，强调用 #f28b82。
+2. 一个 svg 最多 12 个元素，文字用中文，宽不超 520 高不超 220，viewBox 一定要写。
+3. 不是每轮都画：只有概念里确实有结构或先后关系才画。示意图讲概念，不是实现——不许在图里写代码。
 
 【例子，照这个长度和口气说话】
 他：不会写，从哪下手
@@ -322,13 +328,49 @@ ${input.question.trim() || '（他没提问，只是把代码改了，想让你�
 }
 
 /**
+ * 流式输出的回调口。渲染层把「正在生成」的半成品实时画出来，
+ * 没传 sink 就退回一次性返回（CLI / 测试路径不受影响）。
+ */
+export interface CoachDeltaSink {
+  onReason?: (d: string) => void
+  onText?: (d: string) => void
+  /** 泄漏重试前调用：第一版半成品要作废，界面清空重来 */
+  onReset?: () => void
+}
+
+/**
+ * 思考过程要不要翻成中文。模型思考大多是英文（提示词中文它也照想英文），
+ * 只有当中文占比低到「基本没中文」时才值得花一次翻译调用。
+ */
+export function reasoningNeedsZh(reasoning: string): boolean {
+  const s = String(reasoning ?? '').trim()
+  if (s.length < 40) return false
+  const cjk = (s.match(/[\u4e00-\u9fff]/g) ?? []).length
+  return cjk / s.length < 0.15
+}
+
+/** 把思考过程翻成简体中文。走 fast 端点（本地 qwen 就够，免费且不抢主力），失败让调用方留原文 */
+export async function translateReasoning(reasoning: string, endpointId?: string): Promise<string> {
+  const s = String(reasoning ?? '').trim().slice(0, 8000)
+  const r = await chat({
+    task: 'handwrite_coach_translate', role: 'fast', endpointId, fallback: false,
+    system: '你是翻译器。把输入完整翻译成简体中文。专有名词、API 名、代码片段保留英文原样。只输出译文，不要任何说明、前缀或后缀。',
+    user: s,
+    temperature: 0.1,
+    maxTokens: Math.max(500, Math.ceil(s.length / 2)),
+    timeoutMs: 150000
+  })
+  return String(r.text ?? '').trim()
+}
+
+/**
  * 问教练一次。
  *
  * 两步走：先按规矩问一遍；如果它还是贴了实现，就带着「你刚才违规了」再问一遍。
  * 第二遍仍违规才裁掉代码块——因为裁掉会伤到正文，能重写就别裁。
  * 本地小模型一次通过率大概五五开，所以第二遍不是浪费，是必要的兜底。
  */
-export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & { endpointId: string; tokens: number; fallbackFrom?: string; fallbackNote?: string }> {
+export async function coachAnswer(input: CoachAskInput, sink?: CoachDeltaSink): Promise<CoachAnswer & { endpointId: string; tokens: number; fallbackFrom?: string; fallbackNote?: string }> {
   const entries = entryNames(input.profile)
   const system = systemPrompt(input.profile)
   const user = userPrompt(input)
@@ -343,12 +385,14 @@ export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & {
     ? { maxTokens: 1400, timeoutMs: 180000 }
     : { maxTokens: 480, timeoutMs: 120000 }
 
-  const first = await chat({
-    task: 'handwrite_coach', role: 'strong', endpointId: input.endpointId, refType: 'handwrite', refId: input.profile.id,
-    // 对话可以降级：主模型没起时让内置 4B 先顶一下，比直接甩红字有用
-    fallback: true,
-    system, user, temperature: 0.65, think: showThink, ...budget
-  })
+  const common = {
+    task: 'handwrite_coach', role: 'strong' as const, endpointId: input.endpointId, refType: 'handwrite', refId: input.profile.id,
+    fallback: true, system, user, temperature: 0.65, think: showThink, ...budget
+  }
+  // 带 sink 走流式（思考与正文边生成边推给界面）；没 sink 保持一次性返回
+  const first = sink
+    ? await chatStream(common, { onReason: (d) => sink.onReason?.(d), onText: (d) => sink.onText?.(d) })
+    : await chat(common)
   let raw = String(first.text ?? '')
   let reasoning = String(first.reasoning ?? '')
   let guard: 'leak' | null = null
@@ -361,12 +405,17 @@ export async function coachAnswer(input: CoachAskInput): Promise<CoachAnswer & {
   let endpointId = first.endpointId
 
   if (leaksImplementation(raw, entries)) {
-    const retry = await chat({
-      task: 'handwrite_coach_retry', role: 'strong', endpointId: input.endpointId, refType: 'handwrite', refId: input.profile.id,
+    // 第一版半成品已经流到界面上了：先清掉再重问，不然两版文字会叠在一起
+    sink?.onReset?.()
+    const retryCommon = {
+      task: 'handwrite_coach_retry', role: 'strong' as const, endpointId: input.endpointId, refType: 'handwrite', refId: input.profile.id,
       fallback: true,
       system: `${system}\n\n【上一版你违规了】上一版回复里贴了 ${entries.join('/')} 的实现，被系统拦下。这一版只许给场景、定位、知识点，一个字都不要写实现。`,
       user, temperature: 0.3, think: showThink, ...budget
-    })
+    }
+    const retry = sink
+      ? await chatStream(retryCommon, { onReason: (d) => sink.onReason?.(d), onText: (d) => sink.onText?.(d) })
+      : await chat(retryCommon)
     raw = String(retry.text ?? '')
     reasoning = String(retry.reasoning ?? '') || reasoning
     model = retry.model

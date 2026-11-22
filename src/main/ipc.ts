@@ -314,7 +314,20 @@ export function registerIpc() {
   let n = 0
   for (const [ns, group] of Object.entries(impl) as [string, Record<string, Function>][]) {
     for (const [fn, f] of Object.entries(group)) {
-      ipcMain.handle(`${ns}.${fn}`, async (_e, ...args) => f(...args))
+      const channel = `${ns}.${fn}`
+      // 教练问答是唯一要「边算边推」的通道：把 event.sender 包成 CoachNotify 传进服务，
+      // 思考/正文增量走 handwrite:coach-delta 事件推给渲染层（其余方法保持纯请求-响应）
+      if (channel === 'handwrite.coachAsk') {
+        ipcMain.handle(channel, async (_e, ...args) => {
+          const turnId = args[5] == null ? undefined : Number(args[5])
+          return coachSvc.coachAsk(String(args[0] ?? ''), String(args[1] ?? ''), String(args[2] ?? ''), String(args[3] ?? ''),
+            args[4] ? String(args[4]) : undefined, turnId,
+            { send: (p) => _e.sender.send('handwrite:coach-delta', p) })
+        })
+        n++
+        continue
+      }
+      ipcMain.handle(channel, async (_e, ...args) => f(...args))
       n++
     }
   }

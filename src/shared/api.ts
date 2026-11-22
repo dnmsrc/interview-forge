@@ -264,6 +264,8 @@ export interface CoachMsg {
   scenario: string | null
   /** 模型这一轮的思考过程（设置里开了「显示思考」才有）；只展示，不回灌上下文 */
   reasoning: string | null
+  /** 思考过程的中文翻译（reasoning 常是英文；翻译由 fast 端点异步完成，没翻成就是 null） */
+  reasoningZh?: string | null
   /** 该场景跑出来的结果。存快照不重跑：重跑会把「当时的红」变成「现在的绿」 */
   run: CoachRun | null
   at: string
@@ -294,6 +296,20 @@ export interface CoachSession {
   lastRun: CoachRun | null
   /** 这道题指定的模型端点；null = 跟随设置里的路由 */
   endpointId: string | null
+}
+
+/**
+ * 教练流式输出事件（主进程 → 渲染层，ipcRenderer 事件通道）。
+ * turnId 是渲染层发起这次提问时自造的 token，用来把 delta 认领到正确的占位消息上。
+ */
+export interface CoachDeltaEvent {
+  turnId: number
+  handwriteId: string
+  kind: 'reason' | 'text' | 'reset' | 'final' | 'reason-zh'
+  /** reason/text：增量片段；final：完整正文；reason-zh：完整译文 */
+  delta?: string
+  /** final 时的整条消息（正文/场景/思考都已经是最终值） */
+  msg?: CoachMsg
 }
 
 /** 问一次教练的结果。msg 是教练这条（含场景与自动运行结果） */
@@ -941,7 +957,7 @@ export interface ForgeApi {
      * 问教练。服务端负责：拼上下文（状态卡 + 最近几轮）→ 调模型 → 拦「直接给实现」
      * → 解析场景脚本 → 自动跑一次 → 落库。前端只负责显示。
      */
-    coachAsk(id: string, question: string, code: string, driver: string, endpointId?: string): Promise<CoachAskResult>
+    coachAsk(id: string, question: string, code: string, driver: string, endpointId?: string, turnId?: number): Promise<CoachAskResult>
     /**
      * 这道题改用哪个模型。endpointId 为空串/null = 回到「跟随设置里的路由」。
      * 每道题各记各的，不互相影响。

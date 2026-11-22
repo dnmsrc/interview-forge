@@ -303,7 +303,11 @@ export const MIGRATION_STATEMENTS = [
   `ALTER TABLE handwrite_msg ADD COLUMN reasoning TEXT`,
   // 每道手写题可以单独指定用哪个模型（工作台对话头上的下拉）。空 = 跟随设置里的路由。
   // 存在 session 上而不是全局：用户对「这道题」换了模型，不该顺手把别的题一起改了。
-  `ALTER TABLE handwrite_session ADD COLUMN endpoint_id TEXT`
+  `ALTER TABLE handwrite_session ADD COLUMN endpoint_id TEXT`,
+  // 思考过程的中文翻译：模型的 reasoning 常是英文（提示词是中文它也照想英文），
+  // 翻译是单独一次 fast 端点调用，结果落库缓存——重进页面不用再翻一遍。
+  // 空值 = 还没翻过（翻译失败也留空，下次打开不再自动重试，避免每次都白等）。
+  `ALTER TABLE handwrite_msg ADD COLUMN reasoning_zh TEXT`
 ]
 
 export const SUBJECTIVE_TYPES = new Set(['short', 'essay', 'code'])

@@ -13,11 +13,16 @@
  */
 import { all, get, run as exec } from '../db'
 import { handwriteCoachProfile } from './handwrite'
-import { coachAnswer, entryNames } from '../ai/coach'
+import { coachAnswer, entryNames, reasoningNeedsZh, translateReasoning } from '../ai/coach'
 import { runLevel } from '../../shared/project-core.mjs'
 import type {
-  CoachAskResult, CoachMsg, CoachProfile, CoachRun, CoachSession, CoachState
+  CoachAskResult, CoachDeltaEvent, CoachMsg, CoachProfile, CoachRun, CoachSession, CoachState
 } from '../../shared/api'
+
+/** 主进程 → 渲染层的推送口（ipc.ts 用 event.sender 适配，服务本身不碰 Electron） */
+export interface CoachNotify {
+  send: (e: CoachDeltaEvent) => void
+}
 
 /** 喂给模型的最近对话条数。再多就是浪费——早期内容已经在状态卡里了 */
 const HISTORY_WINDOW = 6
@@ -48,6 +53,7 @@ interface MsgRow {
   scenario: string | null
   run: string | null
   reasoning: string | null
+  reasoning_zh: string | null
   created_at: string
 }
 
@@ -77,6 +83,7 @@ function toMsg(r: MsgRow): CoachMsg {
     text: r.text,
     scenario: r.scenario ?? null,
     reasoning: r.reasoning ?? null,
+    reasoningZh: r.reasoning_zh ?? null,
     run: parseJson<CoachRun | null>(r.run, null),
     at: String(r.created_at ?? '')
   }
@@ -84,7 +91,7 @@ function toMsg(r: MsgRow): CoachMsg {
 
 function msgsOf(id: string, limit: number): CoachMsg[] {
   const rows = all<MsgRow>(
-    'SELECT id, role, text, scenario, run, reasoning, created_at FROM handwrite_msg WHERE handwrite_id=? ORDER BY id DESC LIMIT ?',
+    'SELECT id, role, text, scenario, run, reasoning, reasoning_zh, created_at FROM handwrite_msg WHERE handwrite_id=? ORDER BY id DESC LIMIT ?',
     [id, limit]
   )
   return rows.reverse().map(toMsg)
@@ -342,8 +349,8 @@ function updateState(prev: CoachState, scenario: string | null, run: CoachRun | 
   return { tried: dedupe(tried), found: dedupe(found), next: '' }
 }
 
-/** 问一次教练：跑一遍现状 → 拼上下文 → 问模型 → 自动跑它给的场景 → 落库 */
-export async function coachAsk(id: string, question: string, code: string, driver: string, endpointId?: string): Promise<CoachAskResult> {
+/** 问一次教练：跑一遍现状 → 拼上下文 → 流式问模型 → 自动跑它给的场景 → 落库 */
+export async function coachAsk(id: string, question: string, code: string, driver: string, endpointId?: string, turnId?: number, notify?: CoachNotify): Promise<CoachAskResult> {
   const profile = handwriteCoachProfile(id)
   if (!profile) throw new Error('这道题还不能进工作台')
 
@@ -367,6 +374,16 @@ export async function coachAsk(id: string, question: string, code: string, drive
   const history = msgsOf(profile.id, HISTORY_WINDOW).map((m) => ({ role: m.role, text: m.text }))
   const state = readState(profile.id)
 
+  // 流式回调：思考与正文增量实时推给界面（没传 notify 就一次性返回，走老路径）
+  const tid = Number(turnId ?? 0)
+  const sink = notify
+    ? {
+        onReason: (d: string) => notify.send({ turnId: tid, handwriteId: id, kind: 'reason', delta: d }),
+        onText: (d: string) => notify.send({ turnId: tid, handwriteId: id, kind: 'text', delta: d }),
+        onReset: () => notify.send({ turnId: tid, handwriteId: id, kind: 'reset' })
+      }
+    : undefined
+
   const ans = await coachAnswer({
     profile,
     code: src,
@@ -377,7 +394,7 @@ export async function coachAsk(id: string, question: string, code: string, drive
     untouched,
     // 以这道题存的选择为准；旧调用方没传就用它，都没设就交给路由
     endpointId: savedEndpoint ?? (String(endpointId ?? '').trim() || undefined)
-  })
+  }, sink)
 
   const run = ans.scenario ? await execScenario(profile, src, ans.scenario) : null
 
@@ -385,6 +402,21 @@ export async function coachAsk(id: string, question: string, code: string, drive
   const msg = insertMsg(profile.id, 'coach', ans.text, ans.scenario, run, ans.reasoning)
   const nextState = updateState(state, ans.scenario, run)
   writeState(profile.id, nextState)
+
+  /**
+   * 思考过程翻译：异步补，不挡这条回复。
+   * 模型思考大多英文——中文占比过低才值得花一次 fast 端点调用。
+   * 翻完落库（重进页面不用再翻）并推给界面；失败就留在原文，不重试不报错。
+   */
+  if (ans.reasoning && reasoningNeedsZh(ans.reasoning)) {
+    void translateReasoning(ans.reasoning, ans.endpointId)
+      .then((zh) => {
+        if (!zh) return
+        exec('UPDATE handwrite_msg SET reasoning_zh=? WHERE id=?', [zh, msg.id])
+        notify?.send({ turnId: tid, handwriteId: id, kind: 'reason-zh', delta: zh })
+      })
+      .catch(() => { /* 翻译是锦上添花，失败了就显示原文 */ })
+  }
 
   return {
     msg,

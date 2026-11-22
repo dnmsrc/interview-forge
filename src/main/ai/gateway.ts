@@ -260,6 +260,154 @@ async function chatOnce(o: ChatOpts, ep: EndpointConfig, fallbackFrom?: string):
   throw err
 }
 
+/** 流式回调：思考链与正文各自一份增量 */
+export interface StreamCallbacks {
+  onReason?: (d: string) => void
+  onText?: (d: string) => void
+}
+
+/**
+ * 流式对话：思考过程与正文随生成逐步推给调用方，而不是等完整 JSON 一次落地。
+ *
+ * 降级语义与 chat() 一致：首选端点在「吐出第一个增量之前」失败（连不上 / 超时 / 空），
+ * 换备用端点重来；一旦开始吐增量，中途断流就只能把错误抛出去——
+ * 界面上已经渲染了半段话，换端点重打会让前后两半对不上。
+ */
+export async function chatStream(o: ChatOpts, cb: StreamCallbacks): Promise<ChatResult> {
+  const first = pickEndpoint(o.role ?? 'fast', o.endpointId)
+  if (!first) throw new NoEndpoint('尚未配置可用的 AI 端点，请在设置页添加 OpenAI 兼容端点')
+
+  const chain = [first, ...fallbackCandidates(first)]
+  let firstErr: any = null
+  for (let i = 0; i < chain.length; i++) {
+    const ep = chain[i]
+    const eff: ChatOpts = i > 0 && isLocalTutor(ep)
+      ? { ...o, think: false, maxTokens: Math.min(o.maxTokens ?? 520, 520), timeoutMs: Math.min(o.timeoutMs ?? 120000, 120000) }
+      : o
+    try {
+      const r = await chatOnceStream(eff, ep, i > 0 ? first.id : undefined, cb)
+      if (i > 0) {
+        r.fallbackFrom = first.id
+        r.fallbackNote = `「${first.label}」没连上，这条是「${ep.label}」回的`
+      }
+      return r
+    } catch (e: any) {
+      if (e?.streamed) throw e   // 已经吐过增量：没有干净的退路，直接抛
+      if (!firstErr) firstErr = e
+      if (!FALLBACK_KINDS.has(e?.kind)) throw e
+    }
+  }
+  const tried = chain.length - 1
+  const base = firstErr?.message ?? 'AI 调用失败'
+  const err = new Error(tried > 0 ? `${base}（已自动试过 ${tried} 个备用端点，都没连上）` : base)
+  ;(err as any).kind = firstErr?.kind ?? 'unknown'
+  throw err
+}
+
+/** 单端点的流式调用。SSE 逐行解析：reasoning_content / reasoning 是思考，content 是正文 */
+async function chatOnceStream(o: ChatOpts, ep: EndpointConfig, fallbackFrom: string | undefined, cb: StreamCallbacks): Promise<ChatResult> {
+  if (isLocalTutor(ep)) {
+    const w = await ensureTutor()
+    if (!w.ok) {
+      const err = new Error(w.message)
+      ;(err as any).kind = 'service-down'
+      throw err
+    }
+  }
+  const t0 = Date.now()
+  const body: Record<string, unknown> = {
+    model: ep.model,
+    messages: [
+      ...(o.system ? [{ role: 'system', content: o.system }] : []),
+      { role: 'user', content: o.user }
+    ],
+    temperature: o.temperature ?? ep.temperature ?? 0.2,
+    stream: true
+  }
+  const wantThink = o.think === true ? true : o.think === false ? false : isLocalTutor(ep) ? false : undefined
+  if (wantThink !== undefined && ep.local) body.chat_template_kwargs = { enable_thinking: wantThink }
+  const maxTok = o.maxTokens ?? ep.maxTokens
+  if (maxTok) body.max_tokens = maxTok
+
+  const url = `${ep.baseUrl.replace(/\/+$/, '')}/chat/completions`
+  const timeoutMs = o.timeoutMs ?? 90000
+  let text = ''
+  let reasoning = ''
+  let streamed = false   // 是否已经向回调吐过增量（决定还能不能降级换端点）
+
+  const ac = new AbortController()
+  // 空闲超时：每收到一个块就重置。流式下「卡住」表现为长时间没有任何新块，
+  // 和一次性请求的超时含义不同——这里衡量的是生成是否还在推进
+  let idle = setTimeout(() => ac.abort(), timeoutMs)
+  const kick = () => { clearTimeout(idle); idle = setTimeout(() => ac.abort(), timeoutMs) }
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(ep.apiKey ? { authorization: `Bearer ${ep.apiKey}` } : {}) },
+      body: JSON.stringify(body),
+      signal: ac.signal
+    })
+    if (!res.ok) {
+      const msg = `HTTP ${res.status} ${(await res.text()).slice(0, 200)}`
+      throw new Error(msg)
+    }
+    if (!res.body) { const e = new Error('模型返回空内容'); (e as any).kind = 'empty'; throw e }
+
+    let buf = ''
+    let usage: any = null
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      kick()
+      buf += new TextDecoder().decode(chunk, { stream: true })
+      const lines = buf.split('\n')
+      buf = lines.pop() ?? ''
+      for (const line of lines) {
+        const s = line.trim()
+        if (!s.startsWith('data:')) continue
+        const payload = s.slice(5).trim()
+        if (payload === '[DONE]') continue
+        let j: any
+        try { j = JSON.parse(payload) } catch { continue }   // 心跳/残行，跳过
+        const d = j?.choices?.[0]?.delta ?? {}
+        const rDelta = String(d.reasoning_content ?? d.reasoning ?? '')
+        const tDelta = String(d.content ?? '')
+        if (rDelta) { reasoning += rDelta; streamed = true; cb.onReason?.(rDelta) }
+        if (tDelta) { text += tDelta; streamed = true; cb.onText?.(tDelta) }
+        if (j?.usage) usage = j.usage
+      }
+    }
+    if (!text.trim()) {
+      // 思考把 max_tokens 吃光时正文会是空的：这种情况换成谁也回不出来，标记后抛出
+      const e = new Error('模型返回空内容（可能思考链把输出预算吃光了）')
+      ;(e as any).kind = 'empty'
+      ;(e as any).streamed = streamed
+      throw e
+    }
+    const out: ChatResult = {
+      text,
+      reasoning: reasoning.trim() || undefined,
+      model: ep.model,
+      endpointId: ep.id,
+      // 流式响应大多不带 usage：按字符数粗估（中文 ~3 字符/token），记账口径够用
+      inTokens: usage?.prompt_tokens ?? Math.ceil((String(o.system ?? '').length + o.user.length) / 3),
+      outTokens: usage?.completion_tokens ?? Math.ceil((text.length + reasoning.length) / 3),
+      ms: Date.now() - t0
+    }
+    logUsage(o, out, true, fallbackFrom ? `fallback:${fallbackFrom}` : undefined)
+    if (isLocalTutor(ep)) touchTutor()
+    return out
+  } catch (e: any) {
+    if (streamed) (e as any).streamed = true
+    const c = classifyError(e, { timeoutMs, baseUrl: ep.baseUrl, local: ep.local })
+    logUsage(o, { text: '', model: ep.model, endpointId: ep.id, inTokens: 0, outTokens: 0, ms: Date.now() - t0 }, false, c.message)
+    const err = new Error(c.message)
+    ;(err as any).kind = c.kind
+    ;(err as any).streamed = streamed
+    throw err
+  } finally {
+    clearTimeout(idle)
+  }
+}
+
 /** 结构化输出：整段解析失败先尝试逐元素抢救，实在救不回才补一轮"只准输出 JSON"的修复请求 */
 export async function chatJson<T = any>(o: ChatOpts): Promise<{ data: T } & ChatResult> {
   const r = await chat(o)

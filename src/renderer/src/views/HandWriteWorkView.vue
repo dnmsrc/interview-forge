@@ -15,14 +15,15 @@
  * 没有关卡、没有「通过」：这一版故意不设检查点。bot 判断「够不够」，
  * 用户自己决定什么时候算写完。进度不再存在项目闯关里。
  */
-import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import CodeEditor from '../components/CodeEditor.vue'
 import Icon from '../components/Icon.vue'
 import { toast } from '../lib/ui'
 import { ipc } from '../lib/ipc'
+import { renderCoachMd } from '../lib/coach-md'
 import { diagnoseSyntax } from '@shared/code-diagnose.mjs'
-import type { CoachMsg, CoachRun, CoachSession, CoachState, DebugState } from '@shared/api'
+import type { CoachDeltaEvent, CoachMsg, CoachRun, CoachSession, CoachState, DebugState } from '@shared/api'
 import type { EndpointConfig } from '@shared/types'
 
 type SyntaxDiag = NonNullable<ReturnType<typeof diagnoseSyntax>>
@@ -46,6 +47,68 @@ const running = ref(false)
 const resetArm = ref(false)
 const tab = ref<'cases' | 'out' | 'debug'>('cases')
 const editorMin = 360
+
+/* ---------------- 流式输出 / 思考折叠 ---------------- */
+/** 正在流式生成的那条占位消息（id 恒为 -1，正式消息回来后整条替换） */
+const STREAM_ID = -1
+/** 每条教练消息的思考区开合（用户点过就算数；流式中的那条恒开） */
+const thinkOpen = reactive<Record<string, boolean>>({})
+/** 思考区显示译文还是原文（有译文时默认译文） */
+const thinkLang = reactive<Record<string, 'zh' | 'raw'>>({})
+let offDelta: (() => void) | null = null
+let scrollScheduled = false
+
+/** 流式期间 delta 来得很密：滚底合并到每帧一次，不然滚动条一直抖 */
+function scheduleScroll() {
+  if (scrollScheduled) return
+  scrollScheduled = true
+  requestAnimationFrame(() => {
+    scrollScheduled = false
+    const el = scrollEl.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
+
+function onCoachDelta(e: CoachDeltaEvent) {
+  if (e.handwriteId !== id.value) return
+  const ph = msgs.value.find((m) => m.id === STREAM_ID)
+  if (ph) {
+    if (e.kind === 'reason') ph.reasoning = (ph.reasoning ?? '') + (e.delta ?? '')
+    else if (e.kind === 'text') ph.text += e.delta ?? ''
+    else if (e.kind === 'reset') { ph.text = ''; ph.reasoning = '' }
+    scheduleScroll()
+    return
+  }
+  // reason-zh 到得晚（正文都已落位）：挂在最后一条教练消息上
+  if (e.kind === 'reason-zh' && e.delta) {
+    for (let i = msgs.value.length - 1; i >= 0; i--) {
+      if (msgs.value[i].role === 'coach') { msgs.value[i].reasoningZh = e.delta; break }
+    }
+  }
+}
+
+/** 思考区的开合由用户点 details 决定；流式那条强制展开（正生成的过程不该被折起来） */
+function onThinkToggle(m: CoachMsg, ev: Event) {
+  if (m.id === STREAM_ID) return
+  thinkOpen[String(m.id)] = (ev.target as HTMLDetailsElement).open
+}
+/** 有译文默认看译文；点小按钮在 原文/译文 之间切 */
+function thinkText(m: CoachMsg): string {
+  const wantZh = m.reasoningZh && thinkLang[String(m.id)] !== 'raw'
+  return String(wantZh ? m.reasoningZh : (m.reasoning ?? ''))
+}
+function toggleThinkLang(m: CoachMsg) {
+  thinkLang[String(m.id)] = thinkLang[String(m.id)] === 'raw' ? 'zh' : 'raw'
+}
+
+/** 教练 markdown 里的外链：Electron 里导航会整窗跳走，一律交给系统浏览器 */
+function onMdClick(e: MouseEvent) {
+  const a = (e.target as HTMLElement).closest?.('a')
+  if (!a) return
+  e.preventDefault()
+  const href = a.getAttribute('href') ?? ''
+  if (/^https?:\/\//.test(href)) void ipc.app.openExternal(href)
+}
 
 /* ---------------- 调试 ---------------- */
 const dbg = ref<DebugState | null>(null)
@@ -323,11 +386,16 @@ async function ask(text?: string) {
   draft.value = ''
   // 先把自己的话推进去：等模型期间界面不能像没反应
   msgs.value.push({ id: -Date.now(), role: 'user', text: q, scenario: null, reasoning: null, run: null, at: nowText() })
+  // 占位消息：思考/正文随 delta 一点点长出来，正式消息回来后整条替换
+  const turnId = Date.now()
+  msgs.value.push({ id: STREAM_ID, role: 'coach', text: '', scenario: null, reasoning: '', reasoningZh: null, run: null, at: nowText() })
   asking.value = true
   void scrollBottom()
   try {
-    const r = await ipc.handwrite.coachAsk(id.value, q, code.value, driver.value, selectedEndpointId.value || undefined)
-    msgs.value.push(r.msg)
+    const r = await ipc.handwrite.coachAsk(id.value, q, code.value, driver.value, selectedEndpointId.value || undefined, turnId)
+    const i = msgs.value.findIndex((m) => m.id === STREAM_ID)
+    if (i >= 0) msgs.value.splice(i, 1, r.msg)
+    else msgs.value.push(r.msg)
     state.value = r.state
     // 这次是兜底端点回的：得让用户知道，不然他会以为主力模型突然变笨了
     fallbackNote.value = r.fallbackNote ?? ''
@@ -341,11 +409,12 @@ async function ask(text?: string) {
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e)
     fallbackNote.value = ''
-    msgs.value.push({
-      id: -Date.now(), role: 'coach',
-      text: `（这次没连上模型：${msg}）\n\n首选端点和备用端点都没回。可以：① 起一下本地模型服务；② 去「设置 → AI 端点」看哪个端点还活着；③ 对话头右上角换个模型再问。代码和对话都还在。`,
-      scenario: null, reasoning: null, run: null, at: nowText()
+    const i = msgs.value.findIndex((m) => m.id === STREAM_ID)
+    const errText = `（这次没连上模型：${msg}）\n\n首选端点和备用端点都没回。可以：① 起一下本地模型服务；② 去「设置 → AI 端点」看哪个端点还活着；③ 对话头右上角换个模型再问。代码和对话都还在。`
+    if (i >= 0) msgs.value.splice(i, 1, {
+      id: -Date.now(), role: 'coach', text: errText, scenario: null, reasoning: null, reasoningZh: null, run: null, at: nowText()
     })
+    else msgs.value.push({ id: -Date.now(), role: 'coach', text: errText, scenario: null, reasoning: null, reasoningZh: null, run: null, at: nowText() })
     if (/端点|endpoint/i.test(msg)) toast.err('没连上模型：去「设置」看端点，或换个模型')
   } finally {
     asking.value = false
@@ -417,6 +486,8 @@ onMounted(() => {
   void load()
   void loadModelLabel()
   window.addEventListener('keydown', onDbgKey)
+  // 主进程的思考/正文增量推送：整个组件生命周期挂着，换题由 handwriteId 过滤
+  offDelta = window.forgeEvents.onCoachDelta(onCoachDelta)
 })
 // KeepAlive 回来时只在「题目换了」的情况下重载（同一个题不该把对话重新拉一遍）
 onActivated(() => {
@@ -432,6 +503,8 @@ onBeforeUnmount(() => {
   if (syntaxTimer) clearTimeout(syntaxTimer)
   if (saveTimer) clearTimeout(saveTimer)
   window.removeEventListener('keydown', onDbgKey)
+  offDelta?.()
+  offDelta = null
   // 离开页面：调试窗口必须关（它是真的在跑代码，不能留着）
   void stopDebug()
   // 离开页面立刻落一次盘，不等防抖
@@ -696,19 +769,39 @@ onBeforeUnmount(() => {
           <button type="button" class="btn xs" @click="fallbackNote = ''">知道了</button>
         </div>
 
-        <div ref="scrollEl" class="msgs">
+        <div ref="scrollEl" class="msgs" @click="onMdClick">
           <div v-for="m in msgs" :key="m.id" class="msg" :class="m.role">
             <div class="bubble">
-              <template v-for="(p, i) in partsOf(m.text)" :key="i">
-                <pre v-if="p.t === 'code'" class="bubble-code">{{ p.v }}</pre>
-                <span v-else class="bubble-text">{{ p.v }}</span>
+              <!-- 教练的话是 markdown：加粗/列表/行内代码/代码块/示意图都在这里渲染 -->
+              <div v-if="m.role === 'coach'" class="md-body" v-html="renderCoachMd(m.text)" />
+              <template v-else>
+                <template v-for="(p, i) in partsOf(m.text)" :key="i">
+                  <pre v-if="p.t === 'code'" class="bubble-code">{{ p.v }}</pre>
+                  <span v-else class="bubble-text">{{ p.v }}</span>
+                </template>
               </template>
+              <!-- 流式生成中的光标：有字跟着字闪，没字单独闪（说明在思考） -->
+              <span v-if="m.id === STREAM_ID" class="caret" aria-hidden="true" />
             </div>
 
-            <!-- 它这一轮的思考过程：默认展开（用户要看的就是这个），限高可滚，不挤掉正文 -->
-            <details v-if="m.reasoning" class="think" open>
-              <summary>思考过程 <span class="faint">· {{ m.reasoning.length }} 字</span></summary>
-              <pre class="think-body">{{ m.reasoning }}</pre>
+            <!-- 思考过程：流式生成时强制展开（就是要看着它想），平时默认折叠、点开才占地方。
+                 模型思考常是英文，翻译到账后默认显示译文，可以切回原文 -->
+            <details
+              v-if="m.reasoning || m.reasoningZh"
+              class="think"
+              :open="m.id === STREAM_ID ? true : (thinkOpen[String(m.id)] ?? false)"
+              @toggle="onThinkToggle(m, $event)"
+            >
+              <summary>
+                <span>思考过程</span>
+                <button
+                  v-if="m.reasoningZh && m.reasoning"
+                  type="button" class="think-lang"
+                  @click.prevent.stop="toggleThinkLang(m)"
+                >{{ (thinkLang[String(m.id)] ?? 'zh') === 'zh' ? '看原文' : '看译文' }}</button>
+                <span class="faint">· {{ thinkText(m).length }} 字{{ m.reasoningZh && (thinkLang[String(m.id)] ?? 'zh') === 'zh' ? ' · 译' : '' }}</span>
+              </summary>
+              <pre class="think-body">{{ thinkText(m) }}</pre>
             </details>
 
             <!-- 场景卡片：聊天里也要给全（用户要求「你得在聊天中把这部分代码输出给我」），
@@ -773,6 +866,11 @@ onBeforeUnmount(() => {
 .wsig { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: var(--r-pill); background: var(--surface-2); border: 1px solid var(--border); flex: 0 1 auto; min-width: 0 }
 .wsig-label { font-size: 10.5px; color: var(--text-faint); white-space: nowrap }
 .wsig code { font-family: var(--mono); font-size: 11.5px; color: var(--accent-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+/* 「从头再来」四个字不能被挤成竖排：按钮不许换行不许压缩，空间不够时先让题目简介收窄 */
+.whead .btn { flex: 0 0 auto; white-space: nowrap }
+.wtitle { min-width: 120px }
+.wbrief { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 42vw }
+@media (max-width: 1360px) { .wsig { display: none } }
 .btn.arm { color: var(--bad); border-color: color-mix(in oklab, var(--bad) 35%, var(--border)) }
 
 .loading { margin: var(--sp-6); display: grid; gap: var(--sp-2); justify-items: start }
@@ -915,6 +1013,41 @@ onBeforeUnmount(() => {
   font-family: var(--mono); font-size: 11px; line-height: 1.55;
   color: var(--text-dim); max-height: 220px; overflow: auto;
 }
+.think-lang {
+  border: 0; background: none; color: var(--accent); cursor: pointer;
+  font-size: 10.5px; padding: 0 2px; text-decoration: underline dotted;
+}
+
+/* ---------- 教练 markdown 排版 ---------- */
+.md-body { min-width: 0 }
+.md-body p { margin: 0 0 6px }
+.md-body p:last-child { margin-bottom: 0 }
+.md-body ul, .md-body ol { margin: 4px 0; padding-left: 18px }
+.md-body li { margin: 2px 0 }
+.md-body code {
+  font-family: var(--mono); font-size: 11.5px; padding: 1px 5px;
+  border-radius: var(--r-sm); background: var(--surface-3); border: 1px solid var(--border);
+}
+.md-body pre.coach-code {
+  margin: 6px 0; padding: 8px 10px; overflow: auto;
+  background: var(--surface-3); border: 1px solid var(--border); border-radius: var(--r-sm);
+}
+.md-body pre.coach-code code { background: none; border: 0; padding: 0; font-size: 11.5px; white-space: pre }
+.md-body a { color: var(--accent); text-decoration: underline }
+.md-body strong { color: var(--text); font-weight: 650 }
+.md-body blockquote { margin: 6px 0; padding: 2px 10px; border-left: 2px solid var(--border); color: var(--text-dim) }
+.md-body img { max-width: 100%; border-radius: var(--r-sm) }
+/* bot 画的示意图：占据气泡全部宽度但封顶。底色固定深色——提示词让模型按深底配色
+   （浅蓝线 + 浅灰字），浅色主题下若跟 surface 变量走，浅字会看不见 */
+.md-body img.coach-svg { display: block; margin: 6px auto; width: 100%; max-width: 520px; height: auto; background: #20242e; border: 1px solid var(--border) }
+
+/* 流式光标：跟着最后一块内容闪 */
+.caret {
+  display: inline-block; width: 7px; height: 13px; margin-left: 2px;
+  background: var(--accent); vertical-align: text-bottom;
+  animation: caret-blink 1s steps(2) infinite;
+}
+@keyframes caret-blink { 50% { opacity: 0 } }
 
 .scenario { border: 1px solid color-mix(in oklab, var(--accent) 24%, var(--border)); border-radius: var(--r-md); background: var(--surface); overflow: hidden }
 .sc-head { display: flex; align-items: center; gap: 5px; padding: 5px 9px; background: color-mix(in oklab, var(--accent) 7%, var(--surface-2)); font-size: 11px; color: var(--accent-2); font-weight: 600 }

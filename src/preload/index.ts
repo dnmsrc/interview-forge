@@ -66,4 +66,17 @@ const bridge = buildBridge()
 contextBridge.exposeInMainWorld('forge', bridge)
 contextBridge.exposeInMainWorld('forgeMeta', { platform: process.platform, versions: process.versions })
 
+/**
+ * 主进程主动推送的事件通道（与 invoke 请求-响应相对）。
+ * 目前只有教练流式输出在用：思考/正文增量逐段推过来，界面边收边画。
+ * 返回值是取消订阅的函数，组件卸载时要调，不然换页后还在收旧事件。
+ */
+contextBridge.exposeInMainWorld('forgeEvents', {
+  onCoachDelta(cb: (payload: unknown) => void): () => void {
+    const h = (_e: Electron.IpcRendererEvent, payload: unknown) => cb(payload)
+    ipcRenderer.on('handwrite:coach-delta', h)
+    return () => ipcRenderer.removeListener('handwrite:coach-delta', h)
+  }
+})
+
 export type { ForgeApi }
