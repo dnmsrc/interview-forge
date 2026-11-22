@@ -31,6 +31,14 @@ const props = withDefaults(defineProps<{
    */
   marks?: { line: number; kind?: 'err' | 'warn' }[]
   /**
+   * 行内报错：和 marks 的区别是「带话」——marks 只指出位置，解释放在右下角；
+   * diagnostics 把这句话挂到出错行的行尾，用户改错时眼睛不用在代码和角落之间来回跳。
+   *
+   * line 是真实文本的行号（1 基）；折叠时由编辑器自己映射到可见行，
+   * 被折进块里的行不画，避免行号错位到别的代码上。
+   */
+  diagnostics?: { line: number; message: string; fix?: string; kind?: 'err' | 'warn' }[]
+  /**
    * 整块框选：判据失败但报错位置在用户代码里没抛帧时（断言类的失败都是这样），
    * 精确到行是猜的，精确到「块」是确定的——这一块就是这一步要写的东西。
    * 于是整块描边 + 极淡底，配合右下角那条气泡说话。
@@ -62,6 +70,7 @@ const props = withDefaults(defineProps<{
   readonly: false,
   minHeight: 320,
   marks: () => [],
+  diagnostics: () => [],
   block: null,
   breakpoints: () => [],
   activeLine: null,
@@ -101,14 +110,147 @@ const padLeft = ref(14)
 const charW = ref(7.8)
 
 const lineCount = computed(() => Math.max(1, text.value.split('\n').length))
-const lineNumbers = computed(() => Array.from({ length: lineCount.value }, (_, i) => i + 1))
-/** 错误行集合：叠层与行号槽共用，Set 比每行 indexOf 快，也防止重复行号叠两层 */
-const errLines = computed(() => new Set((props.marks ?? []).map((m) => m.line)))
+
+/* ---------------- 代码折叠：块由缩进推导，显示文本与 v-model 严格隔离 ---------------- */
+
+/** 一个可折叠块：start 是首行真实行号（1 基），end 是块末行，count 是会被藏起来的行数 */
+interface FoldBlock { start: number; end: number; count: number }
+
+function isBlankLine(line: string) { return line.trim() === '' }
+
+/** 缩进按显示列算：tab 在 tab-size:2 下占 2 列，只数字符数会把 tab 缩进的块判错 */
+function indentOf(line: string): number {
+  let width = 0
+  for (const ch of line) {
+    if (ch === ' ') width++
+    else if (ch === '\t') width += 2
+    else break
+  }
+  return width
+}
+
+/** 一行占的显示列数（tab 展开成 2 列）——折叠标记与报错气泡的横坐标都靠它 */
+function displayWidth(line: string): number {
+  let width = 0
+  for (const ch of line) width += ch === '\t' ? 2 : 1
+  return width
+}
+
+/**
+ * 从缩进推导所有可折叠块。
+ *
+ * 规则：某行（`class X {` / `function f() {` / `if (...) {` 之类）之后，
+ * 连续「缩进比它更深」的行构成它的块；遇到第一个「非空且缩进不深于它」的行就结束，
+ * 所以块末行不必是 `}`，收在任意一行都行。空行先跳过：块中间的空行算块内，
+ * 末尾的空行不参与末行判定（不把块的尾巴拖进空白里）。
+ * 块总行数（首行 + 被盖住的行）至少 2 才折得动；外层扫描会把嵌套块整个包进去，
+ * 嵌套块自己也各有一条记录，所以嵌套是天然支持的。
+ */
+function buildFoldBlocks(lines: string[]): FoldBlock[] {
+  const blocks: FoldBlock[] = []
+  for (let i = 0; i < lines.length; i++) {
+    if (isBlankLine(lines[i])) continue
+    const base = indentOf(lines[i])
+    let last = i
+    for (let j = i + 1; j < lines.length; j++) {
+      if (isBlankLine(lines[j])) continue
+      if (indentOf(lines[j]) > base) { last = j; continue }
+      break
+    }
+    if (last === i) continue
+    blocks.push({ start: i + 1, end: last + 1, count: last - i })
+  }
+  return blocks
+}
+
+const realLines = computed(() => text.value.split('\n'))
+const foldBlocks = computed(() => buildFoldBlocks(realLines.value))
+const foldByHead = computed(() => {
+  const map = new Map<number, FoldBlock>()
+  for (const b of foldBlocks.value) map.set(b.start, b)
+  return map
+})
+
+/**
+ * 已经折起来的块首行（真实行号）。
+ * 用真实行号而不是显示行号做键：显示行号会随别的块折叠而整体平移，
+ * 拿显示行号存状态，折一处就会把另一处的把手串到别的行上。
+ */
+const foldedLines = ref<number[]>([])
+const foldedHeads = computed(() => new Set(foldedLines.value))
+/** 折叠态：只要有块折着，textarea 里铺的就不是用户代码，而是「显示文本」 */
+const folding = computed(() => foldedLines.value.length > 0)
+
+/** 被折叠块盖住的真实行号（不含首行） */
+const hiddenLines = computed(() => {
+  const hidden = new Set<number>()
+  for (const b of foldBlocks.value) {
+    if (!foldedHeads.value.has(b.start)) continue
+    for (let n = b.start + 1; n <= b.end; n++) hidden.add(n)
+  }
+  return hidden
+})
+
+/** 显示行：真实行号 + 行文本。未折叠时它就是原文的一比一映射 */
+interface DisplayLine { text: string; real: number }
+
+const displayLines = computed<DisplayLine[]>(() => {
+  const out: DisplayLine[] = []
+  for (let i = 1; i <= realLines.value.length; i++) {
+    if (hiddenLines.value.has(i)) continue
+    out.push({ text: realLines.value[i - 1], real: i })
+  }
+  return out
+})
+
+/** 真正铺在 textarea 上的文本：折叠时是假文本，只用于显示，任何路径都不回写 v-model */
+const shownText = computed(() => (folding.value ? displayLines.value.map((l) => l.text).join('\n') : text.value))
+
+const realToDisplay = computed(() => {
+  const map = new Map<number, number>()
+  displayLines.value.forEach((l, i) => map.set(l.real, i + 1))
+  return map
+})
+const displayToReal = computed(() => displayLines.value.map((l) => l.real))
+const shownLineCount = computed(() => Math.max(1, displayLines.value.length))
+const lineNumbers = computed(() => Array.from({ length: shownLineCount.value }, (_, i) => i + 1))
+
+/** 真实行号 → 显示行号；被折起来的行返回 null，所有按行号画的叠层都经过它过滤 */
+function displayOf(real: number): number | null {
+  return realToDisplay.value.get(real) ?? null
+}
+
+interface FoldHandle { real: number; folded: boolean }
+const hasFoldTargets = computed(() => foldBlocks.value.length > 0)
+/** 每一条显示行一个把手位：有块可折的显示 ▾，折着的显示 ▸，其它留空但占住行高 */
+const foldHandles = computed<(FoldHandle | null)[]>(() => displayLines.value.map((l) => {
+  if (!foldByHead.value.has(l.real)) return null
+  return { real: l.real, folded: foldedHeads.value.has(l.real) }
+}))
+
+/**
+ * 错误行集合：叠层与行号槽共用，Set 比每行 indexOf 快，也防止重复行号叠两层。
+ * 从真实行号映射到显示行号：折叠时第 18 行可能正被折在块里，绝不能按 18 画到别的行上。
+ */
+const visibleMarks = computed(() => (props.marks ?? []).flatMap((m) => {
+  const line = displayOf(m.line)
+  return line === null ? [] : [{ line, kind: m.kind }]
+}))
+const errLines = computed(() => new Set(visibleMarks.value.map((m) => m.line)))
 /** 断点行集合：行号槽上画圆点 */
-const bpLines = computed(() => new Set((props.breakpoints ?? []).filter((n) => Number.isInteger(n) && n >= 1)))
+const bpLines = computed(() => new Set((props.breakpoints ?? [])
+  .filter((n) => Number.isInteger(n) && n >= 1)
+  .flatMap((n) => {
+    const line = displayOf(n)
+    return line === null ? [] : [line]
+  })))
+/** 调试暂停行：那一行被折进去时映射不到，就不画（不能按真实行号硬画） */
+const activeLineDisplay = computed(() => (props.activeLine ? displayOf(props.activeLine) : null))
+
 /**
  * 块级框选的归一化结果。
  * 起止行都要夹到当前行数内：代码被删短之后，上一次的块不能画到墙外去。
+ * 折叠时首/末行被藏起来就整块不画——拿真实行号当显示行号会画到别人身上。
  */
 const blockRange = computed(() => {
   const b = props.block
@@ -116,7 +258,10 @@ const blockRange = computed(() => {
   const max = lineCount.value
   const from = Math.max(1, Math.min(b.from, max))
   const to = Math.max(from, Math.min(b.to, max))
-  return { from, to, count: to - from + 1, whole: from === 1 && to === max }
+  const dFrom = displayOf(from)
+  const dTo = displayOf(to)
+  if (dFrom === null || dTo === null) return null
+  return { from: dFrom, to: dTo, count: dTo - dFrom + 1, whole: dFrom === 1 && dTo === shownLineCount.value }
 })
 
 /**
@@ -128,18 +273,124 @@ const blockRange = computed(() => {
  */
 const editEl = ref<HTMLElement | null>(null)
 const boxH = ref(0)
+/** 可视宽度：折叠标记和行尾气泡要把自己夹在编辑器里，不能把右墙算丢 */
+const boxW = ref(600)
 const asideTop = computed<number | null>(() => {
-  const marked = (props.marks ?? []).map((m) => m.line)
-  const line = marked.length ? Math.min(...marked) : blockRange.value?.from
+  const line = visibleMarks.value.length ? Math.min(...visibleMarks.value.map((m) => m.line)) : blockRange.value?.from
   if (!line) return null
   const y = padTop.value + (line - 1) * lineH.value - scrollTop.value + lineH.value
   return Math.max(6, Math.min(y, (boxH.value || 360) - 170))
 })
 /** 末尾补一个换行：让「最后一行为空」也占住一行高度，否则叠层比 textarea 少一行 */
-const highlighted = computed(() => `${highlightCode(text.value, 'js')}\n`)
+const highlighted = computed(() => `${highlightCode(shownText.value, 'js')}\n`)
+
+/* ---------------- 折叠标记：跟着折叠块首行画「⋯ 共 N 行已折叠」 ---------------- */
+
+interface FoldMark { line: number; count: number; left: number; top: number }
+
+const foldMarks = computed<FoldMark[]>(() => {
+  if (!folding.value) return []
+  const W = boxW.value || 600
+  const marks: FoldMark[] = []
+  for (const b of foldBlocks.value) {
+    if (!foldedHeads.value.has(b.start)) continue
+    const line = displayOf(b.start)
+    if (line === null) continue
+    const textLine = displayLines.value[line - 1]?.text ?? ''
+    // 从首行最后一个字符之后开始；首行太长时往左收，宁可轻压一点代码也要让标记留在编辑器里
+    const left = Math.max(6, Math.min(
+      padLeft.value + displayWidth(textLine) * charW.value - scrollLeft.value + 8,
+      W - 126
+    ))
+    marks.push({
+      line,
+      count: b.count,
+      left,
+      top: padTop.value + (line - 1) * lineH.value - scrollTop.value
+    })
+  }
+  return marks
+})
+
+/* ---------------- 行内报错：行底标记 + 行尾气泡 + 悬停完整说明 ---------------- */
+
+interface DiagItem { real: number; display: number; kind: 'err' | 'warn'; message: string; fix: string; title: string }
+
+/**
+ * 可见诊断：line 说的是真实行号。
+ * 折叠时只有还能对上的显示行才画——被折进去的行的诊断不画，
+ * 否则行号会落到别的可见行上，等于给错的代码标红。
+ * 同一行挂多条时只留第一颗气泡：一行只有二十来像素高，叠在一起就全看不清了，
+ * 完整信息在 title 与悬停浮层里。
+ */
+const visibleDiags = computed<DiagItem[]>(() => {
+  const seen = new Set<number>()
+  const out: DiagItem[] = []
+  for (const d of props.diagnostics ?? []) {
+    if (!Number.isInteger(d.line) || d.line < 1) continue
+    const display = displayOf(d.line)
+    if (display === null || seen.has(display)) continue
+    seen.add(display)
+    const kind: 'err' | 'warn' = d.kind === 'warn' ? 'warn' : 'err'
+    const message = String(d.message ?? '')
+    const fix = String(d.fix ?? '')
+    out.push({ real: d.line, display, kind, message, fix, title: fix ? `${message}\n怎么改：${fix}` : message })
+  }
+  return out
+})
+
+const diagByReal = computed(() => {
+  const map = new Map<number, DiagItem>()
+  for (const d of visibleDiags.value) map.set(d.real, d)
+  return map
+})
+
+/** 行底淡红底 + 红色波浪线：复用现有 .ce-band.err；kind 是 warn 时换琥珀色那一套 */
+const diagBands = computed(() => visibleDiags.value.map((d) => ({ key: `dg${d.real}`, line: d.display, kind: d.kind })))
+
+interface DiagBadge { real: number; kind: 'err' | 'warn'; message: string; title: string; left: number; top: number; maxW: number }
+
+/**
+ * 行尾气泡定位：从该行最后一个字符之后开始，不压住代码；
+ * 行太长（行尾已超过可见宽度的 70%）时改成贴编辑器右缘、宽度压到可见宽度的 30% 以内并省略，
+ * 否则气泡会整条飘出屏外，等于没提示。完整 message 在 title 和悬停浮层里。
+ */
+const diagBadges = computed<DiagBadge[]>(() => {
+  const W = boxW.value || 600
+  const gap = 6
+  return visibleDiags.value.map((d) => {
+    const textLine = displayLines.value[d.display - 1]?.text ?? ''
+    const endX = padLeft.value + displayWidth(textLine) * charW.value - scrollLeft.value
+    let left = endX + gap
+    let maxW = W - gap - left
+    if (endX > W * 0.7) {
+      // 长行：先给气泡 30% 的固定上限，再贴右缘；行尾已经顶到右墙时只能落在墙角那点缝里
+      maxW = Math.max(48, Math.min(240, Math.floor(W * 0.3)))
+      left = Math.max(gap, Math.min(endX + gap, W - gap - maxW))
+      maxW = Math.max(48, W - gap - left)
+    } else {
+      maxW = Math.max(48, Math.min(maxW, 300))
+    }
+    left = Math.max(4, Math.min(left, W - 40))
+    return {
+      real: d.real,
+      kind: d.kind,
+      message: d.message,
+      title: d.title,
+      left,
+      top: padTop.value + (d.display - 1) * lineH.value - scrollTop.value + 2,
+      maxW
+    }
+  })
+})
 
 watch(() => props.modelValue, (v) => {
   if (v === text.value) return
+  // 外部换了一整段代码（切关/重置）：折叠状态是对着旧代码折的，行号已经对不上，全部作废。
+  // 注意这里先清折叠再写 text——否则 watch 回调里 text 一变，displayLines 会拿旧折叠算一帧
+  foldedLines.value = []
+  hideVarTip()
+  hideDiagTip()
   text.value = v
   void nextTick(() => {
     syncCaret()
@@ -154,17 +405,32 @@ watch(() => props.modelValue, (v) => {
 })
 
 watch(lineCount, () => { void nextTick(syncCaret) })
+/** 折叠/展开会改显示行数：光标行（行号槽里的高亮）要按新文本重新算 */
+watch(shownLineCount, () => { void nextTick(syncCaret) })
+
+// 诊断换了（重新判题）就把旧说明收掉，避免浮层指向已经不存在的那一行
+watch(() => props.diagnostics, () => { hideDiagTip() })
 
 function onInput(e: Event) {
+  // 折叠态 textarea 是 readonly，正常走不到这里；但这是「假文本外泄」的最近一道门：
+  // 真被脚本写入了，也立刻拉回显示文本，并且绝不 emit（假文本外泄就是把用户代码写坏）
+  if (folding.value) {
+    const el = e.target as HTMLTextAreaElement
+    if (el.value !== shownText.value) el.value = shownText.value
+    return
+  }
   const el = e.target as HTMLTextAreaElement
   text.value = el.value
   emit('update:modelValue', el.value)
   hideVarTip()
+  hideDiagTip()
   syncCaret()
 }
 
 /** 把新全文写回内部状态，并同步 DOM 光标（Vue 的 patch 在微任务后，先手写避免闪一跳） */
 function applyEdit(next: string, start: number, end = start) {
+  // 折叠态一律不许改真值：Tab/Enter 的自动缩进在假文本上算出来的 offset 毫无意义
+  if (folding.value) return
   const el = ta.value
   if (!el) return
   text.value = next
@@ -177,6 +443,13 @@ function applyEdit(next: string, start: number, end = start) {
 function syncCaret() {
   const el = ta.value
   if (!el) return
+  // 折叠态 textarea 里是「显示文本」，光标位置在真实代码里没有含义：
+  // 行号槽不画当前行，否则高亮会落在假文本算出来的随便一行上
+  if (folding.value) {
+    caretLine.value = 0
+    selRange.value = null
+    return
+  }
   const pos = el.selectionStart
   caretLine.value = el.value.slice(0, pos).split('\n').length
   if (el.selectionEnd > el.selectionStart) {
@@ -200,6 +473,9 @@ function syncScroll() {
   scrollLeft.value = el.scrollLeft
   if (gutter.value) gutter.value.scrollTop = el.scrollTop
   hideVarTip()
+  // 报错浮层是贴在某一行的坐标上画的，滚动后坐标系变了；鼠标没动时重定位会像「它自己换了行」，
+  // 直接收掉，下次 mousemove 再浮出来（和变量浮层同一套策略）
+  hideDiagTip()
 }
 
 function onScroll() {
@@ -214,6 +490,9 @@ function onKeydown(e: KeyboardEvent) {
     return
   }
   if (props.readonly) return
+  // 折叠态 textarea 上是只读的显示文本：Tab/Enter 不能在假文本里算缩进，
+  // 等用户点一下编辑器（onEditorClick 会先展开再聚焦）再继续写
+  if (folding.value) return
   if (e.key === 'Tab') {
     e.preventDefault()
     handleTab(e.shiftKey)
@@ -302,6 +581,132 @@ function focusEditor() {
   if (document.activeElement !== ta.value) ta.value?.focus()
 }
 
+/* ---------------- 折叠交互：展开/折叠只切换「显示文本」，真值永远不动 ---------------- */
+
+/**
+ * 展开全部折叠并回到真实文本。
+ *
+ * 为什么展开任意一块就把所有块都展开：折叠态下 textarea 里铺的是「假文本」，
+ * 只要还留着一块折着，屏幕上就不是「真实文本 + 可编辑」——
+ * 这和隔离要求冲突，所以任何一次展开都等于退出折叠态。滚到点击的那块首行，
+ * 用户原来的阅读位置不会丢。
+ */
+function unfoldAll(scrollTo?: number) {
+  if (!folding.value) return
+  foldedLines.value = []
+  hideVarTip()
+  hideDiagTip()
+  void nextTick(() => {
+    syncCaret()
+    if (scrollTo) scrollRealLineIntoView(scrollTo)
+    else syncScroll()
+  })
+}
+
+/** 把真实文本的某一行带进视野；已经在视野里就不动滚动，避免展开时视野乱跳 */
+function scrollRealLineIntoView(line: number) {
+  const el = ta.value
+  if (!el) return
+  const max = text.value.split('\n').length
+  const n = Math.max(1, Math.min(line, max))
+  const vh = el.clientHeight
+  const top = padTop.value + (n - 1) * lineH.value
+  if (top < el.scrollTop || top + lineH.value > el.scrollTop + vh) {
+    el.scrollTop = Math.max(0, top - vh / 3)
+  }
+  syncScroll()
+}
+
+/** 点把手：没折的折起来，折着的展开；展开走 unfoldAll（一次性退出折叠态） */
+function toggleFold(real: number) {
+  hideVarTip()
+  hideDiagTip()
+  if (foldedHeads.value.has(real)) { unfoldAll(real); return }
+  const block = foldByHead.value.get(real)
+  if (!block) return
+  // 折外层时把里层的折叠标记一并丢掉：里层首行马上会被盖住，
+  // 留着它只会在展开外层后突然冒出一个状态不明的 ▸
+  foldedLines.value = foldedLines.value
+    .filter((n) => n < block.start || n > block.end)
+    .concat(real)
+    .sort((a, b) => a - b)
+  // 折叠后 textarea 的值换成显示文本，焦点还留在里面的话光标会落在假文本上
+  if (document.activeElement === ta.value) ta.value?.blur()
+  void nextTick(() => {
+    syncCaret()
+    scrollRealLineIntoView(real)
+  })
+}
+
+/** 折叠态点编辑器：先在显示文本里记下点的是哪一行，展开后把光标送回真实代码的对应位置 */
+function expandAllFromClick(e: MouseEvent) {
+  const el = ta.value
+  let real = displayToReal.value[0] ?? 1
+  let col = 0
+  if (el) {
+    const r = el.getBoundingClientRect()
+    const y = e.clientY - r.top + el.scrollTop - padTop.value
+    const display = Math.max(1, Math.min(displayLines.value.length, Math.floor(y / lineH.value) + 1))
+    real = displayToReal.value[display - 1] ?? real
+    const x = e.clientX - r.left + el.scrollLeft - padLeft.value
+    col = Math.max(0, Math.floor(x / charW.value))
+  }
+  foldedLines.value = []
+  hideVarTip()
+  hideDiagTip()
+  void nextTick(() => {
+    const area = ta.value
+    if (!area || props.readonly) return
+    area.focus()
+    setCaretAt(real, col)
+  })
+}
+
+/** 按真实行号/列号放光标，并把光标行带进视野 */
+function setCaretAt(line: number, col: number) {
+  const el = ta.value
+  if (!el) return
+  const lines = text.value.split('\n')
+  const n = Math.max(1, Math.min(line, lines.length))
+  let offset = 0
+  for (let i = 0; i < n - 1; i++) offset += lines[i].length + 1
+  const pos = offset + Math.min(Math.max(0, col), lines[n - 1].length)
+  el.setSelectionRange(pos, pos)
+  const vh = el.clientHeight
+  const top = padTop.value + (n - 1) * lineH.value
+  if (top < el.scrollTop || top + lineH.value > el.scrollTop + vh) {
+    el.scrollTop = Math.max(0, top - vh / 3)
+  }
+  syncScroll()
+  syncCaret()
+}
+
+function onEditorClick(e: MouseEvent) {
+  if (props.readonly) return
+  // 折叠态：「点了没反应」是最不可接受的，直接展开全部再聚焦并把光标落到点击位置
+  if (folding.value) { expandAllFromClick(e); return }
+  focusEditor()
+}
+
+/** 行号槽点击：折叠后行号是「显示文本」的编号，换算回真实行号再交给上层 */
+function toggleBreakpointAt(displayLine: number) {
+  const real = displayToReal.value[displayLine - 1]
+  if (!real) return
+  emit('toggleBreakpoint', real)
+}
+
+/**
+ * 外部要按行号定位/聚焦时，折叠态下先全部展开（显示文本里根本没有那一行），
+ * 等 DOM 换回真实文本的下一个微任务再执行原动作。
+ */
+function withUnfolded(run: () => void) {
+  if (!folding.value) { run(); return }
+  foldedLines.value = []
+  hideVarTip()
+  hideDiagTip()
+  void nextTick(run)
+}
+
 function bandStyle(line: number, count = 1) {
   return {
     top: `${padTop.value + (line - 1) * lineH.value}px`,
@@ -315,8 +720,11 @@ function bandStyle(line: number, count = 1) {
  * 不能因为「讲解跟不上代码」而弹错误打断人。
  */
 function focusTodo(todo: string) {
+  if (!todo) return
+  // 折叠态下 textarea 里是显示文本，indexOf 出来的位置在真实文本里对不上，先展开
+  if (folding.value) { withUnfolded(() => focusTodo(todo)); return }
   const el = ta.value
-  if (!el || !todo) return
+  if (!el) return
   const needle = String(todo)
   const at = text.value.indexOf(needle)
   if (at < 0) return
@@ -338,8 +746,11 @@ defineExpose({ focusTodo, focusLine, scrollToLine })
  * 抢焦点会把用户正在写的光标顶走，所以和 focusLine 分开。
  */
 function scrollToLine(line: number) {
+  if (!Number.isInteger(line) || line < 1) return
+  // 显示文本里没有真实行号那一行，先展开全部再滚
+  if (folding.value) { withUnfolded(() => scrollToLine(line)); return }
   const el = ta.value
-  if (!el || !Number.isInteger(line) || line < 1) return
+  if (!el) return
   if (line > text.value.split('\n').length) return
   const viewH = el.clientHeight
   const target = Math.max(0, padTop.value + (line - 1) * lineH.value - viewH / 2)
@@ -352,8 +763,11 @@ function scrollToLine(line: number) {
  * 行号越界（比如那行已经被删掉）就静默不动，不因为「标红的行没了」打断人。
  */
 function focusLine(line: number) {
+  if (!Number.isInteger(line) || line < 1) return
+  // 折叠态下按真实行号放光标会落到假文本上，先展开全部
+  if (folding.value) { withUnfolded(() => focusLine(line)); return }
   const el = ta.value
-  if (!el || !Number.isInteger(line) || line < 1) return
+  if (!el) return
   const lines = text.value.split('\n')
   if (line > lines.length) return
   let offset = 0
@@ -399,7 +813,11 @@ onMounted(() => {
   // 浮现层要按容器高度把位置夹在编辑器里面，窗口/布局一变就得重算
   if (editEl.value) {
     boxH.value = editEl.value.clientHeight
-    ro = new ResizeObserver(() => { boxH.value = editEl.value?.clientHeight ?? 0 })
+    boxW.value = editEl.value.clientWidth
+    ro = new ResizeObserver(() => {
+      boxH.value = editEl.value?.clientHeight ?? 0
+      boxW.value = editEl.value?.clientWidth ?? 0
+    })
     ro.observe(editEl.value)
   }
 })
@@ -460,6 +878,52 @@ function hideVarTip() {
   varTip.value = null
 }
 
+/* ---------------- 行内报错的悬停说明 ---------------- */
+
+/** 报错浮层：内容比变量浮层长（message 可能一整句，还有 fix），位置同样相对编辑器容器 */
+const diagTip = ref<{ left: number; top: number; below: boolean; line: number; message: string; fix: string } | null>(null)
+
+function hideDiagTip() {
+  diagTip.value = null
+}
+
+/**
+ * 浮出某一真实行的完整说明。
+ * 行号先映射到显示行（折叠后真实行号不能直接用），横向贴着该行尾部收进编辑器内；
+ * 太靠顶时翻到行下方，否则说明会被编辑器上沿裁掉。
+ */
+function showDiagTip(real: number) {
+  const d = diagByReal.value.get(real)
+  const display = displayOf(real)
+  if (!d || display === null) return
+  // 已经在显示这一行就不重复摆位，免得鼠标每动一像素都重建对象
+  if (diagTip.value?.line === real) return
+  hideVarTip()
+  const W = boxW.value || 600
+  const lineTop = padTop.value + (display - 1) * lineH.value - scrollTop.value
+  const below = lineTop < 70
+  const endX = padLeft.value + displayWidth(displayLines.value[display - 1]?.text ?? '') * charW.value - scrollLeft.value
+  diagTip.value = {
+    left: Math.max(150, Math.min(W - 150, endX + 30)),
+    top: below ? lineTop + lineH.value + 6 : lineTop - 4,
+    below,
+    line: real,
+    message: d.message,
+    fix: d.fix
+  }
+}
+
+/** 鼠标停在第 displayLine 个显示行上：有诊断就浮说明，返回是否命中（命中时不再弹取值浮层） */
+function hoverDiagAt(displayLine: number): boolean {
+  const real = displayToReal.value[displayLine - 1]
+  if (!real || !diagByReal.value.has(real)) {
+    hideDiagTip()
+    return false
+  }
+  showDiagTip(real)
+  return true
+}
+
 /**
  * 把「行内的显示列」换算成「字符串下标」。
  * tab 按编辑器的 tab-size:2 展开成 2 列——不处理它，含 tab 的行会查错列。
@@ -500,12 +964,19 @@ function tokenAt(lineNo: number, col: number): string | null {
 }
 
 function onTaMouseMove(e: MouseEvent) {
-  const enabled = props.hoverEval || props.hoverVars.length
   const el = ta.value
-  if (!enabled || !el) return
+  // 既没有行内诊断、也没有取值悬停能力时（普通写代码的常态），连坐标都不用换算，
+  // 保持原来的廉价路径；这条能力全是可选 prop 带来的，不传就不该有额外开销
+  if (!el || (!visibleDiags.value.length && !props.hoverEval && !props.hoverVars.length)) return
   const r = el.getBoundingClientRect()
-  const x = e.clientX - r.left + el.scrollLeft - padLeft.value
   const y = e.clientY - r.top + el.scrollTop - padTop.value
+  // 悬停在哪一行，就把那一行的报错说明浮出来（折叠态下显示行也能映射回真实行）
+  const hasDiag = hoverDiagAt(Math.floor(y / lineH.value) + 1)
+  // 折叠态 textarea 里是显示文本，列号/变量名和真实代码对不上，取值悬停整段关掉；
+  // 有报错说明时也优先让说明上屏，两层浮层叠在一起就都读不清了
+  const enabled = !folding.value && (props.hoverEval || props.hoverVars.length)
+  if (!enabled || hasDiag) { hideVarTip(); return }
+  const x = e.clientX - r.left + el.scrollLeft - padLeft.value
   const lineNo = Math.floor(y / lineH.value)
   // floor 不是 round：字符正中央（n.5 个字宽）round 会跳到下一列，
   // 单字符变量（参数 n）就永远悬停不中（实测踩过）
@@ -557,6 +1028,7 @@ function showTip(token: string, value: string, mx: number, my: number) {
 
 function onTaMouseLeave() {
   hideVarTip()
+  hideDiagTip()
 }
 
 // 悬停能力没了（调试结束 / 没停在帧上）时，浮层必须跟着收——
@@ -569,17 +1041,29 @@ watch(() => [props.hoverEval, props.hoverVars.length], () => { hideVarTip() })
     <!-- 行号槽：独立滚动容器，滚动位置由 textarea 的 scroll 事件驱动。
          也是断点槽：点一下行号 = 在这一行设/取消断点（调试器那一侧的数据源） -->
     <div ref="gutter" class="ce-gutter">
-      <div class="ce-lns">
-        <span
-          v-for="n in lineNumbers" :key="n" class="ce-ln"
-          :class="{ cur: n === caretLine, err: errLines.has(n), bp: bpLines.has(n), act: n === activeLine }"
-          :title="bpLines.has(n) ? '点一下取消断点' : '点一下在这一行设断点'"
-          @click.stop="$emit('toggleBreakpoint', n)"
-        >{{ n }}</span>
+      <div class="ce-gutinner">
+        <div class="ce-lns">
+          <span
+            v-for="n in lineNumbers" :key="n" class="ce-ln"
+            :class="{ cur: n === caretLine, err: errLines.has(n), bp: bpLines.has(n), act: n === activeLineDisplay }"
+            :title="bpLines.has(n) ? '点一下取消断点' : '点一下在这一行设断点'"
+            @click.stop="toggleBreakpointAt(n)"
+          >{{ n }}</span>
+        </div>
+        <!-- 折叠把手列：和行号放在同一个滚动内容里（同一个 scrollTop、同一个行高变量），
+             绝不各自滚动——两边只要差一行，把手就会指到别的代码上 -->
+        <div v-if="hasFoldTargets" class="ce-folds">
+          <span
+            v-for="(h, i) in foldHandles" :key="'fh' + i" class="ce-fh"
+            :class="{ has: !!h, folded: h?.folded }"
+            :title="h ? (h.folded ? '展开这一段' : '折叠这一段') : ''"
+            @click.stop="h && toggleFold(h.real)"
+          >{{ h ? (h.folded ? '▸' : '▾') : '' }}</span>
+        </div>
       </div>
     </div>
 
-    <div ref="editEl" class="ce-edit" @click="focusEditor" @pointermove="onPointerMove">
+    <div ref="editEl" class="ce-edit" @click="onEditorClick" @pointermove="onPointerMove">
       <!-- 行高亮叠层 + 语法高亮叠层：都在 textarea 下面，纯视觉、不接管鼠标事件 -->
       <div class="ce-overlay" aria-hidden="true">
         <div class="ce-bands" :style="{ transform: `translateY(${-scrollTop}px)` }">
@@ -590,10 +1074,13 @@ watch(() => [props.hoverEval, props.hoverVars.length], () => { hideVarTip() })
             class="ce-block" :class="{ whole: blockRange.whole }"
             :style="bandStyle(blockRange.from, blockRange.count)"
           />
-          <span v-for="m in marks" :key="'mk' + m.line + (m.kind ?? 'err')" class="ce-band" :class="m.kind === 'warn' ? 'warn' : 'err'" :style="bandStyle(m.line)" />
-          <span class="ce-band cur" :style="bandStyle(caretLine)" />
+          <span v-for="m in visibleMarks" :key="'mk' + m.line + (m.kind ?? 'err')" class="ce-band" :class="m.kind === 'warn' ? 'warn' : 'err'" :style="bandStyle(m.line)" />
+          <!-- 行内报错：淡红底 + 行底波浪线复用 .ce-band.err；行尾气泡另画在 marklayer 里 -->
+          <span v-for="d in diagBands" :key="d.key" class="ce-band" :class="d.kind === 'warn' ? 'warn' : 'err'" :style="bandStyle(d.line)" />
+          <!-- 折叠态没有「当前行」可言（光标在假文本里），不画光标行底 -->
+          <span v-if="!folding" class="ce-band cur" :style="bandStyle(caretLine)" />
           <!-- 调试暂停行画在最后：它比光标行更「当下」，不能被盖住 -->
-          <span v-if="activeLine" class="ce-band act" :style="bandStyle(activeLine)" />
+          <span v-if="activeLineDisplay" class="ce-band act" :style="bandStyle(activeLineDisplay)" />
         </div>
         <pre
           class="ce-hl"
@@ -604,8 +1091,8 @@ watch(() => [props.hoverEval, props.hoverVars.length], () => { hideVarTip() })
       <textarea
         ref="ta"
         class="ce-ta"
-        :value="text"
-        :readonly="readonly"
+        :value="shownText"
+        :readonly="readonly || folding"
         :style="{ minHeight: `${minHeight}px` }"
         spellcheck="false"
         autocapitalize="off"
@@ -622,11 +1109,33 @@ watch(() => [props.hoverEval, props.hoverVars.length], () => { hideVarTip() })
         @mousemove="onTaMouseMove"
         @mouseleave="onTaMouseLeave"
       />
+      <!-- 折叠标记与行内报错气泡：必须画在 textarea 之上（叠层在 textarea 下面会被它盖住），
+           整层不接鼠标事件，只有气泡自己开 pointer-events 用来悬停出完整说明 -->
+      <div class="ce-marklayer">
+        <span
+          v-for="m in foldMarks" :key="'fm' + m.line" class="ce-foldmark"
+          :style="{ left: `${m.left}px`, top: `${m.top}px` }"
+        >⋯ 共 {{ m.count }} 行已折叠</span>
+        <span
+          v-for="b in diagBadges" :key="'dg' + b.real" class="ce-diag"
+          :class="{ warn: b.kind === 'warn' }"
+          :style="{ left: `${b.left}px`, top: `${b.top}px`, maxWidth: `${b.maxW}px` }"
+          :title="b.title"
+          @mouseenter="showDiagTip(b.real)"
+          @mouseleave="hideDiagTip()"
+          @click.stop
+        >{{ b.message }}</span>
+      </div>
       <!-- 悬停取值浮层：调试暂停时，鼠标下的变量/属性链直接浮出当前值 -->
       <div v-if="varTip" class="ce-vartip" :class="{ below: varTip.below }" :style="{ left: `${varTip.x}px`, top: `${varTip.y}px` }">
         <span class="vt-name">{{ varTip.title }}</span>
         <span class="vt-sep">:</span>
         <span class="vt-val">{{ varTip.value }}</span>
+      </div>
+      <!-- 行内报错的完整说明：message + 可选的「怎么改」 -->
+      <div v-if="diagTip" class="ce-vartip ce-diagtip" :class="{ below: diagTip.below }" :style="{ left: `${diagTip.left}px`, top: `${diagTip.top}px` }">
+        <div class="dt-msg">{{ diagTip.message }}</div>
+        <div v-if="diagTip.fix" class="dt-fix">怎么改：{{ diagTip.fix }}</div>
       </div>
       <!-- 浮现层：脱离布局流，浮在编辑器右下角。判据的结论从这里说话，不挤占代码的宽度 -->
       <div class="ce-aside"><slot name="aside" :top="asideTop" /></div>
@@ -654,7 +1163,24 @@ watch(() => [props.hoverEval, props.hoverVars.length], () => { hideVarTip() })
   border-right: 1px solid var(--border);
   user-select: none;
 }
-.ce-lns { padding: 10px 0; min-width: 48px }
+.ce-gutinner { display: flex; align-items: flex-start }
+.ce-lns { padding: 10px 0; min-width: 48px; flex: 0 0 auto }
+/* 折叠把手列：行高和行号槽共用 --ce-lh、上内边距同为 10px，
+   并且和行号放在同一个滚动内容里，所以 .ce-gutter.scrollTop 一动两边一起动，不会错行 */
+.ce-folds { flex: 0 0 14px; width: 14px; padding: 10px 0 }
+.ce-fh {
+  display: block;
+  height: var(--ce-lh);
+  line-height: var(--ce-lh);
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-faint);
+  cursor: default;
+  transition: color var(--dur-fast), background-color var(--dur-fast);
+}
+.ce-fh.has { cursor: pointer; color: var(--text-dim) }
+.ce-fh.has:hover { color: var(--accent-2); background: color-mix(in oklab, var(--text) 5%, transparent) }
+.ce-fh.folded { color: var(--accent-2) }
 .ce-ln {
   display: block;
   height: var(--ce-lh);
@@ -724,6 +1250,55 @@ watch(() => [props.hoverEval, props.hoverVars.length], () => { hideVarTip() })
 .ce-block.whole {
   background: color-mix(in oklab, var(--bad) 3%, transparent);
   box-shadow: inset 2px 0 0 color-mix(in oklab, var(--bad) 45%, transparent);
+}
+
+/* 折叠标记 / 行尾报错气泡层：必须浮在 textarea 之上（下面的叠层会被 textarea 盖住）。
+   坐标里已经带了 scrollTop/scrollLeft，所以跟着 textarea 一起走，不需要再 transform */
+.ce-marklayer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* 折叠后那一行末尾的淡色标记：「⋯ 共 N 行已折叠」 */
+.ce-foldmark {
+  position: absolute;
+  font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
+  font-size: 11.5px;
+  line-height: calc(var(--ce-lh) - 2px);
+  padding: 0 4px;
+  border-radius: 3px;
+  color: color-mix(in oklab, var(--text-faint) 85%, transparent);
+  background: color-mix(in oklab, var(--surface) 72%, transparent);
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* 行尾气泡：单行显示，超出宽度用省略号裁掉；title 与悬停浮层给全文 */
+.ce-diag {
+  position: absolute;
+  box-sizing: border-box;
+  height: calc(var(--ce-lh) - 4px);
+  line-height: calc(var(--ce-lh) - 6px);
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in oklab, var(--bad) 42%, transparent);
+  background: color-mix(in oklab, var(--bad) 16%, var(--surface));
+  color: color-mix(in oklab, var(--bad) 88%, var(--text));
+  font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: auto;
+  cursor: help;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
+}
+/* warn 类诊断用琥珀色：和「内核确认抛错」的红分开，别把猜测包装成事实 */
+.ce-diag.warn {
+  border-color: color-mix(in oklab, var(--warn, #d08700) 46%, transparent);
+  background: color-mix(in oklab, var(--warn, #d08700) 15%, var(--surface));
+  color: color-mix(in oklab, var(--warn, #d08700) 90%, var(--text));
 }
 
 .ce-aside {
@@ -805,4 +1380,14 @@ watch(() => [props.hoverEval, props.hoverVars.length], () => { hideVarTip() })
 .ce-vartip .vt-name { color: var(--accent-2); font-weight: 600 }
 .ce-vartip .vt-sep { color: var(--text-faint); margin: 0 4px }
 .ce-vartip .vt-val { color: var(--text) }
+
+/* 行内报错的完整说明：比取值浮层宽一点、按句子换行，fix 单独起一行 */
+.ce-diagtip {
+  max-width: min(440px, 88%);
+  font-family: inherit;
+  white-space: normal;
+  word-break: break-word;
+}
+.ce-diagtip .dt-msg { color: var(--text) }
+.ce-diagtip .dt-fix { margin-top: 4px; color: var(--text-dim) }
 </style>

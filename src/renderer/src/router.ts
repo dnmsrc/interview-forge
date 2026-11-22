@@ -7,10 +7,9 @@ export const router = createRouter({
     // 手写代码：卡片墙 → 点进去直接进工作台（老程序员陪练）
     { path: '/handwrite', name: 'handwrite', component: () => import('./views/HandWriteView.vue'), meta: { title: '手写代码', icon: '⌨️' } },
     { path: '/handwrite/:id', name: 'handwrite-work', component: () => import('./views/HandWriteWorkView.vue'), meta: { title: '工作台', icon: '⌨️' } },
-    // 旧的关卡模式退居二线：地图与通电台仍可直达（/map、/:levelId），但列表不再进它们。
-    // 留着是因为那套内容（每步的测试、诊断）还是这些题的资料库，删了等于把素材扔掉。
-    { path: '/handwrite/:id/map', name: 'handwrite-detail', component: () => import('./views/HandWriteDetailView.vue'), meta: { title: '关卡地图', icon: '⌨️' } },
-    { path: '/handwrite/:id/:levelId', name: 'handwrite-level', component: () => import('./views/HandWriteLevelView.vue'), meta: { title: '通电台', icon: '⌨️' } },
+    // 手写题不再有「关卡」：一道题就是一张白纸 + bot 陪练，量的是花多久、写没写成。
+    // 旧的关卡地图（/map）与通电台（/:levelId）两条路由撤掉了——它们把一道题切成多关，
+    // 和现在「不限制他分几步写」的定位冲突。视图文件与内容素材保留在仓库里，不再可达。
     // 项目闯关：**暂时下线**（2026-11-22）。保留下面四条被注释的路由与视图文件，
     // 后期可能整套替换，删掉等于把做过的关卡内容与课件一起扔掉。
     // 现在保留一条前缀重定向：旧链接、书签、详情页里的进关按钮点过来都会回到首页，

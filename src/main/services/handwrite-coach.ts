@@ -17,7 +17,7 @@ import { coachAnswer, entryNames, reasoningNeedsZh, translateReasoning } from '.
 import { chat } from '../ai/gateway'
 import { runLevel } from '../../shared/project-core.mjs'
 import type {
-  ArchifyResult, CoachAskResult, CoachDeltaEvent, CoachMsg, CoachProfile, CoachRun, CoachSession, CoachState
+  ArchifyResult, CoachAskResult, CoachDeltaEvent, CoachMsg, CoachProfile, CoachRun, CoachRunAdaptive, CoachSession, CoachState
 } from '../../shared/api'
 import { archifyRender as archifyRenderSvc, REPAIR_SYSTEM } from './archify'
 
@@ -34,6 +34,20 @@ const KEEP_MSGS = 120
 const SCENARIO_TIMEOUT_MS = 3000
 /** 用户问题长度上限：本地模型上下文有限，也别让用户把整篇文档贴进来 */
 const MAX_QUESTION = 2000
+/** 自动重出的冷却窗口：同一个 handwriteId 60 秒内只自动重出一次，防「重出→还不适配→再重出」烧钱 */
+const ADAPT_COOLDOWN_MS = 60000
+/** 自动重出时固定的提问。不让模型自由发挥，只让它做「按当前代码重写场景」这一件事 */
+const ADAPT_QUESTION = '按我现在的代码重新出一段场景'
+
+/**
+ * 正在生成中的请求，按 handwriteId 记。
+ * 「停止」就是 abort 对应 controller；新的一轮开始时先把旧的停掉——
+ * 否则同一道题两条回复会先后落库，状态卡互相覆盖。
+ */
+const aborts = new Map<string, AbortController>()
+
+/** 最近一次自动重出的时间戳（ms），用于冷却判断 */
+const lastAdaptAt = new Map<string, number>()
 
 const now = () => new Date().toISOString().slice(0, 19).replace('T', ' ')
 const emptyState = (): CoachState => ({ tried: [], found: [], next: '' })
@@ -46,6 +60,10 @@ interface SessionRow {
   updated_at: string | null
   /** 这道题指定的模型端点；空 = 跟随设置里的路由 */
   endpoint_id: string | null
+  /** 累计用时（毫秒） */
+  elapsed_ms: number | null
+  /** 第一次跑出全绿的时间；空 = 还没通过过 */
+  passed_at: string | null
 }
 
 interface MsgRow {
@@ -156,7 +174,14 @@ export function coachOpen(id: string): CoachSession | null {
   for (let i = msgs.length - 1; i >= 0; i--) {
     if (msgs[i].run) { lastRun = msgs[i].run; break }
   }
-  return { profile, code, driver, msgs, state: readState(profile.id), lastRun, endpointId }
+  // 用时与「全绿过没有」跟 session 行一起取：这两列就是这道题的进度本身
+  const extra = get<Pick<SessionRow, 'elapsed_ms' | 'passed_at'>>(
+    'SELECT elapsed_ms, passed_at FROM handwrite_session WHERE handwrite_id=?', [profile.id])
+  return {
+    profile, code, driver, msgs, state: readState(profile.id), lastRun, endpointId,
+    elapsedMs: Math.max(0, Number(extra?.elapsed_ms ?? 0) || 0),
+    passedAt: extra?.passed_at ?? null
+  }
 }
 
 /**
@@ -275,6 +300,43 @@ function wrapDriver(driver: string): string {
   return `check('这段场景跑完了吗', () => {\n${s}\n})`
 }
 
+/**
+ * 执行沙箱里没有 timer / 异步宿主 API（实测报 `setTimeout is not defined`）。
+ * 场景一用到这些就必然整段跑不起来，跟用户代码写得对不对无关——只能重出场景。
+ */
+const HOST_MISSING_CALL = /\b(setTimeout|setInterval|requestAnimationFrame|queueMicrotask)\s*\(/
+
+/**
+ * 场景是否跟「他现在这份代码」对不上。两种情况都是「场景该跟着重出」，不是他写错：
+ * 1) 场景用了执行宿主不提供的 API（timer / 异步任务），必崩；
+ * 2) 场景在调参考入口名，而他当前代码里完全找不到这个名字（换了写法，比如工厂 → class）。
+ *
+ * 入口名那条只认参考接口里的名字：他自己代码里的笔误也会报 is not defined，
+ * 那种不能误判成「场景旧了」，否则会鼓励他去找一个不存在的 bot 按钮。
+ */
+function scenarioMismatch(profile: CoachProfile, code: string, driver: string): { title: string; reason: string; fix: string } | null {
+  const drv = String(driver ?? '')
+  const src = String(code ?? '')
+  const host = HOST_MISSING_CALL.exec(drv)
+  if (host) {
+    return {
+      title: `场景用了执行环境没有的 ${host[1]}`,
+      reason: `这段场景要排 timer / 异步任务，但跑它的沙箱只有纯 JS 运行环境，没有 ${host[1]}——所以场景一开跑就断，跟你的代码写得对不对无关。`,
+      fix: '让 bot 按你现在这份代码重新出一段场景（会自动重出），改成直接调用 + 同步断言。'
+    }
+  }
+  const missing = entryNames(profile).find((n) =>
+    new RegExp(`\\b${n}\\b`).test(drv) && !new RegExp(`\\b${n}\\b`).test(src))
+  if (missing) {
+    return {
+      title: `场景还在调 ${missing}，你的代码里已经没有这个名字`,
+      reason: `这段场景是按你之前的代码生成的：它调用 ${missing}，但你现在的代码里找不到这个名字。你换了写法（函数、class、改名字都行），场景没跟上——不是你写错了。`,
+      fix: '让 bot 按你现在代码重新出一段场景，接着跑。'
+    }
+  }
+  return null
+}
+
 /** 跑一段场景脚本。用户代码与脚本共享同一个 context，所以脚本能直接调他写的函数 */
 async function execScenario(profile: CoachProfile, code: string, driver: string): Promise<CoachRun> {
   const src = String(code ?? '')
@@ -315,6 +377,21 @@ async function execScenario(profile: CoachProfile, code: string, driver: string)
           fix: '让 bot 按你现在的代码重新出一段场景，接着跑。'
         }
       }
+    }
+  }
+  /**
+   * 通用适配判定：用例层抓不到「场景本身就不适配」（timer API / 入口名整体换掉）时在这里兜住。
+   * 已经全绿的不动——场景至少跑通了，重出会把用户刚看到的结果抹掉；
+   * 已有 adapt 诊断的也不覆盖，那条文案更具体（点了名、说明了原因）。
+   */
+  const mismatch = scenarioMismatch(profile, src, drv)
+  const allGreen = !error && cases.length > 0 && cases.every((c: { ok: boolean }) => c.ok)
+  if (mismatch && !allGreen && error?.diag?.adapt !== true) {
+    error = {
+      name: 'ScenarioMismatch',
+      message: mismatch.title,
+      stack: '',
+      diag: { source: 'code', kind: 'runtime', adapt: true, ...mismatch }
     }
   }
   return {
@@ -359,6 +436,79 @@ export async function coachRun(id: string, code: string, driver: string): Promis
   return execScenario(profile, src, drv)
 }
 
+/**
+ * 自适应运行：先按旧场景跑一次；发现「场景跟当前代码对不上」时自动让 bot 重出一段再跑。
+ *
+ * 为什么要有：他把工厂函数改成 class 之后再点运行，跑的还是上一轮那份旧场景，
+ * 满屏 `is not defined`——那不是他写错了，却要他自己再问一遍才能恢复，等于每次改写法罚一次。
+ *
+ * 自动重出刻意不落对话消息：这只是「让运行按钮跟上代码」的系统动作，塞进聊天记录
+ * 会打断对话，也会污染后续上下文那 6 轮窗口。新场景只写 session.driver，
+ * 并由返回值的 driver 字段带给渲染层显示。
+ */
+export async function coachRunAdaptive(id: string, code: string, driver: string): Promise<CoachRunAdaptive> {
+  const profile = handwriteCoachProfile(id)
+  if (!profile) throw new Error('这道题还不能进工作台')
+  const src = String(code ?? '')
+  const drv = String(driver ?? '')
+  // 先按原场景跑一次：多数运行是正常的，不该为了「可能过时」先花一次模型调用
+  const first = await coachRun(id, src, drv)
+  if (first.error?.diag?.adapt !== true) return first
+
+  const last = lastAdaptAt.get(id) ?? 0
+  if (Date.now() - last < ADAPT_COOLDOWN_MS) {
+    // 冷却中：刚自动重出过一次还是不适配，再重出大概率同一个结果，只会烧钱
+    return {
+      ...first,
+      adapted: false,
+      adaptNote: '这段场景没跟上你现在的代码；一分钟内已经自动重出过一次，先按提示改，或点按钮让 bot 重出。'
+    }
+  }
+  // 先记时间再调模型：模型不可用时也算用掉这次机会，避免用户连点运行把端点打爆
+  lastAdaptAt.set(id, Date.now())
+
+  const { endpointId } = ensureSession(profile)
+  try {
+    const ans = await coachAnswer({
+      profile,
+      code: src,
+      question: ADAPT_QUESTION,
+      // 自动重出是系统动作，不带对话历史：上下文只靠状态卡 + 这次失败的运行
+      history: [],
+      state: readState(profile.id),
+      lastRun: first,
+      endpointId: endpointId ?? undefined,
+      // 运行按钮后面站着用户：给 60s 上限，不能按对话的 4 分钟跑
+      timeoutMs: 60000
+    })
+    const scenario = String(ans.scenario ?? '').trim()
+    if (!scenario) {
+      return {
+        ...first,
+        adapted: false,
+        adaptNote: '这段场景没跟上你现在的代码；bot 这次没给出新场景，可以点按钮让它重出。'
+      }
+    }
+    const second = await execScenario(profile, src, scenario)
+    // 只更新 session.driver（代码已由 coachRun 存过）：对话与状态卡都不动
+    exec('UPDATE handwrite_session SET driver=?, code=?, updated_at=? WHERE handwrite_id=?', [scenario, src, now(), id])
+    return {
+      ...second,
+      adapted: true,
+      adaptNote: '上一段场景跟你的代码没对上，已按你现在的代码重出并重跑。'
+    }
+  } catch (e: any) {
+    // 用户点了停止：原样抛上去，界面安静收场
+    if (e?.kind === 'aborted') throw e
+    // 模型不可用不能把第一次已经跑出来的结果弄丢：原样返回它，只补一句下一步建议
+    return {
+      ...first,
+      adapted: false,
+      adaptNote: `这段场景没跟上你的代码，自动重出没成功（${String(e?.message ?? e).slice(0, 60)}），可以点按钮让 bot 重出。`
+    }
+  }
+}
+
 /** 场景摘要：优先取 check 名（那是这次场景在验证什么），否则取第一行能跑的代码 */
 function summarizeScenario(s: string): string {
   const checks = [...String(s).matchAll(/check\(\s*['"`]([^'"`]{2,60})['"`]/g)].map((m) => m[1])
@@ -393,87 +543,123 @@ export async function coachAsk(id: string, question: string, code: string, drive
   const profile = handwriteCoachProfile(id)
   if (!profile) throw new Error('这道题还不能进工作台')
 
-  const src = String(code ?? '')
-  const drv = String(driver ?? '')
-  const q = String(question ?? '').trim().slice(0, MAX_QUESTION)
+  // 同一道题同时只留一轮生成：新问题开始就把上一轮还没跑完的停掉，
+  // 否则两条回复会先后落库，状态卡和聊天记录都错位。
+  aborts.get(id)?.abort()
+  const ac = new AbortController()
+  aborts.set(id, ac)
 
-  const { code: prevCode, endpointId: savedEndpoint } = ensureSession(profile)
-  exec('UPDATE handwrite_session SET code=?, driver=?, updated_at=? WHERE handwrite_id=?', [src, drv, now(), id])
+  try {
+    const src = String(code ?? '')
+    const drv = String(driver ?? '')
+    const q = String(question ?? '').trim().slice(0, MAX_QUESTION)
 
-  /**
-   * 先跑一遍「他现在这份代码 + 上一轮的场景」。
-   * 教练要判断「写得怎么样」，靠的是这次运行结果，不是猜。
-   * 没有场景（第一次提问）就跳过，模型会从他的代码本身看。
-   */
-  const lastRun = drv.trim() ? await execScenario(profile, src, drv) : null
-  // 代码一行没改也在问：说明他卡在「这结果什么意思」上，而不是改不动。
-  // 把这件事写进上下文，免得教练每次都先说一遍「你还没改代码」。
-  const untouched = src.trim() === prevCode.trim()
+    const { code: prevCode, endpointId: savedEndpoint } = ensureSession(profile)
+    exec('UPDATE handwrite_session SET code=?, driver=?, updated_at=? WHERE handwrite_id=?', [src, drv, now(), id])
 
-  const history = msgsOf(profile.id, HISTORY_WINDOW).map((m) => ({ role: m.role, text: m.text }))
-  const state = readState(profile.id)
+    /**
+     * 先跑一遍「他现在这份代码 + 上一轮的场景」。
+     * 教练要判断「写得怎么样」，靠的是这次运行结果，不是猜。
+     * 没有场景（第一次提问）就跳过，模型会从他的代码本身看。
+     */
+    const lastRun = drv.trim() ? await execScenario(profile, src, drv) : null
+    // 代码一行没改也在问：说明他卡在「这结果什么意思」上，而不是改不动。
+    // 把这件事写进上下文，免得教练每次都先说一遍「你还没改代码」。
+    const untouched = src.trim() === prevCode.trim()
 
-  // 流式回调：思考与正文增量实时推给界面（没传 notify 就一次性返回，走老路径）
-  const tid = Number(turnId ?? 0)
-  const sink = notify
-    ? {
-        onReason: (d: string) => notify.send({ turnId: tid, handwriteId: id, kind: 'reason', delta: d }),
-        onText: (d: string) => notify.send({ turnId: tid, handwriteId: id, kind: 'text', delta: d }),
-        onReset: () => notify.send({ turnId: tid, handwriteId: id, kind: 'reset' })
-      }
-    : undefined
+    const history = msgsOf(profile.id, HISTORY_WINDOW).map((m) => ({ role: m.role, text: m.text }))
+    const state = readState(profile.id)
 
-  const ans = await coachAnswer({
-    profile,
-    code: src,
-    question: q,
-    history,
-    state,
-    lastRun,
-    untouched,
-    // 以这道题存的选择为准；旧调用方没传就用它，都没设就交给路由
-    endpointId: savedEndpoint ?? (String(endpointId ?? '').trim() || undefined)
-  }, sink)
+    // 流式回调：思考与正文增量实时推给界面（没传 notify 就一次性返回，走老路径）
+    const tid = Number(turnId ?? 0)
+    const sink = notify
+      ? {
+          onReason: (d: string) => notify.send({ turnId: tid, handwriteId: id, kind: 'reason', delta: d }),
+          onText: (d: string) => notify.send({ turnId: tid, handwriteId: id, kind: 'text', delta: d }),
+          onReset: () => notify.send({ turnId: tid, handwriteId: id, kind: 'reset' })
+        }
+      : undefined
 
-  const run = ans.scenario ? await execScenario(profile, src, ans.scenario) : null
+    const ans = await coachAnswer({
+      profile,
+      code: src,
+      question: q,
+      history,
+      state,
+      lastRun,
+      untouched,
+      // 以这道题存的选择为准；旧调用方没传就用它，都没设就交给路由
+      endpointId: savedEndpoint ?? (String(endpointId ?? '').trim() || undefined),
+      // 「停止生成」从界面打到这里：gateway 会立刻断请求，下面的落库自然不会发生
+      signal: ac.signal
+    }, sink)
 
-  // 接住用户消息的真 id：渲染层先把消息用自造负 id 顶上去（等模型期间就要显示），
-  // 回复落库后用这个 id 替换——不然删除用户消息时负 id 匹配不到库里的行（实测踩过）。
-  const uMsg = insertMsg(profile.id, 'user', q || '（改完代码，看看现在怎么样）', null, null, null)
-  const msg = insertMsg(profile.id, 'coach', ans.text, ans.scenario, run, ans.reasoning)
-  const nextState = updateState(state, ans.scenario, run)
-  writeState(profile.id, nextState)
+    const run = ans.scenario ? await execScenario(profile, src, ans.scenario) : null
 
-  /**
-   * 思考过程翻译：异步补，不挡这条回复。
-   * 模型思考大多英文——中文占比过低才值得花一次 fast 端点调用。
-   * 翻完落库（重进页面不用再翻）并推给界面；失败就留在原文，不重试不报错。
-   */
-  if (ans.reasoning && reasoningNeedsZh(ans.reasoning)) {
-    void translateReasoning(ans.reasoning, ans.endpointId)
-      .then((zh) => {
-        if (!zh) return
-        exec('UPDATE handwrite_msg SET reasoning_zh=? WHERE id=?', [zh, msg.id])
-        notify?.send({ turnId: tid, handwriteId: id, kind: 'reason-zh', delta: zh })
-      })
-      .catch(() => { /* 翻译是锦上添花，失败了就显示原文 */ })
+    // 接住用户消息的真 id：渲染层先把消息用自造负 id 顶上去（等模型期间就要显示），
+    // 回复落库后用这个 id 替换——不然删除用户消息时负 id 匹配不到库里的行（实测踩过）。
+    const uMsg = insertMsg(profile.id, 'user', q || '（改完代码，看看现在怎么样）', null, null, null)
+    const msg = insertMsg(profile.id, 'coach', ans.text, ans.scenario, run, ans.reasoning)
+    const nextState = updateState(state, ans.scenario, run)
+    writeState(profile.id, nextState)
+
+    /**
+     * 思考过程翻译：异步补，不挡这条回复。
+     * 模型思考大多英文——中文占比过低才值得花一次 fast 端点调用。
+     * 翻完落库（重进页面不用再翻）并推给界面；失败就留在原文，不重试不报错。
+     */
+    if (ans.reasoning && reasoningNeedsZh(ans.reasoning)) {
+      void translateReasoning(ans.reasoning, ans.endpointId)
+        .then((zh) => {
+          if (!zh) return
+          exec('UPDATE handwrite_msg SET reasoning_zh=? WHERE id=?', [zh, msg.id])
+          notify?.send({ turnId: tid, handwriteId: id, kind: 'reason-zh', delta: zh })
+        })
+        .catch(() => { /* 翻译是锦上添花，失败了就显示原文 */ })
+    }
+
+    return {
+      msg,
+      userMsgId: uMsg.id,
+      run,
+      state: nextState,
+      model: ans.model,
+      ms: ans.ms,
+      inTokens: ans.inTokens,
+      outTokens: ans.tokens,
+      cachedTokens: ans.cachedTokens,
+      endpointId: ans.endpointId,
+      fallbackFrom: ans.fallbackFrom,
+      fallbackNote: ans.fallbackNote,
+      truncated: ans.truncated === true
+    }
+  } catch (e: any) {
+    /**
+     * 用户点了「停止生成」：这不是失败，是「这一轮不要了」。
+     * 什么都不落库——用户消息本来就是在模型返回之后才 insertMsg 的，此时库里干净；
+     * 状态卡也没动。只抛一个可辨认的 aborted 让渲染层安静收掉占位消息。
+     */
+    if (e?.kind === 'aborted' || ac.signal.aborted) {
+      const stopped = new Error('已停止生成')
+      ;(stopped as any).kind = 'aborted'
+      throw stopped
+    }
+    throw e
+  } finally {
+    // 只有自己还是 map 里那一个时才删：同一道题后开的一轮可能已经把自己登记进去了
+    if (aborts.get(id) === ac) aborts.delete(id)
   }
+}
 
-  return {
-    msg,
-    userMsgId: uMsg.id,
-    run,
-    state: nextState,
-    model: ans.model,
-    ms: ans.ms,
-    inTokens: ans.inTokens,
-    outTokens: ans.tokens,
-    cachedTokens: ans.cachedTokens,
-    endpointId: ans.endpointId,
-    fallbackFrom: ans.fallbackFrom,
-    fallbackNote: ans.fallbackNote,
-    truncated: ans.truncated === true
-  }
+/**
+ * 停止这道题正在生成的那一轮回复。
+ * 没有在生成的（已经结束 / 早停了）就返回 ok:false，不报错——停止是幂等的。
+ */
+export function coachStop(id: string): { ok: boolean } {
+  const ac = aborts.get(String(id ?? ''))
+  if (!ac) return { ok: false }
+  ac.abort()
+  return { ok: true }
 }
 
 /** 清空这道题：代码回到空壳，对话只剩开场白。用户想从零再来一次时用 */
@@ -483,7 +669,47 @@ export function coachReset(id: string): { ok: boolean } {
   exec('DELETE FROM handwrite_msg WHERE handwrite_id=?', [id])
   exec('DELETE FROM handwrite_session WHERE handwrite_id=?', [id])
   ensureSession(profile)
+  // 重建出来的行本来就带默认值，这里显式再清一遍：重置的语义包含「这题的计时和
+  // 通过记录一起归零」，不依赖建表默认值这种实现细节。
+  exec('UPDATE handwrite_session SET elapsed_ms=0, passed_at=NULL WHERE handwrite_id=?', [id])
   return { ok: true }
+}
+
+/**
+ * 累加这道题的用时。渲染层按「真的在编辑器里动手」的时间增量上报，
+ * 服务端只负责夹紧与累加：负数按 0、单次上限 10 分钟，防界面传脏数据把总数搞崩。
+ */
+export function coachElapsed(id: string, deltaMs: number): { ok: true; elapsedMs: number } {
+  const profile = handwriteCoachProfile(id)
+  if (!profile) throw new Error('这道题还不能进工作台')
+  ensureSession(profile)
+  const raw = Number(deltaMs)
+  const delta = Number.isFinite(raw) ? Math.max(0, Math.min(600000, Math.floor(raw))) : 0
+  exec('UPDATE handwrite_session SET elapsed_ms=COALESCE(elapsed_ms,0)+?, updated_at=? WHERE handwrite_id=?',
+    [delta, now(), profile.id])
+  const row = get<Pick<SessionRow, 'elapsed_ms'>>('SELECT elapsed_ms FROM handwrite_session WHERE handwrite_id=?', [profile.id])
+  return { ok: true, elapsedMs: Math.max(0, Number(row?.elapsed_ms ?? 0) || 0) }
+}
+
+/**
+ * 记录这道题有没有写出过全绿。
+ * passed=true 只在第一次全绿时写时间，之后再全绿保持第一次的时间（用户要看的是
+ * 「我什么时候第一次把它跑通」）；passed=false 清空，用于「从头再来」。
+ */
+export function coachPassed(id: string, passed: boolean): { ok: true; passedAt: string | null } {
+  const profile = handwriteCoachProfile(id)
+  if (!profile) throw new Error('这道题还不能进工作台')
+  ensureSession(profile)
+  const row = get<Pick<SessionRow, 'passed_at'>>('SELECT passed_at FROM handwrite_session WHERE handwrite_id=?', [profile.id])
+  const cur = row?.passed_at ?? null
+  if (passed !== true) {
+    exec('UPDATE handwrite_session SET passed_at=NULL, updated_at=? WHERE handwrite_id=?', [now(), profile.id])
+    return { ok: true, passedAt: null }
+  }
+  if (cur) return { ok: true, passedAt: cur }
+  const at = now()
+  exec('UPDATE handwrite_session SET passed_at=?, updated_at=? WHERE handwrite_id=?', [at, now(), profile.id])
+  return { ok: true, passedAt: at }
 }
 
 /**

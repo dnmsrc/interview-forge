@@ -131,10 +131,11 @@ function loadAll(): HandWriteFile[] {
 const DOMAIN_ORDER = ['fe', 'be', 'cs', 'ai', 'eng']
 
 /**
- * 内容文件 → 卡片。列表和详情共用同一个换算，免得两处对「共几关」的说法不一致。
- * doneCount 由调用方从项目闯关那边读来：手写题自己不再维护一份进度。
+ * 内容文件 → 卡片。列表和详情共用同一个换算，免得两处说法不一致。
+ * 关卡相关字段（levelCount / doneCount / started / finished）保留给旧的关卡视图与详情页，
+ * 筛选页已经不再拿它们算进度——一道题就是一个工作台，量的是用时与「写没写成」。
  */
-function cardOf(f: HandWriteFile, doneCount = 0): HandWriteCard {
+function cardOf(f: HandWriteFile, doneCount = 0, sess?: { elapsed_ms?: number; passed_at?: string | null }): HandWriteCard {
   const levelCount = Array.isArray(f.levels) ? f.levels.length : 0
   return {
     id: f.id,
@@ -147,7 +148,19 @@ function cardOf(f: HandWriteFile, doneCount = 0): HandWriteCard {
     doneCount,
     tags: tagsOf(f),
     started: doneCount > 0,
-    finished: levelCount > 0 && doneCount === levelCount
+    finished: levelCount > 0 && doneCount === levelCount,
+    elapsedMs: Math.max(0, Number(sess?.elapsed_ms ?? 0) || 0),
+    passedAt: sess?.passed_at ? String(sess.passed_at) : null
+  }
+}
+
+/** 这道题在工作台里留下的记录：累计用时、第一次写成的时间。没有会话行就是没碰过 */
+function sessionOf(id: string): { elapsed_ms?: number; passed_at?: string | null } | undefined {
+  try {
+    return all<{ elapsed_ms?: number; passed_at?: string | null }>('SELECT elapsed_ms, passed_at FROM handwrite_session WHERE handwrite_id=?', [id])[0]
+  } catch {
+    // 老库还没跑迁移时列不存在：卡片退化成「没用时」，不能因此整页打不开
+    return undefined
   }
 }
 
@@ -166,7 +179,7 @@ function progressOf(f: HandWriteFile) {
 }
 
 export function handwriteList(): HandWriteCard[] {
-  const rows = loadAll().map((f) => cardOf(f, progressOf(f)?.doneCount ?? 0))
+  const rows = loadAll().map((f) => cardOf(f, progressOf(f)?.doneCount ?? 0, sessionOf(f.id)))
   // 已知大类按固定顺序在前，没填 domain 的归到后面：每次打开位置都不变，才找得到
   const rank = (d: string) => {
     const i = DOMAIN_ORDER.indexOf(d)

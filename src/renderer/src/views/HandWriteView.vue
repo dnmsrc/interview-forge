@@ -4,14 +4,13 @@
  *
  * 这一页只回答一个问题：「有哪些可以从空白开始手写的题」。
  * 所以只有两件东西：一排大类筛选、以及每道题一张卡片。
- * 卡片上四样东西是刻意的——出自哪、写什么、考哪几个点、现在能不能上。
  *
  * 标签是受控枚举（stack / topic 两级，见 shared/api.ts 的 HandWriteTag）：
  * 紫色是「哪个技术」（Vue、JavaScript），青色是「哪个主题」（响应式、调度）。
  * 两个维度都能拿来筛选，所以不许写成「Proxy 拦截与懒代理」这种只有作者自己看得懂的句子。
  *
- * 卡片可以点进去：详情页是一道题的关卡地图，所以卡片上除了「出自哪、写什么、考哪几个点」，
- * 还要给出「一共几关、我到第几关」。点进去之前就知道里面有什么，才值得点。
+ * 卡片可以点进去：一道题直接进工作台（空白编辑器 + bot 陪练）。
+ * 没有关卡了，所以卡片底部量的是「花了多久、写没写成」，不是「我到第几关」。
  */
 import { computed, onActivated, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -54,25 +53,32 @@ function diffClass(d: number) {
   return d >= 5 ? 'bad' : d === 4 ? 'warn' : d === 3 ? 'info' : 'ok'
 }
 
-function pct(c: HandWriteCard) {
-  return c.levelCount ? Math.round((c.doneCount / c.levelCount) * 100) : 0
+/** 用时写法：一句话、不精确到秒——他是来看「我在这上面花了多久」的 */
+function fmtTime(ms: number) {
+  const min = Math.floor(ms / 60000)
+  if (!ms) return '还没开始'
+  if (min < 1) return '不到 1 分钟'
+  if (min < 60) return `${min} 分钟`
+  const h = Math.floor(min / 60)
+  return `${h} 小时 ${min % 60} 分钟`
 }
 
-/** 这一行只回答「我现在站哪」：没开始就说没开始，别拿 0 / 9 让人自己换算 */
-function progressText(c: HandWriteCard) {
-  if (!c.levelCount) return '关卡还没编'
-  if (c.finished) return `已全部完成 · ${c.levelCount} 关`
-  if (c.started) return `第 ${Math.min(c.doneCount + 1, c.levelCount)} 关 / 共 ${c.levelCount} 关`
-  return `未开始 · 共 ${c.levelCount} 关`
+/**
+ * 卡片底部那一行只回答「这道题我现在是什么状态」。
+ * 不再有第几关/共几关——一道题就是一个工作台，衡量的是花了多久、写没写成。
+ */
+function statusText(c: HandWriteCard) {
+  if (c.passedAt) return c.elapsedMs ? `写成了 · 共花 ${fmtTime(c.elapsedMs)}` : '写成了'
+  return c.elapsedMs ? `写了 ${fmtTime(c.elapsedMs)}` : '还没开始'
 }
 
-/** 进这道题的工作台（老程序员陪练）。旧的关卡地图还在 /handwrite/:id/map，但卡片不再进它 */
+/** 进这道题的工作台：一道题一个页面，没有关卡地图这一步 */
 function open(c: HandWriteCard) {
   void router.push({ name: 'handwrite-work', params: { id: c.id } })
 }
 
 onMounted(() => { void load() })
-// 从关卡页回来时要能看见进度变化（虽然关卡页还没做，先接上，省得以后忘）
+// 从工作台回来时要能看见用时/写成的变化（KeepAlive 复用实例，onMounted 不再跑）
 onActivated(() => { if (loaded.value) void load() })
 </script>
 
@@ -144,8 +150,10 @@ onActivated(() => { if (loaded.value) void load() })
           </div>
 
           <div class="hprog">
-            <div class="bar" :class="{ accent: c.started && !c.finished, ok: c.finished }"><i :style="{ width: `${pct(c)}%` }" /></div>
-            <span class="tiny faint num">{{ progressText(c) }}</span>
+            <span class="hstat" :class="{ ok: !!c.passedAt }">
+              <Icon :name="c.passedAt ? 'check' : 'clock'" :size="13" />
+              {{ statusText(c) }}
+            </span>
             <Icon class="hgo" name="arrowRight" :size="14" />
           </div>
         </article>
@@ -190,7 +198,9 @@ onActivated(() => { if (loaded.value) void load() })
 }
 .htags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-height: 22px }
 .hprog { display: flex; align-items: center; gap: var(--sp-2); margin-top: auto }
-.hprog .bar { flex: 1 1 auto; height: 5px }
+/* 状态行：用时/写成。写成了才是绿的，没写成不用颜色催他 */
+.hstat { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); color: var(--text-dim) }
+.hstat.ok { color: color-mix(in oklab, var(--ok) 78%, var(--text-dim)); font-weight: 550 }
 .hprog .num { flex: 0 0 auto }
 /* 右箭头只在 hover 时变亮：平时它是「这里能点」的静态提示，不抢进度数字的注意力 */
 .hgo { flex: 0 0 auto; color: var(--text-faint); transition: color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out) }

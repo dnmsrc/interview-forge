@@ -15,7 +15,7 @@
  * 没有关卡、没有「通过」：这一版故意不设检查点。bot 判断「够不够」，
  * 用户自己决定什么时候算写完。进度不再存在项目闯关里。
  */
-import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import CodeEditor from '../components/CodeEditor.vue'
 import Icon from '../components/Icon.vue'
@@ -42,11 +42,98 @@ const state = ref<CoachState>({ tried: [], found: [], next: '' })
 const run = ref<CoachRun | null>(null)
 const syntax = ref<SyntaxDiag | null>(null)
 const draft = ref('')
+/**
+ * 输入框随内容长高：他经常一口气敲好几行（贴报错、描述场景），
+ * 固定两行会让他靠鼠标拖内部滚动条找自己刚写的话。
+ * 上限 8 行左右，超过就内部滚动——再高会把对话区挤没。
+ */
+const composerRef = ref<HTMLTextAreaElement | null>(null)
+const COMPOSER_MAX = 196
+function autoGrowComposer() {
+  const el = composerRef.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, COMPOSER_MAX)}px`
+}
+watch(draft, () => { void nextTick(autoGrowComposer) })
 const asking = ref(false)
 const running = ref(false)
 const resetArm = ref(false)
 const tab = ref<'cases' | 'out' | 'debug'>('cases')
 const editorMin = 360
+
+/* ---------------- 用时（这道题坐了多久） ---------------- */
+/**
+ * 一道题不再分关卡，界面量的是「我在这上面花了多久」。
+ * 口径是「真正开着这一页的时间」：进页面就开始算，切走/最小化停算，每 30 秒落一次库。
+ * 不做「开始/结束两个时间戳相减」——那样他关掉页面去吃饭，时间还算在里面。
+ */
+const elapsedBase = ref(0)   // 库里已累计（含本次已落库的部分）
+const elapsedLive = ref(0)   // 界面上要显示的：已累计 + 本次还没落库的
+let flushedAt = 0
+let elapsedTimer: ReturnType<typeof setInterval> | null = null
+
+function flushElapsed() {
+  if (!flushedAt) return
+  const now = Date.now()
+  const delta = now - flushedAt
+  flushedAt = now
+  if (delta < 1000 || !id.value) return
+  void ipc.handwrite.coachElapsed(id.value, delta)
+    .then((r) => { elapsedBase.value = r.elapsedMs })
+    .catch(() => { /* 计时落库失败不该打断做题，下次 flush 会补上 */ })
+}
+
+function startElapsed() {
+  if (elapsedTimer) clearInterval(elapsedTimer)
+  flushedAt = Date.now()
+  elapsedTimer = setInterval(() => {
+    if (document.visibilityState === 'hidden') return
+    elapsedLive.value = elapsedBase.value + (Date.now() - flushedAt)
+    // 每 30 秒落一次：页面崩溃/强杀也不至于把整段时间丢掉
+    if (Date.now() - flushedAt > 30000) flushElapsed()
+  }, 1000)
+  elapsedLive.value = elapsedBase.value
+}
+
+function stopElapsed() {
+  flushElapsed()
+  flushedAt = 0
+  if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null }
+  elapsedLive.value = elapsedBase.value
+}
+
+/** 秒表写法：不到 10 分钟显示 分:秒，再长显示 时:分 —— 一眼知道大概坐多久 */
+const elapsedText = computed(() => {
+  const s = Math.floor(elapsedLive.value / 1000)
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}:${String(s % 60).padStart(2, '0')}`
+  return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+})
+
+/* ---------------- 通过状态（写成了就记下来，外部列表也看得到） ---------------- */
+const passedAt = ref<string | null>(null)
+async function markPassed() {
+  try {
+    const r = await ipc.handwrite.coachPassed(id.value, true)
+    passedAt.value = r.passedAt
+  } catch { /* 记不上不影响他继续写 */ }
+}
+
+/* ---------------- 停止生成 ---------------- */
+/**
+ * 他经常话只说了一半就发出去，或者模型答歪了：要能当场停下来。
+ * 停止后把原话放回输入框（没被新的内容占着时），他补完直接再发。
+ */
+const stopping = ref(false)
+async function stopAsk() {
+  if (!asking.value || stopping.value) return
+  stopping.value = true
+  try {
+    await ipc.handwrite.coachStop(id.value)
+  } catch { /* 这一轮可能刚好自己结束了 */ }
+  // 不清 asking：等 coachAsk 那个 promise 被拒回来，catch 里统一收尾
+}
 
 /* ---------------- 流式输出 / 思考折叠 ---------------- */
 /** 正在流式生成的那条占位消息（id 恒为 -1，正式消息回来后整条替换） */
@@ -419,7 +506,6 @@ const scrollEl = ref<HTMLElement | null>(null)
 const editorRef = ref<InstanceType<typeof CodeEditor> | null>(null)
 
 const profile = computed(() => session.value?.profile ?? null)
-const entry = computed(() => profile.value?.entry ?? '')
 
 /* ---------------- 加载 ---------------- */
 
@@ -439,6 +525,9 @@ async function load() {
     state.value = s.state
     run.value = s.lastRun
     dbg.value = null
+    elapsedBase.value = s.elapsedMs ?? 0
+    elapsedLive.value = elapsedBase.value
+    passedAt.value = s.passedAt ?? null
     // 这道题上次选的模型（没选过就是 null = 跟随设置）
     selectedEndpointId.value = s.endpointId ?? ''
     // 打开时先扫一遍：上次留下的代码里要是有语法错，进来就看得见，不用等跑一次
@@ -520,6 +609,27 @@ const syntaxText = computed(() => {
   return `${s.line ? `第 ${s.line} 行` : '语法'}：${s.title}`
 })
 
+/** 模板里要反复用「这次运行的异常」，单独提一个非空值，省得处处可选链 */
+const runError = computed(() => run.value?.error ?? null)
+
+/**
+ * 直接标在代码行上的诊断（波浪线 + 行尾气泡）。
+ *
+ * 用户要求「报错提示直接在代码行提示，而不是展示在下面」：所以凡是能定位到行的错误
+ * （语法错、运行时抛错的帧），都走这里；定位不到行的（场景脚本自己抛错）才留在下方面板说明。
+ * 语法错优先——代码还没写通之前，上一次运行的错没意义。
+ */
+const diagnostics = computed(() => {
+  const out: { line: number; message: string; fix?: string; kind?: 'err' | 'warn' }[] = []
+  const s = syntax.value
+  if (s?.line) out.push({ line: s.line, message: s.title, fix: s.fix ?? undefined })
+  const e = run.value?.error
+  if (e?.line && !out.some((d) => d.line === e.line)) {
+    out.push({ line: e.line, message: e.diag?.title ?? e.message, fix: e.diag?.fix })
+  }
+  return out
+})
+
 function jump(line: number) {
   editorRef.value?.focusLine?.(line)
 }
@@ -530,12 +640,19 @@ async function doRun(script: string) {
   if (running.value) return
   running.value = true
   try {
-    const r = await ipc.handwrite.coachRun(id.value, code.value, script)
+    /**
+     * 用自适应版本：他换了写法（工厂函数改成 class、改了名字）之后，
+     * 旧场景脚本会一屏 is not defined。服务端发现场景对不上就当场让 bot 按现在的代码重出一段再跑，
+     * 不用他自己再问一遍「按我的代码出场景」。
+     */
+    const r = await ipc.handwrite.coachRunAdaptive(id.value, code.value, script)
     run.value = r
-    driver.value = script
+    // 自动重出过就是新场景，显示这次真正跑的那一段
+    driver.value = r.driver || script
+    if (r.adapted) toast.info(r.adaptNote || '场景跟你的代码对不上，已按你现在的写法重出一段')
     // 有断言结果的轮次默认看「场景」，只有输出时看「输出」——别让人多点一次
     tab.value = r.cases.length ? 'cases' : 'out'
-    toast.ok(r.ms ? `跑完了 · ${r.ms}ms` : '跑完了')
+    if (!r.adapted) toast.ok(r.ms ? `跑完了 · ${r.ms}ms` : '跑完了')
   } catch (e: unknown) {
     toast.err(`运行失败：${e instanceof Error ? e.message : String(e)}`)
   } finally {
@@ -543,10 +660,15 @@ async function doRun(script: string) {
   }
 }
 
-/** 顶部/面板的运行按钮：重跑最近一次场景 */
+/**
+ * 顶部/面板的运行按钮：重跑最近一次场景。
+ * 还没场景时不要派他「先去右边问一句」——他点运行就是想看结果，
+ * 这里直接让 bot 按他现在的代码出一段，出完 coachAsk 会自己跑给他看。
+ */
 function runNow() {
   if (!driver.value.trim()) {
-    toast.info('还没有场景可跑：先在右边问一句「什么样才算写对了」')
+    if (code.value.trim()) void ask('按我现在的代码出一段场景，我想直接跑')
+    else toast.info('先写点代码，再跑')
     return
   }
   void doRun(driver.value)
@@ -599,6 +721,19 @@ async function ask(text?: string) {
     const msg = e instanceof Error ? e.message : String(e)
     fallbackNote.value = ''
     const i = msgs.value.findIndex((m) => m.id === STREAM_ID)
+    /**
+     * 用户自己按了「停止」：主进程会把这一轮整个丢掉（不落库），
+     * 界面也得把两条临时消息撤掉，并把他的原话放回输入框让他补完再发。
+     * 注意 Electron 的 invoke 跨进程会丢掉自定义属性（kind 传不过来），只能认文案。
+     */
+    if (/已停止生成/.test(msg)) {
+      if (i >= 0) msgs.value.splice(i, 1)
+      const u = msgs.value.findIndex((m) => m.role === 'user' && m.id < 0)
+      if (u >= 0) msgs.value.splice(u, 1)
+      if (!draft.value.trim()) draft.value = q
+      toast.info('已停止。原话放回输入框了，改完再发')
+      return
+    }
     const errText = `（这次没连上模型：${msg}）\n\n首选端点和备用端点都没回。可以：① 起一下本地模型服务；② 去「设置 → AI 端点」看哪个端点还活着；③ 对话头右上角换个模型再问。代码和对话都还在。`
     if (i >= 0) msgs.value.splice(i, 1, {
       id: -Date.now(), role: 'coach', text: errText, scenario: null, reasoning: null, reasoningZh: null, run: null, at: nowText()
@@ -607,6 +742,7 @@ async function ask(text?: string) {
     if (/端点|endpoint/i.test(msg)) toast.err('没连上模型：去「设置」看端点，或换个模型')
   } finally {
     asking.value = false
+    stopping.value = false
     void scrollBottom()
   }
 }
@@ -616,9 +752,13 @@ function runMsgScenario(m: CoachMsg) {
   if (m.scenario) void doRun(m.scenario)
 }
 
-/** 第一次进来、还没聊过：一个按钮代替「我不知道该问什么」 */
+/**
+ * 第一次进来、还没聊过：一个按钮代替「我不知道该问什么」。
+ * 提问里不带参考接口名——他可能写成了 class 或换了名字，提一个他没写的名字
+ * 反而会把场景引到那个名字上去。
+ */
 function askForScenario() {
-  void ask(`什么样才算${entry.value}写对了？先给我一个场景，我自己跑一遍看看。`)
+  void ask('什么样才算写对了？按我现在的代码给我一个场景，我直接跑。')
 }
 
 /* ---------------- 清空 ---------------- */
@@ -671,11 +811,34 @@ const greenCount = computed(() => (run.value?.cases ?? []).filter((c) => c.ok).l
 const redCount = computed(() => (run.value?.cases ?? []).filter((c) => !c.ok).length)
 const hasRun = computed(() => !!run.value && (!!run.value.error || run.value.cases.length > 0 || run.value.logs.length > 0))
 
+/**
+ * 这一段场景全过了：没有报错、有断言、每一条都绿。
+ * 用它是为了两件事——给一次「成果」的反馈（他要的是看见自己写成了），
+ * 以及把「这道题通过过」记到外部状态里（列表卡片上要看得到）。
+ */
+const allGreen = computed(() => {
+  const r = run.value
+  return !!r && !r.error && r.cases.length > 0 && r.cases.every((c) => c.ok)
+})
+/** 庆祝动效只在「刚变绿」那一下播，不是每次渲染都播 */
+const celebrating = ref(false)
+let celebrateTimer: ReturnType<typeof setTimeout> | null = null
+watch(allGreen, (v, old) => {
+  if (!v || old) return
+  celebrating.value = true
+  if (celebrateTimer) clearTimeout(celebrateTimer)
+  celebrateTimer = setTimeout(() => { celebrating.value = false }, 2800)
+  // 写成了这件事要记到外部状态里：列表卡片上要看得到「写成了 · 花多久」
+  void markPassed()
+})
+
 onMounted(() => {
   void load()
   void loadModelLabel()
   // 主进程的思考/正文增量推送：整个组件生命周期挂着，换题由 handwriteId 过滤
   offDelta = window.forgeEvents.onCoachDelta(onCoachDelta)
+  startElapsed()
+  document.addEventListener('visibilitychange', onVisibility)
 })
 // KeepAlive 回来时只在「题目换了」的情况下重载（同一个题不该把对话重新拉一遍）
 onActivated(() => {
@@ -686,17 +849,28 @@ onActivated(() => {
   // 端点列表每次激活都要重拉：去设置里加了新端点/改了路由再切回来，下拉必须跟上。
   // （KeepAlive 复用实例，onMounted 不再跑；这里只刷模型标签，不动对话状态）
   void loadModelLabel()
+  // 从别的页面切回来：计时重新开始（上次离开时已经 flush 过，这里不重复累加）
+  startElapsed()
 })
+onDeactivated(() => { stopElapsed() })
 onBeforeUnmount(() => {
   if (syntaxTimer) clearTimeout(syntaxTimer)
   if (saveTimer) clearTimeout(saveTimer)
   offDelta?.()
   offDelta = null
+  document.removeEventListener('visibilitychange', onVisibility)
+  stopElapsed()
   // 离开页面：调试窗口必须关（它是真的在跑代码，不能留着）
   void stopDebug()
   // 离开页面立刻落一次盘，不等防抖
   if (session.value) void ipc.handwrite.coachCode(id.value, code.value).catch(() => {})
 })
+
+/** 切到别的窗口/最小化时停表：去吃饭的那半小时不算在做题时间里 */
+function onVisibility() {
+  if (document.visibilityState === 'hidden') stopElapsed()
+  else startElapsed()
+}
 </script>
 
 <template>
@@ -712,6 +886,13 @@ onBeforeUnmount(() => {
         <p class="wbrief">{{ profile?.brief }}</p>
       </div>
       <span class="grow" />
+      <!-- 没有关卡了，顶栏就交代两件事：坐了多久、写成过没有 -->
+      <span class="wtimer" title="在这道题上花的时间（切走/最小化会停表）">
+        <Icon name="clock" :size="12" /> {{ elapsedText }}
+      </span>
+      <span v-if="passedAt" class="wpassed" title="第一次把一段场景跑全绿的时间">
+        <Icon name="check" :size="12" /> 写成过
+      </span>
       <span v-if="state.tried.length || state.found.length" class="micro faint hidden-sm">
         场景 {{ state.tried.length }} · 指出问题 {{ state.found.length }}
       </span>
@@ -762,6 +943,7 @@ onBeforeUnmount(() => {
               v-model="code"
               :min-height="editorMin"
               :marks="marks"
+              :diagnostics="diagnostics"
               :breakpoints="[]"
               :active-line="activeLine"
               :hover-vars="curPos?.vars ?? []"
@@ -793,6 +975,21 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="resp-body">
+            <!-- 全绿横幅：这一段场景他真的扛住了。放在结果最上面，因为它比任何一条断言都重要 -->
+            <div v-if="allGreen" class="win" :class="{ burst: celebrating }">
+              <span class="win-ic"><Icon name="check" :size="15" /></span>
+              <div class="win-body">
+                <b>这一段全过了</b>
+                <span>{{ run?.cases.length }} 条断言都扛住了——你写的东西按这个场景是通的。</span>
+              </div>
+              <button class="btn xs ghost" :disabled="asking" @click="ask('我已经过了这一段，再给我一条更刁钻的场景')">
+                来条更难的
+              </button>
+            </div>
+            <!-- 庆祝粒子：只在刚变绿那一下播，纯装饰，不接鼠标 -->
+            <div v-if="celebrating" class="confetti" aria-hidden="true">
+              <i v-for="n in 14" :key="n" :style="{ '--i': n }" />
+            </div>
             <!-- 单步调试：你的代码 | 场景脚本 两栏对照，当前帧停在哪一行哪边亮。
                  这是「正在执行」的一帧（主进程的 V8 会话保活），不是录像 -->
             <template v-if="tab === 'debug' && dbg">
@@ -853,29 +1050,40 @@ onBeforeUnmount(() => {
               <div>
                 <b>这里跑的是「场景」，不是你的代码本身</b>
                 <p>
-                  场景是 bot 给的一小段调用：拿具体输入喂你写出来的入口，把结果和期望摆出来对比。
-                  你没有场景时，这里就没东西可跑——去右边问一句就行。
+                  场景是 bot 按你现在的代码生成的一小段调用：拿具体输入喂你写出来的入口，把结果和期望摆出来对比。
+                  点下面这个按钮，它会照你的写法出一段并当场跑。
                 </p>
-                <button class="btn" @click="askForScenario">让 Bot 给一个场景</button>
+                <button class="btn" @click="askForScenario">让 Bot 按我的代码出一个场景</button>
               </div>
             </div>
 
             <template v-else>
-              <div v-if="run?.error" class="errbox">
-                <div class="err-t">{{ run.error.diag?.title ?? run.error.message }}</div>
-                <p v-if="run.error.diag?.reason" class="err-reason">{{ run.error.diag.reason }}</p>
-                <p v-if="run.error.diag?.fix" class="err-fix"><b>怎么改</b> {{ run.error.diag.fix }}</p>
-                <!-- 场景过时（他换了写法）：一键让 bot 按现在的代码重出一段，不用自己想措辞 -->
-                <p v-if="run.error.diag?.adapt" class="err-adapt">
+              <!-- 错误位置已经直接标在他的代码行上（波浪线 + 行尾气泡）。这里只说
+                   「怎么改」和下一步动作——同一句话在行里和行外各说一遍反而更乱 -->
+              <div v-if="runError && runError.line" class="err-actions">
+                <p v-if="runError.diag?.fix"><b>怎么改</b> {{ runError.diag.fix }}</p>
+                <p v-else-if="runError.diag?.reason" class="err-reason">{{ runError.diag.reason }}</p>
+                <!-- 场景过时（他换了写法）：一键让 bot 按现在的代码重出一段 -->
+                <p v-if="runError.diag?.adapt" class="err-adapt">
                   <button type="button" :disabled="asking" @click="ask('按我现在的代码重新出一段场景')">按我的代码重出场景</button>
                 </p>
-                <p v-if="run.error.line" class="err-at">
-                  第 {{ run.error.line }} 行
-                  <button type="button" @click="jump(run.error!.line!)">跳到这一行</button>
-                </p>
-                <details v-if="!run.error.diag">
+                <details v-if="!runError.diag">
                   <summary>V8 的原话</summary>
-                  <pre>{{ run.error.message }}</pre>
+                  <pre>{{ runError.message }}</pre>
+                </details>
+              </div>
+
+              <!-- 定位不到行的错误（比如场景脚本自己抛错）：只能在这儿说明 -->
+              <div v-else-if="runError" class="errbox">
+                <div class="err-t">{{ runError.diag?.title ?? runError.message }}</div>
+                <p v-if="runError.diag?.reason" class="err-reason">{{ runError.diag.reason }}</p>
+                <p v-if="runError.diag?.fix" class="err-fix"><b>怎么改</b> {{ runError.diag.fix }}</p>
+                <p v-if="runError.diag?.adapt" class="err-adapt">
+                  <button type="button" :disabled="asking" @click="ask('按我现在的代码重新出一段场景')">按我的代码重出场景</button>
+                </p>
+                <details v-if="!runError.diag">
+                  <summary>V8 的原话</summary>
+                  <pre>{{ runError.message }}</pre>
                 </details>
               </div>
 
@@ -885,7 +1093,11 @@ onBeforeUnmount(() => {
                 <div v-if="!run?.cases.length" class="cases-none">
                   {{ run?.error ? '代码没跑起来，断言一条都没执行到。' : '这段场景里没有写断言（same / ok）——只看输出就行。' }}
                 </div>
-                <div v-for="(c, i) in run?.cases ?? []" :key="i" class="case" :class="{ ok: c.ok }">
+                <div
+                  v-for="(c, i) in run?.cases ?? []" :key="i"
+                  class="case" :class="{ ok: c.ok, pop: celebrating && c.ok }"
+                  :style="celebrating ? { '--d': i } : undefined"
+                >
                   <span class="case-ic"><Icon :name="c.ok ? 'check' : 'close'" :size="12" /></span>
                   <div class="case-body">
                     <span class="case-name">{{ c.name }}</span>
@@ -1003,7 +1215,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <pre class="sc-code">{{ m.scenario }}</pre>
-              <div v-if="m.run" class="sc-run">
+              <div v-if="m.run" class="sc-run" :class="{ 'all-ok': !m.run.error && m.run.cases.length > 0 && m.run.cases.every((c) => c.ok) }">
                 <template v-if="m.run.error">
                   <span class="sc-bad">{{ m.run.error.diag?.title ?? m.run.error.message }}</span>
                 </template>
@@ -1039,12 +1251,19 @@ onBeforeUnmount(() => {
 
         <div class="composer">
           <textarea
+            ref="composerRef"
             v-model="draft"
-            rows="2"
+            rows="1"
             placeholder="卡在哪就问什么。回车发送，Shift+回车换行"
+            @input="autoGrowComposer"
             @keydown.enter.exact.prevent="ask()"
           />
-          <button class="btn" :disabled="asking || !draft.trim()" @click="ask()">发送</button>
+          <!-- 生成中不显示「发送」而显示「停止」：他话说了一半、或模型答歪了，
+               要能当场掐掉再补。停止后原话会回到输入框 -->
+          <button v-if="asking" class="btn stop" :disabled="stopping" :title="'停止这一轮生成，原话会回到输入框'" @click="stopAsk">
+            <Icon name="close" :size="12" /> {{ stopping ? '停…' : '停止' }}
+          </button>
+          <button v-else class="btn" :disabled="!draft.trim()" @click="ask()">发送</button>
         </div>
       </aside>
     </div>
@@ -1068,6 +1287,19 @@ onBeforeUnmount(() => {
 .wtitle { min-width: 120px }
 .wbrief { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 42vw }
 .btn.arm { color: var(--bad); border-color: color-mix(in oklab, var(--bad) 35%, var(--border)) }
+/* 顶栏的秒表与「写成过」：数字用等宽，跳动时不抖 */
+.wtimer {
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  font-size: var(--fs-xs); color: var(--text-dim); font-variant-numeric: tabular-nums;
+  padding: 2px 8px; border-radius: var(--r-pill); background: var(--surface-2); border: 1px solid var(--border);
+}
+.wpassed {
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  font-size: var(--fs-xs); font-weight: 550; color: color-mix(in oklab, var(--ok) 78%, var(--text-dim));
+}
+/* 停止按钮：红但不刺眼——它是「打断」动作，不该和发送一样显眼 */
+.btn.stop { color: var(--bad); border-color: color-mix(in oklab, var(--bad) 38%, var(--border)); background: color-mix(in oklab, var(--bad) 7%, var(--surface)) }
+.btn.stop:hover:not(:disabled) { background: color-mix(in oklab, var(--bad) 13%, var(--surface)) }
 
 .loading { margin: var(--sp-6); display: grid; gap: var(--sp-2); justify-items: start }
 .loading.error { color: var(--bad) }
@@ -1099,7 +1331,7 @@ onBeforeUnmount(() => {
 /* ---------- 运行响应 ---------- */
 .tiny-seg { padding: 2px }
 .tiny-seg button { padding: 3px 9px; font-size: 11.5px }
-.resp-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; font-size: 12.5px }
+.resp-body { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; font-size: 12.5px }
 .resp-empty { display: flex; gap: var(--sp-3); color: var(--text-dim); padding: var(--sp-2) }
 .resp-empty > .ic { color: var(--text-faint) }
 .resp-empty b { display: block; color: var(--text); font-size: var(--fs-base); margin-bottom: 4px }
@@ -1111,6 +1343,17 @@ onBeforeUnmount(() => {
   border-radius: var(--r-md); padding: var(--sp-3);
   display: grid; gap: 6px; margin-bottom: var(--sp-3);
 }
+/* 行内已经指出了位置，这里就不能再画一个红框跟代码抢注意力：只留一条左缘细线 */
+.err-actions {
+  display: grid; gap: 7px; margin-bottom: var(--sp-3);
+  padding: 1px 0 1px 10px;
+  border-left: 2px solid color-mix(in oklab, var(--bad) 42%, transparent);
+  font-size: var(--fs-xs);
+}
+.err-actions p { margin: 0; line-height: 1.6 }
+.err-actions b { color: var(--accent-2); margin-right: 4px }
+.err-actions summary { color: var(--text-faint); cursor: pointer }
+.err-actions pre { margin: 6px 0 0; white-space: pre-wrap; font-family: var(--mono); font-size: 11.5px; color: var(--text-dim) }
 .err-t { font-weight: 650; color: var(--bad); font-size: var(--fs-base) }
 .err-reason { margin: 0; color: var(--text-dim); line-height: 1.6 }
 .err-fix { margin: 0; line-height: 1.6 }
@@ -1128,6 +1371,47 @@ onBeforeUnmount(() => {
 .errbox summary { font-size: var(--fs-xs); color: var(--text-faint); cursor: pointer }
 
 .cases { display: grid; gap: 4px }
+
+/* ---------- 全绿：成果反馈 ----------
+   用户要的是「看见自己写成了」。所以全绿不是安静地变绿：
+   一条横幅 + 每条断言错峰弹一下 + 一把粒子。全部纯 CSS，2.8 秒后自己收干净 */
+.win {
+  position: relative; display: flex; align-items: flex-start; gap: 9px;
+  padding: 9px 11px; margin-bottom: var(--sp-3);
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in oklab, var(--ok) 34%, var(--border));
+  background: color-mix(in oklab, var(--ok) 9%, var(--surface));
+}
+.win-ic {
+  flex: 0 0 auto; width: 20px; height: 20px; display: grid; place-content: center;
+  border-radius: 50%; background: color-mix(in oklab, var(--ok) 85%, transparent); color: #fff;
+}
+.win-body { min-width: 0; flex: 1 1 auto; display: grid; gap: 2px }
+.win-body b { font-size: var(--fs-base); color: color-mix(in oklab, var(--ok) 72%, var(--text)) }
+.win-body span { font-size: var(--fs-xs); color: var(--text-dim); line-height: 1.5 }
+.win.burst .win-ic { animation: win-pop .5s cubic-bezier(.2, 1.6, .4, 1) }
+@keyframes win-pop { 0% { transform: scale(.4); opacity: 0 } 60% { transform: scale(1.15) } 100% { transform: scale(1); opacity: 1 } }
+
+/* 断言逐条弹入：错峰 60ms，让「一条条扛住」这个感觉出来 */
+.case.pop { animation: case-in .42s cubic-bezier(.2, 1.4, .4, 1) backwards; animation-delay: calc(var(--d, 0) * 60ms) }
+@keyframes case-in { from { transform: translateY(6px) scale(.985); opacity: 0 } to { transform: none; opacity: 1 } }
+
+/* 粒子：从横幅右侧散开落下。transform/opacity 参与合成，不动布局 */
+.confetti { position: absolute; right: 10px; top: 4px; width: 1px; height: 1px; pointer-events: none; z-index: 2 }
+.confetti i {
+  position: absolute; width: 5px; height: 8px; border-radius: 1px;
+  background: color-mix(in oklab, var(--ok) 80%, var(--accent));
+  animation: confetti-fall 1.5s ease-out forwards;
+  animation-delay: calc(var(--i) * 26ms);
+  opacity: 0;
+}
+.confetti i:nth-child(3n) { background: color-mix(in oklab, var(--accent) 80%, var(--ok)) }
+.confetti i:nth-child(3n + 1) { background: color-mix(in oklab, var(--warn) 70%, var(--ok)) }
+@keyframes confetti-fall {
+  0% { opacity: 0; transform: translate(0, 0) rotate(0) }
+  12% { opacity: 1 }
+  100% { opacity: 0; transform: translate(calc(40px - var(--i) * 12px), 54px) rotate(220deg) }
+}
 .cases-none { color: var(--text-faint); font-size: var(--fs-xs); padding: 6px 2px }
 .case {
   display: flex; align-items: flex-start; gap: 7px; padding: 6px 8px;
@@ -1196,7 +1480,17 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
   word-break: break-word;
 }
-.msg.user .bubble { background: var(--accent); color: var(--on-accent); border-color: transparent }
+.msg.user .bubble {
+  /* 他自己的话不再是实心强调色：实心块上选中文字几乎看不出来（复制时找不到选区）。
+     浅底 + 左侧一点强调色，既区分了「谁说的」，选中范围也一眼可见 */
+  background: color-mix(in oklab, var(--accent) 11%, var(--surface));
+  color: var(--text);
+  border-color: color-mix(in oklab, var(--accent) 24%, var(--border));
+  box-shadow: inset 2px 0 0 color-mix(in oklab, var(--accent) 55%, transparent);
+}
+/* 浅底上的选中必须比全局更重，否则还是看不出来 */
+.msg.user .bubble::selection,
+.msg.user .bubble ::selection { background: color-mix(in oklab, var(--accent) 42%, transparent) }
 .bubble-text { white-space: pre-wrap }
 .bubble-code {
   margin: 6px 0; padding: 8px 10px; white-space: pre-wrap; word-break: break-word;
@@ -1274,6 +1568,9 @@ onBeforeUnmount(() => {
 .sc-head { display: flex; align-items: center; gap: 5px; padding: 5px 9px; background: color-mix(in oklab, var(--accent) 7%, var(--surface-2)); font-size: 11px; color: var(--accent-2); font-weight: 600 }
 .sc-code { margin: 0; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 11.5px; line-height: 1.5; color: var(--text); background: var(--surface) }
 .sc-run { padding: 6px 9px; border-top: 1px solid var(--border); font-size: 11px; background: var(--surface-2) }
+/* 聊天里那张场景卡也全绿：描绿边，让「刚才这一下过了」在对话流里也看得见 */
+.scenario:has(.sc-run.all-ok) { border-color: color-mix(in oklab, var(--ok) 34%, var(--border)) }
+.sc-run.all-ok { background: color-mix(in oklab, var(--ok) 8%, var(--surface-2)) }
 .sc-bad { color: var(--bad) }
 .sc-mix { color: var(--text-dim) }
 .sc-mix .g { color: var(--ok) }
@@ -1287,6 +1584,14 @@ onBeforeUnmount(() => {
 @keyframes blink { 0%, 60%, 100% { opacity: .25 } 30% { opacity: 1 } }
 
 .composer { flex: 0 0 auto; display: flex; gap: var(--sp-2); align-items: flex-end; padding: 8px 10px; border-top: 1px solid var(--border); background: var(--surface-2) }
+/* 输入框跟着内容长高（autoGrowComposer 写 height），这里锁住增长行为：
+   不要拖拽手柄、不要高于上限、超过就在内部滚，别把上面的对话区顶没了 */
+.composer textarea {
+  flex: 1 1 auto; min-width: 0; resize: none; padding: 7px 9px; font-family: var(--font);
+  font-size: 12.5px; line-height: 1.5; border-radius: var(--r-md); background: var(--surface);
+  border: 1px solid var(--border); color: var(--text);
+  min-height: 34px; max-height: 196px; overflow-y: auto;
+}
 
 /* ---------- 统计栏：像状态条一样贴在输入框上沿，没数据的项自动消失 ---------- */
 .coach-stats {
@@ -1327,11 +1632,6 @@ onBeforeUnmount(() => {
 .archify-frame { display: block; width: 100%; height: 420px; border: 0; background: transparent; border-radius: 6px }
 .archify-err { padding: 6px 4px; font-size: 11.5px; color: var(--bad) }
 .archify-fallback { margin: 0; padding: 8px; font-size: 11px; white-space: pre-wrap; max-height: 260px; overflow: auto }
-.composer textarea {
-  flex: 1 1 auto; min-width: 0; resize: none; padding: 7px 9px; font-family: var(--font);
-  font-size: 12.5px; line-height: 1.5; border-radius: var(--r-md); background: var(--surface);
-  border: 1px solid var(--border); color: var(--text);
-}
 .composer textarea:focus { outline: none; border-color: var(--accent); box-shadow: var(--ring-soft) }
 
 /* ---------- 调试 ---------- */

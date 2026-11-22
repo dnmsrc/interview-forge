@@ -156,6 +156,13 @@ export interface HandWriteCard {
   doneCount: number
   tags: HandWriteTag[]
   started: boolean; finished: boolean
+  /**
+   * 在这道题上累计花的时间（毫秒）。手写题不再分关卡，界面量的是「我在这上面坐了多久」，
+   * 由工作台进出时累加上报，不是拿做题开始/结束两次时间戳相减。
+   */
+  elapsedMs: number
+  /** 第一次把一段场景跑全绿的时间；null = 还没写成过。卡片据此显示「写成了 · 用时 12 分钟」 */
+  passedAt: string | null
 }
 
 /**
@@ -255,6 +262,17 @@ export interface CoachRun {
   ms: number
 }
 
+/**
+ * 自适应运行的结果：在普通运行之上多带两个「这次跑之前发生过什么」的说明。
+ * 只对这次调用有效，不落库——对话记录里不留「系统自动重出过」的痕迹。
+ */
+export interface CoachRunAdaptive extends CoachRun {
+  /** true = 旧场景跟当前代码对不上，服务端让 bot 重出了一段并按新场景跑 */
+  adapted?: boolean
+  /** 给界面看的一句人话：重出的原因，或自动重出没成功时的下一步建议 */
+  adaptNote?: string
+}
+
 /** 一条对话。coach 消息可以带场景脚本与它那次运行的结果快照 */
 export interface CoachMsg {
   id: number
@@ -308,6 +326,10 @@ export interface CoachSession {
   lastRun: CoachRun | null
   /** 这道题指定的模型端点；null = 跟随设置里的路由 */
   endpointId: string | null
+  /** 这道题累计写了多久（毫秒）。由渲染层按活跃时间增量累加，服务端只负责存 */
+  elapsedMs: number
+  /** 第一次跑出全绿的时间（YYYY-MM-DD HH:mm:ss）；null = 还没全绿过 */
+  passedAt: string | null
 }
 
 /**
@@ -738,7 +760,7 @@ export const API_METHODS: Record<string, string[]> = {
   settings: ['all', 'get', 'set'],
   game: ['overview', 'badges', 'events', 'drainEvents', 'bosses', 'chapters', 'reportExplorer'],
   project: ['list', 'detail', 'run', 'saveDraft', 'resetLevel', 'revertLevel', 'stepAnswer', 'diagnose', 'resetAll', 'coverage'],
-  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachAsk', 'coachModel', 'coachReset', 'coachDeleteMsg', 'coachClearMsgs', 'coachCompress', 'archifyRender', 'debugStart', 'debugStep', 'debugSkip', 'debugStop', 'debugInspect'],
+  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachRunAdaptive', 'coachAsk', 'coachStop', 'coachElapsed', 'coachPassed', 'coachModel', 'coachReset', 'coachDeleteMsg', 'coachClearMsgs', 'coachCompress', 'archifyRender', 'debugStart', 'debugStep', 'debugSkip', 'debugStop', 'debugInspect'],
   progress: ['summary', 'resetAll']
 }
 
@@ -972,10 +994,30 @@ export interface ForgeApi {
      */
     coachRun(id: string, code: string, driver: string): Promise<CoachRun>
     /**
+     * 自适应运行：先按旧场景跑一次；发现场景跟当前代码对不上（调了不存在的入口名，
+     * 或用了沙箱没有的 timer API）就自动让 bot 按当前代码重出一段再跑。
+     *
+     * 自动重出不落对话消息，只把 session.driver 换成新场景并通过返回值的 driver 带回来；
+     * 同一道题 60 秒内最多自动重出一次（防「重出→还不适配→再重出」的死循环）。
+     */
+    coachRunAdaptive(id: string, code: string, driver: string): Promise<CoachRunAdaptive>
+    /**
      * 问教练。服务端负责：拼上下文（状态卡 + 最近几轮）→ 调模型 → 拦「直接给实现」
      * → 解析场景脚本 → 自动跑一次 → 落库。前端只负责显示。
      */
     coachAsk(id: string, question: string, code: string, driver: string, endpointId?: string, turnId?: number): Promise<CoachAskResult>
+    /**
+     * 停止这道题正在生成的那一轮回复。被停掉的那轮不落库任何消息、不动状态卡，
+     * 而 coachAsk 会以 message='已停止生成' 的异常收场（渲染层据此静默收掉占位消息）。
+     */
+    coachStop(id: string): Promise<{ ok: boolean }>
+    /** 累加这道题的用时（毫秒，服务端把 0..600000 之外的数夹紧）。返回累计后的总时长 */
+    coachElapsed(id: string, deltaMs: number): Promise<{ ok: true; elapsedMs: number }>
+    /**
+     * 记录这道题有没有写出过全绿。passed=true 只在第一次全绿时写通过时间，
+     * 之后重复调用保持原时间；passed=false 清空（「从头再来」）。
+     */
+    coachPassed(id: string, passed: boolean): Promise<{ ok: true; passedAt: string | null }>
     /**
      * 这道题改用哪个模型。endpointId 为空串/null = 回到「跟随设置里的路由」。
      * 每道题各记各的，不互相影响。

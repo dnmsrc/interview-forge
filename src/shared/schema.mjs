@@ -251,6 +251,10 @@ export const DDL_STATEMENTS = [
     -- 状态卡 JSON：{tried: 给过的场景, found: 指出的问题, next: 下一步}
     -- 它是对早期对话的压缩替身：上下文只带它 + 最近几轮，不随对话变长而变长
     state TEXT,
+    -- 这道题累计写了多久（毫秒）。只累计「真的在编辑器里动手」的时间，由渲染层按增量上报
+    elapsed_ms INTEGER DEFAULT 0,
+    -- 第一次跑出全绿的时间；空 = 还没通过过。没有关卡概念，只记录「写出过全绿」这件事
+    passed_at TEXT,
     updated_at TEXT DEFAULT (datetime('now','localtime'))
   )`,
 
@@ -307,7 +311,11 @@ export const MIGRATION_STATEMENTS = [
   // 思考过程的中文翻译：模型的 reasoning 常是英文（提示词是中文它也照想英文），
   // 翻译是单独一次 fast 端点调用，结果落库缓存——重进页面不用再翻一遍。
   // 空值 = 还没翻过（翻译失败也留空，下次打开不再自动重试，避免每次都白等）。
-  `ALTER TABLE handwrite_msg ADD COLUMN reasoning_zh TEXT`
+  `ALTER TABLE handwrite_msg ADD COLUMN reasoning_zh TEXT`,
+  // 手写题不再有关卡，进度就是「这题花了多久 + 写出过全绿没有」。
+  // 老库靠这两条 ALTER 补齐（新库建表已带）；重复执行由 db.ts 容忍 duplicate column。
+  `ALTER TABLE handwrite_session ADD COLUMN elapsed_ms INTEGER DEFAULT 0`,
+  `ALTER TABLE handwrite_session ADD COLUMN passed_at TEXT`
 ]
 
 export const SUBJECTIVE_TYPES = new Set(['short', 'essay', 'code'])

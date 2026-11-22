@@ -247,8 +247,22 @@ export const impl = {
     async coachRun(id: string, code: string, driver: string) {
       return coachSvc.coachRun(String(id ?? ''), String(code ?? ''), String(driver ?? ''))
     },
+    // 自适应运行：旧场景跟当前代码对不上时自动让 bot 重出一次（60s 内只自动一次）
+    async coachRunAdaptive(id: string, code: string, driver: string) {
+      return coachSvc.coachRunAdaptive(String(id ?? ''), String(code ?? ''), String(driver ?? ''))
+    },
     async coachAsk(id: string, question: string, code: string, driver: string, endpointId?: string) {
       return coachSvc.coachAsk(String(id ?? ''), String(question ?? ''), String(code ?? ''), String(driver ?? ''), endpointId ? String(endpointId) : undefined)
+    },
+    // 停止正在生成的那一轮回复：没有在生成时返回 ok:false，不抛错（停止是幂等的）
+    async coachStop(id: string) { return coachSvc.coachStop(String(id ?? '')) },
+    // 用时增量累加：服务端夹紧到 0..600000，渲染层可以放心按活跃时间上报
+    async coachElapsed(id: string, deltaMs: number) {
+      return coachSvc.coachElapsed(String(id ?? ''), Number(deltaMs))
+    },
+    // 记录/清除「写出过全绿」的时间；passed=false 用于从头再来
+    async coachPassed(id: string, passed: boolean) {
+      return coachSvc.coachPassed(String(id ?? ''), passed === true)
     },
     async coachModel(id: string, endpointId: string | null) {
       return coachSvc.coachModel(String(id ?? ''), endpointId == null || endpointId === '' ? null : String(endpointId))

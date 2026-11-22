@@ -30,6 +30,17 @@ export interface CoachAskInput {
   untouched?: boolean
   /** 这道题指定的模型端点（工作台下拉选的）；不传 = 按设置里的路由走 */
   endpointId?: string
+  /**
+   * 外部取消信号（界面上的「停止生成」）。透传给流式/一次性两条调用路径：
+   * 用户点停止时请求当场断掉，服务层随后就不会落库、不会更新状态卡。
+   */
+  signal?: AbortSignal
+  /**
+   * 覆盖这次调用的超时上限（默认走下面的思考预算）。
+   * 自动重出场景这类「用户正盯着运行按钮等结果」的调用要给短上限，
+   * 不能按对话的 4 分钟跑。
+   */
+  timeoutMs?: number
 }
 
 export interface CoachAnswer {
@@ -202,16 +213,28 @@ function systemPrompt(p: CoachProfile): string {
 5. 反问最多一个，也可以不问。他问什么就答什么，别每次都往回带。
 6. 场景脚本不是每轮都要给，需要让他当场看结果时才给。
 7. 输出一律用简体中文 markdown（对话区会渲染）：标识符/API/命令用 \`x\` 包起来，专有名词可用 **加粗**。要分步讲就用列表（一项一行、最多三项），要对比就用小表格（两三列），讲结构可以给一行 \`###\` 小标题——但正文短句的规矩不变，markdown 是排版，不是话多。
+8. 不道歉、不自责、不复盘上一轮哪里错了。他发现上一段场景对不上，就直接给对的一段，别写「对，上一段用了 X 这个名字」「我搞错了」。他没问就别解释上一轮的事。
+9. 别讲他没问的常识（「得先 new 才有实例」这种）。他已经写到那一步了，直接给可用的东西。
 
 【场景脚本】
 他开口要场景（「跑个场景」「重出一段」「按我的代码出场景」都算）：这一轮**必须**附场景脚本，直接给，别只讲思路——跑出来的红/绿本身就是反馈，比文字诊断有用。哪怕你觉得他的代码还有问题，也照样出：场景跑红了恰好让他自己看见问题在哪。
-想让他亲手看到结果时，也在正文后面附一段，格式照最后那个例子。规则：
+
+写之前先做一步（这步不做完不许写场景）：**扫一遍【他现在的代码】，把它里面真实定义的名字抄下来**——每个 function 名、class 名、类里的方法名、他为验证顺序攒的字段/数组名。场景里出现的名字只能来自这份清单，一个都不许凭空造。他叫 BrowserLoop 就 new BrowserLoop()，他叫 createLoop 就 createLoop()；名字以他写的为准，与【参考接口】无关。
+
+场景怎么写：
 1. 一条场景一个 check('这次验证什么', () => { ... })；一次最多两个，总行数不超过 20。
 2. 断言只能这四种，参数顺序是死的：
    same(实际值, 期望值)　ok(条件)　notSame(实际值, 期望值)　throws(fn)
    说明文字别当第一个参数塞进去——那会被当成「实际值」，报错就反着说。
 3. 打印用 console.log('xxx =', 值)。
 4. 只能调用他写的函数和 JS 内置，别在里面重新实现那个函数。他还没写的函数不许出现在场景里——那只会得到一屏 is not defined。
+5. **执行宿主没有异步能力**：setTimeout / setInterval / queueMicrotask / requestAnimationFrame / process.nextTick 一律不能出现，写了就是 setTimeout is not defined。要验证执行顺序，就靠他代码里的队列字段（如 callOrder / macros / microTasks）和同步调用去断言先后，不要真去排 timer，也不要在场景里写 await / .then() 之后再断言。
+6. 场景应该是「拿输入调他的入口，再断言输出/顺序」：给他具体输入（数组、字符串、对象），别调用了却不给参数。
+
+【给完场景之后】
+场景一给出去，系统会立刻用他当前的代码自动跑，结果直接出现在他左边的运行响应里，他知道红绿，你也知道。所以：
+- 不许说「跑完把结果贴给我」「试试看结果告诉我」「你自己跑一下」这类话——他不需要贴，你也不需要他贴。
+- 给完场景最多补一句「看哪一条能不能过」，然后停。
 
 【示意图】
 讲结构、流程、时序这种「画出来才看得懂」的概念时，正文里附一幅极简 svg 示意图，包在 \`\`\`svg 代码块里：
@@ -279,9 +302,31 @@ check('改副本不影响原对象', () => {
 跑一下，看它是绿的还是红的。`
 }
 
+/**
+ * 从他当前代码里机械摘出「可调用的名字」。
+ *
+ * 这一步不让模型自己扫：小模型扫代码经常漏掉类方法，然后照着题目约定写
+ * 一个他根本没定义的名字，跑出来一屏 is not defined，还得他自己去问一遍。
+ * 正则只认语法结构，不猜意图——摘错了最多多几个名字，摘漏了才是问题。
+ */
+function definedNames(code: string): string[] {
+  const out: string[] = []
+  const push = (s: string) => { if (s && !out.includes(s)) out.push(s) }
+  // function foo( / function* foo(
+  for (const m of code.matchAll(/function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/g)) push(m[1])
+  // class Foo
+  for (const m of code.matchAll(/class\s+([A-Za-z_$][\w$]*)/g)) push(m[1])
+  // const foo = (… / const foo = function / const foo = async (…
+  for (const m of code.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function|\(|[A-Za-z_$][\w$]*\s*=>)/g)) push(m[1])
+  // 类里/对象字面量里的方法简写：  run() { / createMacroPlan(name, task) {
+  for (const m of code.matchAll(/^\s{2,}([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{/gm)) push(m[1])
+  return out
+}
+
 function userPrompt(input: CoachAskInput): string {
   const p = input.profile
   const code = String(input.code ?? '').trim()
+  const names = definedNames(code)
   const hist = input.history.length
     ? input.history.map((t) => `${t.role === 'user' ? '他' : '你'}：${t.text.slice(0, 400)}`).join('\n')
     : '（这是第一轮）'
@@ -289,6 +334,9 @@ function userPrompt(input: CoachAskInput): string {
 \`\`\`js
 ${code || '（还是空的，只有函数壳）'}
 \`\`\`
+
+【他代码里真实存在的名字（场景只能用这些，别造新的）】
+${names.length ? names.map((n) => `- ${n}`).join('\n') : '（现在一个都还没有：先让他把入口写出来，别急着给场景）'}
 
 【上一次场景跑出来的结果】
 ${digestRun(input.lastRun)}
@@ -378,7 +426,10 @@ export async function coachAnswer(input: CoachAskInput, sink?: CoachDeltaSink): 
 
   const common = {
     task: 'handwrite_coach', role: 'strong' as const, endpointId: input.endpointId, refType: 'handwrite', refId: input.profile.id,
-    fallback: true, system, user, temperature: 0.65, think: showThink, ...budget
+    fallback: true, system, user, temperature: 0.65, think: showThink, ...budget,
+    // 停止信号与短超时必须落到真正发请求的那一层；rescue 是 common 的展开，自动继承
+    ...(input.signal ? { signal: input.signal } : {}),
+    ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {})
   }
   // 带 sink 走流式（思考与正文边生成边推给界面）；没 sink 保持一次性返回。
   // budget（思考烧光预算、正文 0 字）自动补救：清掉半截思考，加大预算重答一次——
@@ -392,7 +443,8 @@ export async function coachAnswer(input: CoachAskInput, sink?: CoachDeltaSink): 
     if (e?.kind !== 'budget') throw e
     sink?.onReset?.()
     sink?.onText?.('> ⚠️ 刚才的思考太长，把输出预算花光了，已自动加大预算重答。\n\n')
-    const rescue = { ...common, task: 'handwrite_coach_rescue', maxTokens: 6400, timeoutMs: 300000 }
+    // 补救重答同样受调用方的短超时约束：自动重出场景不能因为一次补救再拖几分钟
+    const rescue = { ...common, task: 'handwrite_coach_rescue', maxTokens: 6400, timeoutMs: input.timeoutMs ?? 300000 }
     first = sink
       ? await chatStream(rescue, { onReason: (d) => sink.onReason?.(d), onText: (d) => sink.onText?.(d) })
       : await chat(rescue)

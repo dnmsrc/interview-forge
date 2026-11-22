@@ -27,7 +27,9 @@ export function isLocalTutor(ep: EndpointConfig): boolean {
 }
 
 /** 连接层故障分类：让"模型服务没启动"这种秒级失败有专门的可读提示，而不是笼统的 fetch failed。 */
-export type AiErrorKind = 'service-down' | 'timeout' | 'http' | 'network' | 'empty' | 'budget' | 'unknown'
+// aborted 不是故障：是用户自己点了「停止生成」。它必须独立成一类，
+// 否则会被当成 timeout/network 去重试、降级，甚至被界面提示「模型服务异常」。
+export type AiErrorKind = 'service-down' | 'timeout' | 'http' | 'network' | 'empty' | 'budget' | 'aborted' | 'unknown'
 export interface ClassifiedError { kind: AiErrorKind; message: string; retryable: boolean }
 
 export function endpoints(): EndpointConfig[] {
@@ -87,6 +89,15 @@ export interface ChatOpts {
   temperature?: number
   maxTokens?: number
   timeoutMs?: number
+  /**
+   * 外部取消信号（界面上的「停止生成」）。
+   *
+   * 用户经常打到一半就发出去，或发现模型答歪了，需要立刻停下再补充重问。
+   * 传进来后与内部超时用的 AbortController 合并：外部 abort 时把内部的一起停，
+   * 但收尾要能分辨——外部取消抛 kind='aborted'，调用方据此静默收场，
+   * 而不是当成网络失败去重试或降级换端点。
+   */
+  signal?: AbortSignal
   refId?: string
   refType?: string
   /**
@@ -135,6 +146,22 @@ export interface ChatResult {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * 把外部取消信号接到内部 AbortController 上，返回清理函数。
+ *
+ * 内部 controller 还挂着超时：任何一个先 abort，fetch 都会立刻断。
+ * 监听必须用 { once: true } 并在 finally 里移除，否则一个长命 signal 反复调用
+ * 会攒下一堆再也不会触发的监听（每轮对话都加一个，进程不重启就不释放）。
+ */
+function linkAbort(signal: AbortSignal | undefined, ac: AbortController): () => void {
+  if (!signal) return () => {}
+  // 传进来之前就已经被取消：直接把内部 controller 也停掉，省一次没意义的请求
+  if (signal.aborted) { ac.abort(signal.reason); return () => {} }
+  const onAbort = () => ac.abort(signal.reason)
+  signal.addEventListener('abort', onAbort, { once: true })
+  return () => signal.removeEventListener('abort', onAbort)
+}
 
 /**
  * 哪些故障值得换端点再试：连不上 / 超时 / 网络断 / 返回空。
@@ -231,9 +258,12 @@ async function chatOnce(o: ChatOpts, ep: EndpointConfig, fallbackFrom?: string):
   let lastErr = ''
   let lastKind: AiErrorKind = 'unknown'
   for (let attempt = 1; attempt <= 2; attempt++) {
+    // controller 与清理函数声明在 try 外：finally 里要用它们，块作用域内声明的看不见
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), timeoutMs)
+    // 外部「停止生成」与内部超时共用这个 controller，收尾时把它摘掉
+    const unlink = linkAbort(o.signal, ac)
     try {
-      const ac = new AbortController()
-      const timer = setTimeout(() => ac.abort(), timeoutMs)
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(ep.apiKey ? { authorization: `Bearer ${ep.apiKey}` } : {}) },
@@ -282,10 +312,16 @@ async function chatOnce(o: ChatOpts, ep: EndpointConfig, fallbackFrom?: string):
     } catch (e: any) {
       const c = classifyError(e, { timeoutMs, baseUrl: ep.baseUrl, local: ep.local })
       lastErr = c.message; lastKind = c.kind
+      // 外部取消导致的断流会被分类成 timeout/network；以外部 signal 为准覆盖回来。
+      // 这是用户主动停的，重试与降级都不该发生。
+      if (o.signal?.aborted) { lastErr = '已停止生成'; lastKind = 'aborted'; break }
       // 超时（重 payload 再试必再超时）与服务未启动（没人监听，重试只会再秒拒）都不重试；
       // 只有 HTTP/网络/空响应这类可能瞬时恢复的错误，才在第一次失败后短暂等待重试。
       if (!c.retryable) break
       if (attempt === 1) await sleep(800)
+    } finally {
+      clearTimeout(timer)
+      unlink()
     }
   }
   logUsage(o, { text: '', model: ep.model, endpointId: ep.id, inTokens: 0, outTokens: 0, ms: Date.now() - t0 }, false, lastErr)
@@ -376,6 +412,8 @@ async function chatOnceStream(o: ChatOpts, ep: EndpointConfig, fallbackFrom: str
   // 和一次性请求的超时含义不同——这里衡量的是生成是否还在推进
   let idle = setTimeout(() => ac.abort(), timeoutMs)
   const kick = () => { clearTimeout(idle); idle = setTimeout(() => ac.abort(), timeoutMs) }
+  // 外部「停止生成」接进来：它和空闲超时谁先来都算这个请求结束
+  const unlink = linkAbort(o.signal, ac)
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -450,13 +488,17 @@ async function chatOnceStream(o: ChatOpts, ep: EndpointConfig, fallbackFrom: str
   } catch (e: any) {
     if (streamed) (e as any).streamed = true
     const c = classifyError(e, { timeoutMs, baseUrl: ep.baseUrl, local: ep.local })
-    logUsage(o, { text: '', model: ep.model, endpointId: ep.id, inTokens: 0, outTokens: 0, ms: Date.now() - t0 }, false, c.message)
-    const err = new Error(c.message)
-    ;(err as any).kind = c.kind
+    // 外部取消会被分类成 timeout/network；以外部 signal 为准，抛可辨认的 aborted。
+    // 已经吐过的增量留在界面上不管——调用方自己决定保留还是清掉。
+    const stopped = o.signal?.aborted === true
+    logUsage(o, { text: '', model: ep.model, endpointId: ep.id, inTokens: 0, outTokens: 0, ms: Date.now() - t0 }, false, stopped ? 'aborted' : c.message)
+    const err = new Error(stopped ? '已停止生成' : c.message)
+    ;(err as any).kind = stopped ? 'aborted' : c.kind
     ;(err as any).streamed = streamed
     throw err
   } finally {
     clearTimeout(idle)
+    unlink()
   }
 }
 
