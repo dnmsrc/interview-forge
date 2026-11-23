@@ -745,6 +745,8 @@ export type ProjectDiagResult = ProjectDiag | ExplainErr
 /** preload 据此生成同名桥接方法（必须与主进程 impl 的方法名一一对应） */
 export const API_METHODS: Record<string, string[]> = {
   app: ['paths', 'openExternal', 'reveal', 'versions'],
+  // 整体脱离主窗口：写字台搬进独立的真窗口（可最大化 / 全屏 / 拖到任意显示器）
+  win: ['openDetached', 'closeDetached', 'toggleFullscreen', 'detachState'],
   bank: ['stats', 'gaps', 'update', 'versions', 'rollback', 'reload', 'validate'],
   dirty: ['report', 'list', 'triage'],
   graph: ['tree', 'edges', 'node', 'forceUnlock', 'setWeight'],
@@ -771,6 +773,12 @@ export interface ForgeApi {
     openExternal(url: string): Promise<void>
     reveal(file: string): Promise<void>
     versions(): Promise<{ app: string; electron: string; node: string; sqlite: boolean }>
+  }
+  win: {
+    openDetached(hash: string, opts?: { fullscreen?: boolean; width?: number; height?: number }): Promise<{ ok: boolean; open: boolean; fullscreen: boolean; maximized: boolean; message?: string }>
+    closeDetached(): Promise<{ ok: boolean }>
+    toggleFullscreen(): Promise<{ open: boolean; fullscreen: boolean; maximized: boolean }>
+    detachState(): Promise<{ open: boolean; fullscreen: boolean; maximized: boolean }>
   }
   bank: {
     stats(): Promise<any>

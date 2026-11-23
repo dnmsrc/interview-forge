@@ -19,6 +19,9 @@ import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMoun
 import { useRoute, useRouter } from 'vue-router'
 import CodeEditor from '../components/CodeEditor.vue'
 import Icon from '../components/Icon.vue'
+import DockBar from '../components/DockBar.vue'
+import DockHandles from '../components/DockHandles.vue'
+import { useDock } from '../composables/useDock'
 import { toast } from '../lib/ui'
 import { ipc } from '../lib/ipc'
 import { renderCoachMd, unb64Utf8 } from '../lib/coach-md'
@@ -278,6 +281,67 @@ const cacheHit = computed(() => {
   if (!s || s.cached <= 0 || s.inTok <= 0) return null
   return Math.min(100, Math.round((s.cached / s.inTok) * 100))
 })
+
+/* ---------------- 三块可以独立飞出去看 ---------------- */
+/**
+ * 需求原话：「让这三个模块可以脱离客户端展示，允许用户全屏并且上下左右改变宽高」。
+ * 做法见 composables/useDock：pane 自己 fixed 飞出版面，DOM 不搬，状态不丢。
+ * 这里只负责把三块的真实元素交给它量尺寸，并算出「谁出去了」——wbody/wmain 的
+ * 排布要跟着塌陷，否则剩下那块会顶着一块空白格。
+ */
+const paneEd = ref<HTMLElement | null>(null)
+const paneResp = ref<HTMLElement | null>(null)
+const paneCoach = ref<HTMLElement | null>(null)
+const dock = useDock({ ed: paneEd, resp: paneResp, coach: paneCoach })
+const outEd = computed(() => !!dock.state.ed?.open)
+const outResp = computed(() => !!dock.state.resp?.open)
+const outCoach = computed(() => !!dock.state.coach?.open)
+/** 三块全飞出去了：版面里没有东西可排，给一句「怎么收回来」 */
+const allOut = computed(() => outEd.value && outResp.value && outCoach.value)
+
+/* ---------------- 整体脱离窗口：一扇真正的窗口 ---------------- */
+/**
+ * 原话：「整体可以脱离窗口全屏，而不是只有三个单独脱离——脱离后还离不开窗口」。
+ * 上面那套浮层再大，也只是应用窗口客户区里的一块：拖到第二个显示器、贴边分屏、
+ * 真·全屏（盖住任务栏和别的程序）全都做不到。要「离开窗口」只能让主进程开一扇
+ * BrowserWindow（main/services/detach.ts），把整个路由连同 ?detach=1 交出去。
+ *
+ * 主窗口这边同时退成一张占位卡片：两个窗口跑同一份草稿会各计一份时长、
+ * 各存一份代码，收回时还可能互相覆盖。宁可少一个「两处都在动」的分裂状态。
+ */
+const standalone = computed(() => route.query.detach === '1')
+const poppedOut = ref(false)
+const winFull = ref(false)
+let offWin: (() => void) | null = null
+let offClosed: (() => void) | null = null
+
+function popOut(): void {
+  void ipc.win.openDetached(`${route.path}?detach=1`)
+    .then((r) => { if (r.open) poppedOut.value = true })
+    .catch((e) => toast.err(`弹窗失败：${e instanceof Error ? e.message : String(e)}`))
+}
+function recall(): void {
+  void ipc.win.closeDetached().then(() => { poppedOut.value = false }).catch(() => {})
+}
+function toggleWinFull(): void {
+  void ipc.win.toggleFullscreen().then((s) => { winFull.value = s.fullscreen }).catch(() => {})
+}
+
+/** 弹出去的那一刻停表，收回再继续：两处同时跑秒表，时长会翻倍记进库 */
+watch(poppedOut, (v) => {
+  if (v) stopElapsed()
+  else if (document.visibilityState === 'visible') startElapsed()
+})
+
+/** 独立窗是系统窗口，全屏之后没有浏览器那条「Esc 自动退出」；这里自己补上 */
+function onStandaloneKey(e: KeyboardEvent): void {
+  if (!standalone.value) return
+  const anyDock = !!(dock.state.ed?.open || dock.state.resp?.open || dock.state.coach?.open)
+  const esc = e.key === 'Escape' && winFull.value && !document.fullscreenElement && !anyDock
+  if (e.key !== 'F11' && !esc) return
+  e.preventDefault()
+  toggleWinFull()
+}
 
 /* ---------------- archify 交互图形：占位槽 → 主进程渲染 → iframe ---------------- */
 
@@ -847,6 +911,18 @@ onMounted(() => {
   offDelta = window.forgeEvents.onCoachDelta(onCoachDelta)
   startElapsed()
   document.addEventListener('visibilitychange', onVisibility)
+  // 独立窗口的开关/全屏状态：主窗靠它知道「已经弹出去了」，独立窗靠它刷新全屏按钮
+  offWin = window.forgeEvents.onWinState((s) => {
+    winFull.value = !!s.fullscreen
+    if (!standalone.value) poppedOut.value = !!s.open
+  })
+  offClosed = window.forgeEvents.onDetachClosed(() => { poppedOut.value = false })
+  window.addEventListener('keydown', onStandaloneKey)
+  // 刷新/重进页面时状态来自主进程，别信本地 ref
+  void ipc.win.detachState().then((s) => {
+    winFull.value = s.fullscreen
+    if (!standalone.value) poppedOut.value = s.open
+  }).catch(() => {})
 })
 // KeepAlive 回来时只在「题目换了」的情况下重载（同一个题不该把对话重新拉一遍）
 onActivated(() => {
@@ -866,6 +942,11 @@ onBeforeUnmount(() => {
   if (saveTimer) clearTimeout(saveTimer)
   offDelta?.()
   offDelta = null
+  offWin?.()
+  offWin = null
+  offClosed?.()
+  offClosed = null
+  window.removeEventListener('keydown', onStandaloneKey)
   document.removeEventListener('visibilitychange', onVisibility)
   stopElapsed()
   // 离开页面：调试窗口必须关（它是真的在跑代码，不能留着）
@@ -886,7 +967,7 @@ function onVisibility() {
     <!-- 顶栏：题目。参考接口已撤——题目形状由场景脚本摆出来（运行响应里看得到），
          顶部签名只会暗示「应该长这样」，与他写成 class、换名字都行的定位冲突 -->
     <header class="whead">
-      <button class="icon-btn" title="返回列表" aria-label="返回手写题列表" @click="router.back()">
+      <button v-if="!standalone" class="icon-btn" title="返回列表" aria-label="返回手写题列表" @click="router.back()">
         <Icon name="arrowLeft" :size="16" />
       </button>
       <div class="wtitle">
@@ -907,6 +988,22 @@ function onVisibility() {
       <button class="btn ghost" :class="{ arm: resetArm }" @click="reset">
         <Icon name="refresh" :size="14" /> {{ resetArm ? '再点一次就清空' : '从头再来' }}
       </button>
+      <!-- 整体（编辑器 + 运行响应 + Bot）搬进独立窗口：真窗口，能最大化、全屏、拖到别的显示器 -->
+      <button
+        v-if="!standalone" class="btn ghost" data-qa="detach-open" :disabled="poppedOut"
+        title="把整个工作台搬进独立窗口：可最大化、全屏（F11）、拖到任意显示器、四边改宽高"
+        @click="popOut"
+      >
+        <Icon name="external" :size="14" /> {{ poppedOut ? '已在独立窗口' : '独立窗口' }}
+      </button>
+      <template v-else>
+        <button class="btn ghost" data-qa="detach-full" :title="winFull ? '退出全屏（Esc / F11）' : '全屏（F11）'" @click="toggleWinFull">
+          <Icon name="fullscreen" :size="14" /> {{ winFull ? '退出全屏' : '全屏' }}
+        </button>
+        <button class="btn ghost" data-qa="detach-recall" title="关掉这扇独立窗口，回到练习册主窗口" @click="recall">
+          <Icon name="close" :size="14" /> 收回主窗口
+        </button>
+      </template>
     </header>
 
     <div v-if="loading" class="loading card">载入工作台…</div>
@@ -916,11 +1013,37 @@ function onVisibility() {
       <button class="btn" @click="load">重试</button>
     </div>
 
-    <div v-else class="wbody">
+    <!-- 已经弹到独立窗口：这边退成一张卡片。两个窗口同时跑同一份工作台，
+         秒表会各记一份、代码会各存一份，恢复焦点时还容易互相覆盖 -->
+    <div v-else-if="poppedOut" class="popout card">
+      <span class="po-ic"><Icon name="external" :size="22" /></span>
+      <b>写字台已经在独立窗口里</b>
+      <p>
+        那边是个真窗口：可以最大化、全屏（<kbd class="kbd">F11</kbd>）、拖到任意显示器，
+        四条边也能直接拉宽高。改完关掉那扇窗，这里会自动收回原样。
+      </p>
+      <div class="po-acts">
+        <button class="btn" data-qa="detach-switch" @click="popOut"><Icon name="external" :size="14" /> 切到那扇窗</button>
+        <button class="btn ghost" data-qa="detach-back" @click="recall">收回主窗口</button>
+      </div>
+    </div>
+
+    <div v-else class="wbody" :class="{ 'solo-main': outCoach && !allOut, 'all-out': allOut }">
       <!-- ============ 左：编辑器 + 运行响应 ============ -->
-      <section class="wmain">
-        <div class="pane ed">
-          <div class="pane-head">
+      <section
+        class="wmain"
+        :class="{ 'solo-resp': outEd && !outResp, 'solo-ed': outResp && !outEd, 'all-out': outEd && outResp }"
+      >
+        <!-- 飞出去时 Teleport 到 body：pane 的祖先里带着 transform（页面进入动画那层），
+             而 transform 一旦在场，position:fixed 就相对它定位——实测整块偏 240/56。
+             挂到 body 才是真视口坐标；Teleport 只搬 DOM 节点，组件不重挂载、状态不丢 -->
+        <Teleport to="body" :disabled="!outEd">
+        <div
+          ref="paneEd" class="pane ed"
+          :class="{ floating: outEd, maxed: outEd && dock.state.ed?.max }" :style="dock.paneStyle('ed')"
+          @pointerdown="outEd && dock.raise('ed')"
+        >
+          <div class="pane-head" v-on="dock.headEvents('ed')">
             <span class="pane-t">编辑器</span>
             <span v-if="syntaxText" class="syntax-chip" :title="syntax?.fix ?? ''">
               <Icon name="alert" :size="12" /> {{ syntaxText }}
@@ -931,6 +1054,7 @@ function onVisibility() {
             <button v-if="!dbg" class="btn sm" :disabled="dbgBusy" title="停在你的代码第一行，之后每点一次「下一步」执行一行，变量跟着变" @click="startDebug">
               <Icon name="bug" :size="12" /> {{ dbgBusy ? '启动中…' : '调试' }}
             </button>
+            <DockBar k="ed" />
           </div>
 
           <!-- 单步控制条：只在调试会话存在时占一行。点一步走一步，代码真的在动 -->
@@ -959,10 +1083,17 @@ function onVisibility() {
               @run="runNow"
             />
           </div>
+          <DockHandles k="ed" />
         </div>
+        </Teleport>
 
-        <div class="pane resp">
-          <div class="pane-head">
+        <Teleport to="body" :disabled="!outResp">
+        <div
+          ref="paneResp" class="pane resp"
+          :class="{ floating: outResp, maxed: outResp && dock.state.resp?.max }" :style="dock.paneStyle('resp')"
+          @pointerdown="outResp && dock.raise('resp')"
+        >
+          <div class="pane-head" v-on="dock.headEvents('resp')">
             <span class="pane-t">运行响应</span>
             <div class="seg tiny-seg">
               <button type="button" :class="{ on: tab === 'cases' }" @click="tab = 'cases'">
@@ -980,6 +1111,7 @@ function onVisibility() {
             <button class="btn sm" :disabled="running || !driver.trim()" @click="runNow">
               <Icon name="play" :size="12" /> {{ running ? '跑着…' : '运行' }}
             </button>
+            <DockBar k="resp" />
           </div>
 
           <div class="resp-body">
@@ -1131,12 +1263,19 @@ function onVisibility() {
               </details>
             </template>
           </div>
+          <DockHandles k="resp" />
         </div>
+        </Teleport>
       </section>
 
       <!-- ============ 右：bot ============ -->
-      <aside class="pane coach">
-        <div class="coach-head">
+      <Teleport to="body" :disabled="!outCoach">
+      <aside
+        ref="paneCoach" class="pane coach"
+        :class="{ floating: outCoach, maxed: outCoach && dock.state.coach?.max }" :style="dock.paneStyle('coach')"
+        @pointerdown="outCoach && dock.raise('coach')"
+      >
+        <div class="coach-head" v-on="dock.headEvents('coach')">
           <span class="avatar">B<span class="pulse" /></span>
           <div class="coach-id">
             <b>Bot</b>
@@ -1169,6 +1308,7 @@ function onVisibility() {
               <Icon name="sparkles" :size="14" /><Icon name="chevronDown" :size="10" />
             </button>
           </n-popselect>
+          <DockBar k="coach" />
         </div>
 
         <!-- 这条是兜底端点回的：留在对话区顶部，免得用户以为主力模型变笨了 -->
@@ -1317,7 +1457,16 @@ function onVisibility() {
             </div>
           </div>
         </div>
+        <DockHandles k="coach" />
       </aside>
+      </Teleport>
+
+      <!-- 三块都飞出去了：版面空着，但不是死了——告诉他还怎么收回来 -->
+      <div v-if="allOut" class="all-docked">
+        <span class="ad-ic"><Icon name="external" :size="18" /></span>
+        <b>三块都独立展开了</b>
+        <span>拖标题栏移动，拖任意一边/角改宽高，双击标题栏铺满。要放回去，点浮窗右上角的 ×。</span>
+      </div>
     </div>
   </div>
 </template>
@@ -1356,6 +1505,22 @@ function onVisibility() {
 .loading { margin: var(--sp-6); display: grid; gap: var(--sp-2); justify-items: start }
 .loading.error { color: var(--bad) }
 
+/* 已弹到独立窗口时的占位卡片：不装忙，只交代两件事——去哪了、怎么弄回来 */
+.popout {
+  margin: auto; max-width: 460px; width: min(460px, calc(100% - var(--sp-6) * 2));
+  display: grid; justify-items: center; gap: var(--sp-3); text-align: center;
+  padding: var(--sp-6) var(--sp-5);
+}
+.popout .po-ic {
+  width: 44px; height: 44px; display: grid; place-content: center;
+  border-radius: var(--r-lg); color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 12%, var(--surface-2));
+  border: 1px solid color-mix(in oklab, var(--accent) 26%, var(--border));
+}
+.popout b { font-size: var(--fs-md) }
+.popout p { margin: 0; color: var(--text-dim); font-size: var(--fs-sm); line-height: 1.65 }
+.popout .po-acts { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; justify-content: center }
+
 /* ---------- 主体两栏 ---------- */
 .wbody {
   flex: 1; min-height: 0; display: grid;
@@ -1365,6 +1530,43 @@ function onVisibility() {
 .wmain { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) minmax(210px, 46%); gap: var(--sp-3) }
 
 .pane { min-height: 0; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden }
+
+/* ---------- 独立展示：脱离版面，变成可拖、可缩、可全屏的窗口 ----------
+   用 fixed 而不是新开 BrowserWindow：DOM 一个节点都不搬，
+   所以 CodeEditor 的光标/滚动、对话草稿、运行结果全都不用重建 */
+.pane.floating {
+  position: fixed; margin: 0; border-radius: 12px;
+  border-color: color-mix(in oklab, var(--accent) 26%, var(--border));
+  box-shadow: var(--sh-4), 0 0 0 1px color-mix(in oklab, var(--accent) 13%, transparent);
+}
+.pane.floating > .pane-head { cursor: grab; user-select: none }
+.pane.floating.dragging > .pane-head { cursor: grabbing }
+/* 拖动/缩放时光标扫过的别处不该顺手选中文字 */
+:global(html.dock-busy) { user-select: none }
+:global(html.dock-busy) .pane.floating > .pane-head { cursor: grabbing !important }
+
+/* 全屏：内联几何要让位。UA 自带的 :fullscreen 规则压不过内联样式，所以这里 !important */
+.pane.floating:fullscreen {
+  left: 0 !important; top: 0 !important;
+  width: 100% !important; height: 100% !important;
+  border: 0 !important; border-radius: 0 !important; box-shadow: none !important;
+}
+
+/* 有一块飞出去，剩下的自己吃满：否则会空出一格，看着像坏了 */
+.wmain.solo-resp, .wmain.solo-ed { grid-template-rows: minmax(0, 1fr) }
+.wmain.all-out { display: none }
+.wbody.solo-main { grid-template-columns: minmax(0, 1fr) }
+.wbody.all-out { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); place-items: center }
+.all-docked {
+  display: grid; justify-items: center; gap: 8px;
+  max-width: 400px; text-align: center; color: var(--text-dim);
+}
+.all-docked > .ad-ic {
+  width: 40px; height: 40px; display: grid; place-content: center;
+  border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-faint);
+}
+.all-docked > b { color: var(--text); font-size: var(--fs-base) }
+.all-docked > span:last-child { font-size: var(--fs-xs); line-height: 1.7 }
 .pane-head {
   flex: 0 0 auto; display: flex; align-items: center; gap: var(--sp-2);
   padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2);
@@ -1850,7 +2052,21 @@ function onVisibility() {
 
 @media (max-width: 1120px) {
   .wbody { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr); overflow: auto }
+  /* 窄屏是单列两行，Bot 飞出去后编辑器要吃掉整列 */
+  .wbody.solo-main { grid-template-rows: minmax(0, 1fr) }
   .wmain { grid-template-rows: minmax(0, 1fr) minmax(180px, 38%) }
   .hidden-sm { display: none }
+}
+
+/* 矮窗口（独立窗被拉成横条，或者拿了台 13 寸的笔记本）：
+   固定的百分比行会把编辑器压成几行——这里改成「先给编辑器一个能看的行数」，
+   放不下的部分整体滚动，而不是把正在写的那半屏切掉。 */
+@media (max-height: 700px) {
+  .wmain { grid-template-rows: minmax(200px, 1fr) minmax(150px, 40%) }
+}
+@media (max-width: 1120px) and (max-height: 700px) {
+  /* 两段都各给足：Bot 面板低于 ~360 时，头部、消息区和输入框会挤在一起互相盖住 */
+  .wbody { grid-template-rows: minmax(360px, 1.4fr) minmax(360px, 1fr); overflow: auto }
+  .wmain { grid-template-rows: minmax(200px, 1fr) minmax(150px, 38%) }
 }
 </style>

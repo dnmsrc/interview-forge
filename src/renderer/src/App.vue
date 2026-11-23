@@ -46,6 +46,11 @@ const RAIL_KEY = 'forge.ui.rail'
 const rail = ref(localStorage.getItem(RAIL_KEY) === '1')
 watch(rail, (v) => localStorage.setItem(RAIL_KEY, v ? '1' : '0'))
 
+/* ---------- 独立窗口（?detach=1）：只剩工作台本身 ----------
+ * 主进程为「整体脱离」新开的那扇窗口加载的是同一条路由 + ?detach=1。
+ * 侧栏和顶栏在这里没有意义：那扇窗只装一张写字台，导航回主窗口的入口在页内自己给。 */
+const standalone = computed(() => route.query.detach === '1')
+
 /* ---------- ⌘K 命令面板 ---------- */
 const cmdk = ref(false)
 function onGlobalKey(e: KeyboardEvent) {
@@ -78,7 +83,7 @@ watch(
 <template>
   <n-config-provider :theme="theme.naiveTheme.value" :theme-overrides="theme.themeOverrides.value" :hljs-theme="null">
     <div class="shell" :class="{ rail }">
-      <aside class="side">
+      <aside v-if="!standalone" class="side">
         <div class="brand">
           <span class="logo"><Icon name="flame" :size="17" /></span>
           <span class="meta">
@@ -123,7 +128,7 @@ watch(
       </aside>
 
       <div class="main">
-        <header class="topbar">
+        <header v-if="!standalone" class="topbar">
           <button class="icon-btn" :aria-label="rail ? '展开侧栏' : '收起侧栏'" :title="(rail ? '展开侧栏 ' : '收起侧栏 ') + '⌘B'" @click="rail = !rail">
             <Icon name="panelLeft" :size="17" />
           </button>

@@ -76,6 +76,18 @@ contextBridge.exposeInMainWorld('forgeEvents', {
     const h = (_e: Electron.IpcRendererEvent, payload: unknown) => cb(payload)
     ipcRenderer.on('handwrite:coach-delta', h)
     return () => ipcRenderer.removeListener('handwrite:coach-delta', h)
+  },
+  /** 独立窗口的开关 / 全屏状态变化：主窗与独立窗都在听，谁状态变了就一起刷新 */
+  onWinState(cb: (payload: unknown) => void): () => void {
+    const h = (_e: Electron.IpcRendererEvent, payload: unknown) => cb(payload)
+    ipcRenderer.on('win:state', h)
+    return () => ipcRenderer.removeListener('win:state', h)
+  },
+  /** 独立窗口被关掉（点叉 / 我们主动收）：主窗据此把「已弹出」的占位收回成工作台 */
+  onDetachClosed(cb: (payload: unknown) => void): () => void {
+    const h = (_e: Electron.IpcRendererEvent, payload: unknown) => cb(payload)
+    ipcRenderer.on('win:detach-closed', h)
+    return () => ipcRenderer.removeListener('win:detach-closed', h)
   }
 })
 

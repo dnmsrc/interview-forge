@@ -19,6 +19,7 @@ import * as srsSvc from './services/srs'
 import * as gameSvc from './services/game'
 import * as projectSvc from './services/project'
 import * as handwriteSvc from './services/handwrite'
+import * as detachSvc from './services/detach'
 import * as coachSvc from './services/handwrite-coach'
 import * as debugSvc from './services/handwrite-debug'
 import * as progressSvc from './services/progress'
@@ -41,6 +42,13 @@ export const impl = {
       try { const s = await import('node:sqlite'); sqlite = typeof s.DatabaseSync === 'function' } catch { /* older runtime */ }
       return { app: app.getVersion(), electron: process.versions.electron, node: process.versions.node, sqlite }
     }
+  },
+
+  win: {
+    async openDetached(hash) { return detachSvc.openDetached(hash) },
+    async closeDetached() { return detachSvc.closeDetached() },
+    async toggleFullscreen() { return detachSvc.toggleFullscreen() },
+    async detachState() { return detachSvc.state() }
   },
 
   bank: {
@@ -350,6 +358,19 @@ export function registerIpc() {
             args[4] ? String(args[4]) : undefined, turnId,
             { send: (p) => _e.sender.send('handwrite:coach-delta', p) })
         })
+        n++
+        continue
+      }
+      // 整体脱离窗口：要知道是谁弹出的，独立窗关掉时好通知主窗把占位卡片收回去
+      if (channel === 'win.openDetached') {
+        ipcMain.handle(channel, async (_e, ...args) =>
+          detachSvc.openDetached(String(args[0] ?? ''), (args[1] ?? {}) as any, _e.sender))
+        n++
+        continue
+      }
+      // 全屏按「点它的那个窗口」切：主窗与独立窗共用一套实现
+      if (channel === 'win.toggleFullscreen') {
+        ipcMain.handle(channel, async (_e) => detachSvc.toggleFullscreen(_e.sender))
         n++
         continue
       }

@@ -3,6 +3,7 @@ import { join, dirname } from 'node:path'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { initDatabase, resolveDataDir, settingGet, seedStats } from './db'
 import { registerIpc } from './ipc'
+import * as detachSvc from './services/detach'
 
 // 用本地常量持有路径：打包器做 tree-shaking 时可能认为「给 process.env 赋值」无副作用而挪动/丢弃语句，
 // 后面再读 process.env 就会拿到 undefined。本地常量能保证求值顺序。
@@ -104,7 +105,7 @@ function createWindow() {
   })
   win.webContents.on('did-fail-load', (_e, code, desc, url) => bootLog(`did-fail-load ${code} ${desc} ${url}`))
   win.webContents.on('render-process-gone', (_e, d) => bootLog(`render-process-gone ${JSON.stringify(d)}`))
-  win.on('closed', () => { win = null })
+  win.on('closed', () => { win = null; detachSvc.closeAll() })
 
   if (process.env['ELECTRON_RENDERER_URL']) {
     bootLog(`loadURL ${process.env['ELECTRON_RENDERER_URL']}`)
