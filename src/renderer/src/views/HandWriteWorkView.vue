@@ -792,6 +792,14 @@ function clock(at: string) {
   return at.length >= 16 ? at.slice(11, 16) : ''
 }
 
+/**
+ * 连续同一个人说话时只有第一条带头像。
+ * 间隔用 index - 1 取「上一条是谁」，不做 role 聚组：聚组会把流式那条和它的回答拆开。
+ */
+function showAvatar(i: number) {
+  return i === 0 || msgs.value[i - 1]?.role !== 'coach'
+}
+
 /** 正文按 ``` 切成「文字 / 代码」，代码段用等宽块显示（教练讲知识点时会贴小例子） */
 function partsOf(text: string) {
   const out: { t: 'text' | 'code'; v: string }[] = []
@@ -1129,29 +1137,36 @@ function onVisibility() {
       <!-- ============ 右：bot ============ -->
       <aside class="pane coach">
         <div class="coach-head">
-          <span class="avatar">B</span>
+          <span class="avatar">B<span class="pulse" /></span>
           <div class="coach-id">
             <b>Bot</b>
             <span>{{ modelLabel }}</span>
           </div>
           <span class="grow" />
-          <!-- 清空/压缩只动对话，不动代码；都是两段式确认，防手滑 -->
+          <!-- 清空/压缩只动对话，不动代码；都是两段式确认，防手滑。
+               低频动作一律收成图标按钮，只在悬停/确认时铺开——头部留白比一排字更安静 -->
           <button
             v-if="msgs.length > 1" type="button"
-            class="model-pick" :class="{ arm: compressArm }" :disabled="compressing"
-            title="把全部历史压成一段摘要，之后对话只带摘要 + 新轮次"
+            class="ico-btn" :class="{ arm: compressArm, spin: compressing }" :disabled="compressing || clearArm"
+            :title="compressArm ? '再点一次，真的把历史压成摘要' : '把全部历史压成一段摘要，之后对话只带摘要 + 新轮次'"
             @click="compressMsgs"
-          >{{ compressArm ? '再点一次确认' : (compressing ? '压缩中…' : '压缩对话') }}</button>
+          >
+            <Icon :name="compressing ? 'refresh' : 'layers'" :size="14" />
+            <span v-if="compressArm || compressing">{{ compressing ? '压缩中' : '确认' }}</span>
+          </button>
           <button
             v-if="msgs.length > 1" type="button"
-            class="model-pick" :class="{ arm: clearArm }"
-            title="只清对话（代码、状态卡、断点都保留）"
+            class="ico-btn" :class="{ arm: clearArm }" :disabled="compressing"
+            :title="clearArm ? '再点一次，真的清空对话' : '只清对话（代码、状态卡、断点都保留）'"
             @click="clearMsgs"
-          >{{ clearArm ? '再点一次确认' : '清空对话' }}</button>
+          >
+            <Icon name="trash" :size="14" />
+            <span v-if="clearArm">确认</span>
+          </button>
           <!-- 每道题各记各的：换了只影响这一题，不连带别的题 -->
           <n-popselect :value="selectedEndpointId" :options="modelOptions" trigger="click" size="small" @update:value="chooseModel">
-            <button type="button" class="model-pick" title="这道对话用哪个模型（只影响这一题）">
-              <Icon name="layers" :size="12" /> 换模型 <Icon name="chevronDown" :size="11" />
+            <button type="button" class="ico-btn" title="这道对话用哪个模型（只影响这一题）">
+              <Icon name="sparkles" :size="14" /><Icon name="chevronDown" :size="10" />
             </button>
           </n-popselect>
         </div>
@@ -1164,76 +1179,99 @@ function onVisibility() {
         </div>
 
         <div ref="scrollEl" class="msgs" @click="onMdClick">
-          <div v-for="m in msgs" :key="m.id" class="msg" :class="m.role" :data-stream="m.id === STREAM_ID ? '1' : undefined">
-            <div class="bubble">
-              <!-- 教练的话是 markdown：加粗/列表/表格/代码块/示意图/交互图形都在这里渲染 -->
-              <div v-if="m.role === 'coach'" class="md-body" v-html="renderCoachMd(m.text)" />
-              <template v-else>
-                <template v-for="(p, i) in partsOf(m.text)" :key="i">
-                  <pre v-if="p.t === 'code'" class="bubble-code">{{ p.v }}</pre>
-                  <span v-else class="bubble-text">{{ p.v }}</span>
-                </template>
-              </template>
-              <!-- 流式生成中的光标：有字跟着字闪，没字单独闪（说明在思考） -->
-              <span v-if="m.id === STREAM_ID" class="caret" aria-hidden="true" />
-            </div>
+          <!-- 空对话：只有开场白之前的那一刻。给个能点的方向，比一片空白好 -->
+          <div v-if="!msgs.length" class="msgs-empty">
+            <span class="me-ic"><Icon name="chat" :size="20" /></span>
+            <b>卡在哪就问什么</b>
+            <span>它只讲思路、指出哪儿崩，不替你写实现。左边写完按 Ctrl+Enter 就能跑。</span>
+          </div>
 
-            <!-- 每条消息的操作：悬停才出现。复制拿 markdown 原文；删除的不计上下文 -->
-            <div v-if="m.id !== STREAM_ID" class="msg-acts">
-              <button type="button" class="msg-act" title="复制这条的 markdown 原文" @click="copyMsg(m)">复制</button>
-              <button type="button" class="msg-act danger" title="删除这条（之后的对话不再把它算进上下文）" @click="delMsg(m)">删除</button>
-            </div>
-
-            <!-- 思考过程：流式生成时强制展开（就是要看着它想），平时默认折叠、点开才占地方。
-                 模型思考常是英文，翻译到账后默认显示译文，可以切回原文 -->
-            <details
-              v-if="m.reasoning || m.reasoningZh"
-              class="think"
-              :open="m.id === STREAM_ID ? true : (thinkOpen[String(m.id)] ?? false)"
-              @toggle="onThinkToggle(m, $event)"
-            >
-              <summary>
-                <span>思考过程</span>
-                <button
-                  v-if="m.reasoningZh && m.reasoning"
-                  type="button" class="think-lang"
-                  @click.prevent.stop="toggleThinkLang(m)"
-                >{{ (thinkLang[String(m.id)] ?? 'zh') === 'zh' ? '看原文' : '看译文' }}</button>
-                <span class="faint">· {{ thinkText(m).length }} 字{{ m.reasoningZh && (thinkLang[String(m.id)] ?? 'zh') === 'zh' ? ' · 译' : '' }}</span>
-              </summary>
-              <pre class="think-body">{{ thinkText(m) }}</pre>
-            </details>
-
-            <!-- 场景卡片：聊天里也要给全（用户要求「你得在聊天中把这部分代码输出给我」），
-                 并且能直接跑——不然他还得复制粘贴到别处 -->
-            <div v-if="m.scenario" class="scenario">
-              <div class="sc-head">
-                <span><Icon name="zap" :size="12" /> 场景脚本</span>
-                <span class="grow" />
-                <button type="button" class="btn xs" :disabled="running" @click="runMsgScenario(m)">
-                  <Icon name="play" :size="11" /> 跑这段
-                </button>
-              </div>
-              <pre class="sc-code">{{ m.scenario }}</pre>
-              <div v-if="m.run" class="sc-run" :class="{ 'all-ok': !m.run.error && m.run.cases.length > 0 && m.run.cases.every((c) => c.ok) }">
-                <template v-if="m.run.error">
-                  <span class="sc-bad">{{ m.run.error.diag?.title ?? m.run.error.message }}</span>
-                </template>
+          <div
+            v-for="(m, idx) in msgs" :key="m.id"
+            class="msg" :class="m.role"
+            :data-stream="m.id === STREAM_ID ? '1' : undefined"
+          >
+            <!-- 头像只在「换人说话」时出现：连着几条都是它说的，重复放头像只显得吵 -->
+            <span v-if="m.role === 'coach' && showAvatar(idx)" class="m-av" aria-hidden="true">B</span>
+            <div class="m-body">
+              <div class="bubble">
+                <!-- 教练的话是 markdown：加粗/列表/表格/代码块/示意图/交互图形都在这里渲染 -->
+                <div v-if="m.role === 'coach'" class="md-body" v-html="renderCoachMd(m.text)" />
                 <template v-else>
-                  <span v-if="m.run.cases.length" class="sc-mix">
-                    <b class="g">{{ m.run.cases.filter((c) => c.ok).length }}</b> 条扛住 ·
-                    <b v-if="m.run.cases.some((c) => !c.ok)" class="r">{{ m.run.cases.filter((c) => !c.ok).length }}</b>
-                    <span v-if="!m.run.cases.some((c) => !c.ok)">全绿</span><span v-else> 条没过</span>
-                  </span>
-                  <span v-else class="micro faint">没有断言，只有输出</span>
+                  <template v-for="(p, i) in partsOf(m.text)" :key="i">
+                    <pre v-if="p.t === 'code'" class="bubble-code">{{ p.v }}</pre>
+                    <span v-else class="bubble-text">{{ p.v }}</span>
+                  </template>
                 </template>
+                <!-- 流式生成中的光标：有字跟着字闪，没字单独闪（说明在思考） -->
+                <span v-if="m.id === STREAM_ID" class="caret" aria-hidden="true" />
+              </div>
+
+              <!-- 思考过程：流式生成时强制展开（就是要看着它想），平时默认折叠、点开才占地方。
+                   模型思考常是英文，翻译到账后默认显示译文，可以切回原文 -->
+              <details
+                v-if="m.reasoning || m.reasoningZh"
+                class="think"
+                :open="m.id === STREAM_ID ? true : (thinkOpen[String(m.id)] ?? false)"
+                @toggle="onThinkToggle(m, $event)"
+              >
+                <summary>
+                  <span>思考过程</span>
+                  <button
+                    v-if="m.reasoningZh && m.reasoning"
+                    type="button" class="think-lang"
+                    @click.prevent.stop="toggleThinkLang(m)"
+                  >{{ (thinkLang[String(m.id)] ?? 'zh') === 'zh' ? '看原文' : '看译文' }}</button>
+                  <span class="faint">· {{ thinkText(m).length }} 字{{ m.reasoningZh && (thinkLang[String(m.id)] ?? 'zh') === 'zh' ? ' · 译' : '' }}</span>
+                </summary>
+                <pre class="think-body">{{ thinkText(m) }}</pre>
+              </details>
+
+              <!-- 场景卡片：聊天里也要给全（用户要求「你得在聊天中把这部分代码输出给我」），
+                   并且能直接跑——不然他还得复制粘贴到别处 -->
+              <div v-if="m.scenario" class="scenario">
+                <div class="sc-head">
+                  <span><Icon name="zap" :size="12" /> 场景脚本</span>
+                  <span class="grow" />
+                  <button type="button" class="btn xs" :disabled="running" @click="runMsgScenario(m)">
+                    <Icon name="play" :size="11" /> 跑这段
+                  </button>
+                </div>
+                <pre class="sc-code">{{ m.scenario }}</pre>
+                <div v-if="m.run" class="sc-run" :class="{ 'all-ok': !m.run.error && m.run.cases.length > 0 && m.run.cases.every((c) => c.ok) }">
+                  <template v-if="m.run.error">
+                    <span class="sc-bad">{{ m.run.error.diag?.title ?? m.run.error.message }}</span>
+                  </template>
+                  <template v-else>
+                    <span v-if="m.run.cases.length" class="sc-mix">
+                      <b class="g">{{ m.run.cases.filter((c) => c.ok).length }}</b> 条扛住 ·
+                      <b v-if="m.run.cases.some((c) => !c.ok)" class="r">{{ m.run.cases.filter((c) => !c.ok).length }}</b>
+                      <span v-if="!m.run.cases.some((c) => !c.ok)">全绿</span><span v-else> 条没过</span>
+                    </span>
+                    <span v-else class="micro faint">没有断言，只有输出</span>
+                  </template>
+                </div>
+              </div>
+
+              <!-- 时间戳 + 操作：这一行的高度永远在，悬停只改透明度。
+                   之前是 display:none → 出现时把下面的内容顶一下，鼠标扫过去整屏都在抖 -->
+              <div class="m-meta">
+                <span class="msg-at">{{ clock(m.at) }}</span>
+                <div v-if="m.id !== STREAM_ID" class="msg-acts">
+                  <button type="button" class="msg-act" title="复制这条的 markdown 原文" @click="copyMsg(m)">
+                    <Icon name="copy" :size="12" />
+                  </button>
+                  <button type="button" class="msg-act danger" title="删除这条（之后的对话不再把它算进上下文）" @click="delMsg(m)">
+                    <Icon name="trash" :size="12" />
+                  </button>
+                </div>
               </div>
             </div>
-            <span class="msg-at">{{ clock(m.at) }}</span>
           </div>
 
           <div v-if="asking" class="typing">
-            <span class="dots"><i /><i /><i /></span> 正在看你的代码…
+            <span class="m-av small" aria-hidden="true">B</span>
+            <span class="ty-text"><span class="dots"><i /><i /><i /></span> 正在看你的代码…</span>
           </div>
         </div>
 
@@ -1249,21 +1287,35 @@ function onVisibility() {
           </template>
         </div>
 
+        <!-- 输入区做成一张会「亮起来」的卡：平时安静，聚焦时才描强调色 -->
         <div class="composer">
-          <textarea
-            ref="composerRef"
-            v-model="draft"
-            rows="1"
-            placeholder="卡在哪就问什么。回车发送，Shift+回车换行"
-            @input="autoGrowComposer"
-            @keydown.enter.exact.prevent="ask()"
-          />
-          <!-- 生成中不显示「发送」而显示「停止」：他话说了一半、或模型答歪了，
-               要能当场掐掉再补。停止后原话会回到输入框 -->
-          <button v-if="asking" class="btn stop" :disabled="stopping" :title="'停止这一轮生成，原话会回到输入框'" @click="stopAsk">
-            <Icon name="close" :size="12" /> {{ stopping ? '停…' : '停止' }}
-          </button>
-          <button v-else class="btn" :disabled="!draft.trim()" @click="ask()">发送</button>
+          <div class="composer-box">
+            <textarea
+              ref="composerRef"
+              v-model="draft"
+              rows="1"
+              placeholder="卡在哪就问什么"
+              @input="autoGrowComposer"
+              @keydown.enter.exact.prevent="ask()"
+            />
+            <div class="composer-bar">
+              <span class="hint">{{ asking ? '生成中…停止后原话会回到输入框' : '回车发送 · Shift+回车换行' }}</span>
+              <!-- 生成中不显示「发送」而显示「停止」：他话说了一半、或模型答歪了，
+                   要能当场掐掉再补。停止后原话会回到输入框 -->
+              <button
+                v-if="asking" class="send-btn stop" :disabled="stopping"
+                title="停止这一轮生成，原话会回到输入框" @click="stopAsk"
+              >
+                <Icon name="stop" :size="13" />
+              </button>
+              <button
+                v-else class="send-btn" :disabled="!draft.trim()"
+                title="发送（回车）" @click="ask()"
+              >
+                <Icon name="send" :size="14" />
+              </button>
+            </div>
+          </div>
         </div>
       </aside>
     </div>
@@ -1438,28 +1490,44 @@ function onVisibility() {
 .drv summary { font-size: var(--fs-xs); color: var(--text-faint); cursor: pointer }
 .drv pre { margin: 6px 0 0; white-space: pre-wrap; font-family: var(--mono); font-size: 11.5px; color: var(--text-dim); background: var(--surface-2); padding: 8px; border-radius: var(--r-sm) }
 
-/* ---------- 教练 ---------- */
-.coach-head { flex: 0 0 auto; display: flex; align-items: center; gap: var(--sp-2); padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface-2) }
+/* ---------- 教练：头部 ---------- */
+/* 头部压得很轻：一条渐隐的浅带 + 一行字 + 几个只在悬停亮起来的图标。
+   原来三个描边小按钮并排，读起来像工具栏，把这半屏的主角（对话）抢掉了 */
+.coach-head {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+  padding: 8px 8px 8px 12px;
+  background: linear-gradient(180deg, color-mix(in oklab, var(--surface-2) 88%, var(--surface)), var(--surface));
+  border-bottom: 1px solid var(--border);
+}
 .avatar {
-  width: 28px; height: 28px; border-radius: 50%; display: grid; place-content: center;
-  background: linear-gradient(140deg, var(--accent), var(--purple)); color: #fff;
-  font-size: 12px; font-weight: 700;
+  position: relative; flex: 0 0 auto;
+  width: 28px; height: 28px; border-radius: 9px; display: grid; place-content: center;
+  background: linear-gradient(140deg, var(--accent), color-mix(in oklab, var(--purple) 62%, var(--accent)));
+  color: #fff; font-size: 12px; font-weight: 700; letter-spacing: -.02em;
+  box-shadow: 0 2px 8px -2px color-mix(in oklab, var(--accent) 55%, transparent);
+}
+/* 在线点：头像右下角一颗绿点，只用来表示「它活着」，不写「在线」两个字 */
+.avatar .pulse {
+  position: absolute; right: -1px; bottom: -1px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--ok); box-shadow: 0 0 0 1.5px var(--surface);
 }
 .coach-id { display: grid; gap: 1px; min-width: 0 }
-.coach-id b { font-size: var(--fs-base) }
-.coach-id span { font-size: 10.5px; color: var(--text-faint) }
-/* 「换模型」是个低频动作，做成描边小按钮，不跟「发送」抢视觉权重 */
-.model-pick {
-  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
-  border: 1px solid var(--border); background: var(--surface); color: var(--text-dim);
-  font: inherit; font-size: 11px; padding: 3px 7px; border-radius: var(--r-sm); cursor: pointer;
-  transition: border-color var(--dur-fast), color var(--dur-fast), background-color var(--dur-fast)
+.coach-id b { font-size: var(--fs-base); letter-spacing: -.01em }
+.coach-id span { font-size: 10.5px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+/* 低频动作收成图标按钮：平时只有一枚淡图标，悬停才浮出底色 */
+.ico-btn {
+  display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto;
+  border: 0; background: none; color: var(--text-faint);
+  font: inherit; font-size: 10.5px; padding: 4px; border-radius: var(--r-sm); cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 }
-.model-pick:hover { border-color: var(--accent); color: var(--text); background: var(--surface-2) }
-.model-pick:focus-visible { box-shadow: var(--ring-soft) }
-/* 两段式确认态：第二次点才执行，颜色提示「这一次会真的动手」 */
-.model-pick.arm { color: var(--bad); border-color: color-mix(in oklab, var(--bad) 35%, var(--border)) }
-.model-pick:disabled { opacity: .55; cursor: default }
+.ico-btn:hover { color: var(--text); background: color-mix(in oklab, var(--text-faint) 14%, transparent) }
+.ico-btn:focus-visible { box-shadow: var(--ring-soft) }
+.ico-btn:disabled { opacity: .45; cursor: default; background: none }
+/* 两段式确认：变红并铺开「确认」两个字，明确「这一次会真的动手」 */
+.ico-btn.arm { color: var(--bad); background: color-mix(in oklab, var(--bad) 10%, transparent); padding: 4px 7px }
+.ico-btn.spin .ic { animation: spin 1s linear infinite }
+@keyframes spin { to { transform: rotate(360deg) } }
 /* 降级提示条：用警示色但压得很淡，它不是错误，只是「换人了」 */
 .fb-tip {
   flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
@@ -1471,22 +1539,56 @@ function onVisibility() {
 /* 提示条里的按钮要贴着行高走，不能被全局 .btn 的 min-height 撑成一个方块 */
 .fb-tip .btn.xs { flex: 0 0 auto; min-height: 0; height: auto; padding: 2px 8px; font-size: 11px; line-height: 1.5; white-space: nowrap }
 
-.msgs { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px }
-.msg { display: flex; flex-direction: column; gap: 5px; max-width: 94% }
-.msg.user { align-self: flex-end; align-items: flex-end }
-.msg.coach { align-self: flex-start }
-.bubble {
-  padding: 8px 11px; border-radius: var(--r-md); font-size: 12.5px; line-height: 1.65;
-  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
-  word-break: break-word;
+/* ---------- 对话流 ---------- */
+.msgs {
+  position: relative; flex: 1; min-height: 0; overflow: auto;
+  padding: 14px 14px 10px; display: flex; flex-direction: column; gap: 13px;
+  background:
+    radial-gradient(760px 200px at 100% 0%, color-mix(in oklab, var(--accent) 5%, transparent), transparent 70%),
+    var(--surface);
+}
+/* 空对话（开场白还没到的那一刻）：给一句话和一条路，别留白板 */
+.msgs-empty {
+  margin: auto; display: grid; justify-items: center; gap: 4px; text-align: center;
+  padding: 24px 12px; max-width: 300px; color: var(--text-faint); font-size: 11.5px;
+}
+.msgs-empty .me-ic {
+  display: grid; place-content: center; width: 38px; height: 38px; margin-bottom: 4px;
+  border-radius: 12px; background: var(--surface-2); color: var(--accent);
+}
+.msgs-empty b { font-size: var(--fs-base); color: var(--text-dim) }
+.msgs-empty span { line-height: 1.65 }
+
+/* 一条消息 = 头像（可选）+ 内容列。bot 的正文不套灰框：
+   长回答套框会变成一大坨，直接贴纸面更像在读 */
+.msg { display: flex; align-items: flex-start; gap: 9px; min-width: 0 }
+.msg.user { flex-direction: row-reverse }
+.m-av {
+  flex: 0 0 24px; width: 24px; height: 24px; margin-top: 2px;
+  border-radius: 8px; display: grid; place-content: center;
+  font-size: 10.5px; font-weight: 700; color: #fff; user-select: none;
+  background: linear-gradient(140deg, var(--accent), color-mix(in oklab, var(--purple) 62%, var(--accent)));
+  box-shadow: 0 1px 4px -1px color-mix(in oklab, var(--accent) 50%, transparent);
+}
+.m-av.small { transform: scale(.85) }
+/* 连着几条都是它说的：头像位留着但透明（visibility 而非 display），正文不会左右跳一格 */
+.m-av.hide { visibility: hidden }
+.m-body { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 5px }
+/* 窗口拉宽时正文不能跟着拉成一行 150 字：读起来会断行混乱。封顶后靠右留白 */
+.msg.coach .m-body { max-width: min(92%, 780px) }
+.msg.user .m-body { flex: 0 1 auto; max-width: 84%; align-items: flex-end }
+
+.bubble { font-size: 12.5px; line-height: 1.72; color: var(--text); word-break: break-word; max-width: 100% }
+/* 尾角朝说话的人：一眼看出这段是谁的 */
+.msg.coach .bubble {
+  padding: 8px 12px; border-radius: 4px 10px 10px 10px;
+  background: color-mix(in oklab, var(--surface-2) 72%, transparent);
 }
 .msg.user .bubble {
-  /* 他自己的话不再是实心强调色：实心块上选中文字几乎看不出来（复制时找不到选区）。
-     浅底 + 左侧一点强调色，既区分了「谁说的」，选中范围也一眼可见 */
+  /* 他自己的话不用实心强调色：实心块上选中文字几乎看不出来（复制时找不到选区） */
+  padding: 8px 12px; border-radius: 12px 4px 12px 12px;
   background: color-mix(in oklab, var(--accent) 11%, var(--surface));
-  color: var(--text);
-  border-color: color-mix(in oklab, var(--accent) 24%, var(--border));
-  box-shadow: inset 2px 0 0 color-mix(in oklab, var(--accent) 55%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 22%, transparent);
 }
 /* 浅底上的选中必须比全局更重，否则还是看不出来 */
 .msg.user .bubble::selection,
@@ -1497,13 +1599,33 @@ function onVisibility() {
   font-family: var(--mono); font-size: 11.5px; background: var(--surface-3); color: var(--text);
   border-radius: var(--r-sm); border: 1px solid var(--border);
 }
-.msg-at { font-size: 10px; color: var(--text-faint) }
 
-/* 思考过程：左侧竖线 + 灰底，等宽小字，限高滚动；收起时只占一行摘要 */
+/* 时间戳 + 复制/删除：这一行的高度常驻（min-height），悬停只改透明度。
+   之前是 display:none → 鼠标扫过时按钮把下面的内容顶一下，整屏跟着抖 */
+.m-meta { display: flex; align-items: center; gap: 6px; min-height: 18px; padding: 0 2px }
+.msg.user .m-meta { flex-direction: row-reverse }
+.msg-at { font-size: 10px; color: var(--text-faint); font-variant-numeric: tabular-nums }
+.msg-acts {
+  display: inline-flex; align-items: center; gap: 1px;
+  opacity: 0; visibility: hidden;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.msg:hover .msg-acts, .msg:focus-within .msg-acts { opacity: 1; visibility: visible }
+.msg-act {
+  display: inline-grid; place-content: center;
+  width: 21px; height: 18px; padding: 0; border: 0; border-radius: 5px;
+  background: none; color: var(--text-faint); cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.msg-act:hover { background: color-mix(in oklab, var(--text-faint) 16%, transparent); color: var(--text) }
+.msg-act.danger:hover { color: var(--bad); background: color-mix(in oklab, var(--bad) 12%, transparent) }
+
+/* 思考过程：一枚可展开的浅色小卡，等宽小字，限高滚动 */
 .think {
-  border-left: 2px solid color-mix(in oklab, var(--accent) 35%, var(--border));
-  background: color-mix(in oklab, var(--surface-2) 60%, transparent);
-  border-radius: 0 var(--r-sm) var(--r-sm) 0; padding: 5px 9px; max-width: 100%;
+  align-self: stretch; max-width: 100%;
+  border: 1px solid color-mix(in oklab, var(--border) 72%, transparent);
+  background: color-mix(in oklab, var(--surface-2) 42%, transparent);
+  border-radius: 8px; padding: 4px 9px;
 }
 .think summary { cursor: pointer; font-size: 11px; color: var(--text-faint); list-style: none; user-select: none }
 .think summary::-webkit-details-marker { display: none }
@@ -1576,44 +1698,63 @@ function onVisibility() {
 .sc-mix .g { color: var(--ok) }
 .sc-mix .r { color: var(--bad) }
 
-.typing { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--text-faint); padding: 2px 4px }
-.dots { display: inline-flex; gap: 3px }
+.typing { display: flex; align-items: flex-start; gap: 9px; font-size: 11.5px; color: var(--text-faint) }
+.typing .ty-text { padding-top: 4px }
+.dots { display: inline-flex; gap: 3px; margin-right: 2px }
 .dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--text-faint); animation: blink 1.1s infinite }
 .dots i:nth-child(2) { animation-delay: .18s }
 .dots i:nth-child(3) { animation-delay: .36s }
 @keyframes blink { 0%, 60%, 100% { opacity: .25 } 30% { opacity: 1 } }
 
-.composer { flex: 0 0 auto; display: flex; gap: var(--sp-2); align-items: flex-end; padding: 8px 10px; border-top: 1px solid var(--border); background: var(--surface-2) }
+/* ---------- 输入区：一张平时安静、聚焦才亮的卡 ---------- */
+.composer { flex: 0 0 auto; padding: 8px 10px 10px; background: var(--surface) }
+.composer-box {
+  display: grid; gap: 2px;
+  padding: 6px 6px 4px 10px; border-radius: 14px;
+  border: 1px solid var(--border); background: var(--surface); box-shadow: var(--sh-1);
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+.composer-box:focus-within {
+  border-color: color-mix(in oklab, var(--accent) 52%, var(--border));
+  box-shadow: var(--ring-soft);
+}
 /* 输入框跟着内容长高（autoGrowComposer 写 height），这里锁住增长行为：
    不要拖拽手柄、不要高于上限、超过就在内部滚，别把上面的对话区顶没了 */
 .composer textarea {
-  flex: 1 1 auto; min-width: 0; resize: none; padding: 7px 9px; font-family: var(--font);
-  font-size: 12.5px; line-height: 1.5; border-radius: var(--r-md); background: var(--surface);
-  border: 1px solid var(--border); color: var(--text);
-  min-height: 34px; max-height: 196px; overflow-y: auto;
+  width: 100%; resize: none; border: 0; outline: none; background: none; padding: 2px 0;
+  font-family: var(--font); font-size: 12.5px; line-height: 1.55; color: var(--text);
+  min-height: 26px; max-height: 196px; overflow-y: auto;
 }
+.composer textarea:focus { outline: none; box-shadow: none }
+.composer textarea::placeholder { color: var(--text-faint) }
+/* 底部一条：左边一句提示，右边一枚圆形动作键。按钮不随内容长高而挪位 */
+.composer-bar { display: flex; align-items: center; gap: 6px }
+.composer-bar .hint { flex: 1 1 auto; font-size: 10px; color: var(--text-faint); user-select: none; padding-left: 1px }
+.send-btn {
+  flex: 0 0 auto; display: grid; place-content: center;
+  width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%;
+  background: var(--accent); color: #fff; cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+.send-btn:hover:not(:disabled) { background: var(--accent-hi); transform: translateY(-1px) }
+.send-btn:active:not(:disabled) { transform: none }
+.send-btn:disabled {
+  background: color-mix(in oklab, var(--text-faint) 15%, transparent);
+  color: var(--text-faint); cursor: default;
+}
+/* 停止：红但圆润，和「发送」同一个位置，视线不用找 */
+.send-btn.stop { background: color-mix(in oklab, var(--bad) 86%, var(--surface)) }
+.send-btn.stop:hover:not(:disabled) { background: var(--bad) }
 
-/* ---------- 统计栏：像状态条一样贴在输入框上沿，没数据的项自动消失 ---------- */
+/* ---------- 统计栏：一条极淡的状态线，压在输入卡上方 ---------- */
 .coach-stats {
-  flex: 0 0 auto; display: flex; align-items: center; gap: 14px;
-  padding: 4px 12px; border-top: 1px solid var(--border);
-  font-size: 11px; color: var(--text-faint); background: var(--surface-2);
+  flex: 0 0 auto; display: flex; align-items: center; gap: 12px; overflow: hidden;
+  padding: 5px 12px 3px; border-top: 1px solid var(--border);
+  font-size: 10.5px; color: var(--text-faint); background: var(--surface);
 }
 .cs-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap }
 .cs-item.ok { color: color-mix(in oklab, var(--ok, #34a853) 70%, var(--text-dim)) }
 
-/* ---------- 消息操作（复制/删除）：悬停出现，流式那条没有 ---------- */
-.msg { position: relative }
-.msg-acts {
-  display: none; gap: 2px; margin-top: -2px; padding: 0 2px;
-}
-.msg:hover .msg-acts { display: inline-flex }
-.msg-act {
-  border: 0; background: none; padding: 2px 6px; border-radius: var(--r-sm, 6px);
-  font-size: 10.5px; color: var(--text-faint); cursor: pointer;
-}
-.msg-act:hover { background: var(--surface-2); color: var(--text-dim) }
-.msg-act.danger:hover { color: var(--bad) }
 /* 正文可选：思考区、时间戳这些不需要选的保持默认 */
 .msg .bubble, .msg .msg-acts { user-select: text }
 
@@ -1632,7 +1773,6 @@ function onVisibility() {
 .archify-frame { display: block; width: 100%; height: 420px; border: 0; background: transparent; border-radius: 6px }
 .archify-err { padding: 6px 4px; font-size: 11.5px; color: var(--bad) }
 .archify-fallback { margin: 0; padding: 8px; font-size: 11px; white-space: pre-wrap; max-height: 260px; overflow: auto }
-.composer textarea:focus { outline: none; border-color: var(--accent); box-shadow: var(--ring-soft) }
 
 /* ---------- 调试 ---------- */
 .dbg-bar {
