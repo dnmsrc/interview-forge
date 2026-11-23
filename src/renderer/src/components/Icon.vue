@@ -57,7 +57,9 @@ const P: Record<string, string[]> = {
   /** 还原：往回收的四个角 */
   minimize: ['M4 9h5V4', 'M20 15h-5v5', 'M9 9 4 4', 'M15 15l5 5'],
   /** 全屏：四角括号 */
-  fullscreen: ['M4 9V5a1 1 0 0 1 1-1h4', 'M20 15v4a1 1 0 0 1-1 1h-4', 'M15 4h4a1 1 0 0 1 1 1v4', 'M9 20H5a1 1 0 0 1-1-1v-4']
+  fullscreen: ['M4 9V5a1 1 0 0 1 1-1h4', 'M20 15v4a1 1 0 0 1-1 1h-4', 'M15 4h4a1 1 0 0 1 1 1v4', 'M9 20H5a1 1 0 0 1-1-1v-4'],
+  /** 格式化：三条线，中间那条缩进——重新排版就是这个意思 */
+  format: ['M3 6h18', 'M7 12h14', 'M3 18h18']
 }
 const props = withDefaults(defineProps<{ name: string; size?: number | string; stroke?: number }>(), { size: 18, stroke: 1.7 })
 

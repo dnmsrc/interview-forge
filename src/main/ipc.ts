@@ -273,7 +273,9 @@ export const impl = {
       return coachSvc.coachPassed(String(id ?? ''), passed === true)
     },
     async coachModel(id: string, endpointId: string | null) {
-      return coachSvc.coachModel(String(id ?? ''), endpointId == null || endpointId === '' ? null : String(endpointId))
+      // 空串是有效值（「明确选了跟随设置」），不能和 null（「没选过」）并成一种：
+      // 合并之后，新题就分不清该沿用上次的模型还是该真的跟着路由走
+      return coachSvc.coachModel(String(id ?? ''), endpointId == null ? null : String(endpointId))
     },
     async coachReset(id: string) { return coachSvc.coachReset(String(id ?? '')) },
     async coachDeleteMsg(id: string, msgId: number) {

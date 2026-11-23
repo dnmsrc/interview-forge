@@ -26,6 +26,7 @@ import { toast } from '../lib/ui'
 import { ipc } from '../lib/ipc'
 import { renderCoachMd, unb64Utf8 } from '../lib/coach-md'
 import { diagnoseSyntax } from '@shared/code-diagnose.mjs'
+import { js_beautify } from 'js-beautify/js/lib/beautify.js'
 import type { CoachDeltaEvent, CoachMsg, CoachRun, CoachSession, CoachState, DebugPos, DebugSession } from '@shared/api'
 import type { EndpointConfig } from '@shared/types'
 
@@ -63,7 +64,6 @@ const asking = ref(false)
 const running = ref(false)
 const resetArm = ref(false)
 const tab = ref<'cases' | 'out' | 'debug'>('cases')
-const editorMin = 360
 
 /* ---------------- 用时（这道题坐了多久） ---------------- */
 /**
@@ -592,16 +592,18 @@ async function load() {
     elapsedBase.value = s.elapsedMs ?? 0
     elapsedLive.value = elapsedBase.value
     passedAt.value = s.passedAt ?? null
-    // 这道题上次选的模型（没选过就是 null = 跟随设置）
+    // 这道题上次选的模型；没有就用上次全局的选择，再没有才跟随设置
     selectedEndpointId.value = s.endpointId ?? ''
     // 打开时先扫一遍：上次留下的代码里要是有语法错，进来就看得见，不用等跑一次
     syntax.value = diagnoseSyntax(s.code)
-    await scrollBottom()
   } catch (e: unknown) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
     loading.value = false
   }
+  // 骨架撤掉之后消息才挂进 DOM，这时候的 scrollHeight 才是真的——落底必须放在这里
+  void scrollBottom()
+  sanitizeEndpoint()
 }
 
 /** 端点标签：去掉括号里的营销后缀（「免费离线」之类），界面只留模型名 */
@@ -635,9 +637,74 @@ async function loadModelLabel() {
     const ep = endpoints.value.find((e) => e.id === rid) ?? endpoints.value.find((e) => e.role === 'strong')
     routeLabel.value = ep ? tagLabel(ep) : '还没配模型'
   } catch { routeLabel.value = '' }
+  sanitizeEndpoint()
+}
+
+/**
+ * 存下的端点可能已经在设置里被删掉/停用了。跨题沿用会让这种失效放大到每一道新题
+ * （每道新题都带着一个死 id 去请求），所以打开时校验一次：
+ * 指向不存在的端点就退回「跟随设置」，并把库里那条记录也改回去。
+ */
+function sanitizeEndpoint() {
+  const cur = selectedEndpointId.value
+  if (!cur || !endpoints.value.length) return
+  if (endpoints.value.some((e) => e.id === cur)) return
+  selectedEndpointId.value = ''
+  void ipc.handwrite.coachModel(id.value, null).catch(() => {})
+  toast.info('上次用的模型已经不在设置里了，这道题回到跟随设置')
 }
 
 /* ---------------- 编辑器：实时语法 + 自动保存 ---------------- */
+
+/**
+ * 排版配置，对齐仓库自己的代码风格：2 空格、单引号由他原样保留、
+ * 不加行尾空行、空行最多连两个（他爱用空行分段，但不该一段三十行）。
+ *
+ * wrap_line_length 给 0：不按窗口宽度硬折行。折出来的续行在等宽编辑器里
+ * 会被行号槽当成新的一行，断言报错的行号就对不上他看到的行。
+ */
+const BEAUTIFY_OPTS: Record<string, unknown> = {
+  indent_size: 2,
+  indent_char: ' ',
+  preserve_newlines: true,
+  max_preserve_newlines: 2,
+  brace_style: 'collapse',
+  end_with_newline: false,
+  space_in_paren: false,
+  space_before_conditional: true,
+  break_chained_methods: false,
+  keep_array_indentation: false,
+  indent_empty_lines: false,
+  wrap_line_length: 0,
+  unescape_strings: false,
+  comma_first: false
+}
+
+/**
+ * 整理排版。
+ *
+ * 用 js-beautify 而不是 prettier：手写题里他常常写到一半——`parseDOM(domStr){` 这种
+ * 类方法片段单独摆在顶层，prettier 会直接抛「Missing semicolon」一个字都不给；
+ * beautify 是 token 级排版，语法还不完整也能把括号层级和缩进撸顺，这正是这个场景要的。
+ *
+ * 回写走 CodeEditor.replaceAll：保留滚动位置与光标行，并把旧的折叠状态作废
+ * （折叠按行号记，文本一换就会盖到别的代码上）。
+ */
+function formatCode() {
+  const src = code.value
+  if (!src.trim()) { toast.info('先写点代码，再格式化'); return }
+  let out = ''
+  try {
+    out = js_beautify(src.replace(/\r\n?/g, '\n'), BEAUTIFY_OPTS)
+  } catch (e: unknown) {
+    toast.err(`格式化失败：${e instanceof Error ? e.message : String(e)}`)
+    return
+  }
+  // 已经排好了就不动：别让「格式化」变成一个无意义的改动点，也别无谓触发一次保存
+  if (out.trimEnd() === src.trimEnd()) { toast.info('排版已经是整齐的'); return }
+  editorRef.value?.replaceAll(out)
+  toast.ok('已格式化')
+}
 
 let syntaxTimer: ReturnType<typeof setTimeout> | null = null
 let saveTimer: ReturnType<typeof setTimeout> | null = null
@@ -740,13 +807,20 @@ function runNow() {
 
 /* ---------------- 对话 ---------------- */
 
+/**
+ * 落到对话最底部。
+ *
+ * 只滚一帧不够：消息里的场景卡片、代码块、图片是插入后才算出高度的，
+ * 一帧之内 scrollHeight 还会长——所以补一次下一帧 + 一次 90ms 后的兜底。
+ * 「进页面就停在最后一句」是聊天的基本期待，不能让他自己往下拖。
+ */
 async function scrollBottom() {
   await nextTick()
   const el = scrollEl.value
   if (!el) return
   el.scrollTop = el.scrollHeight
-  // 消息里可能有刚插入的场景卡片/代码块，下一帧高度才定；只滚一次会停在半截
   requestAnimationFrame(() => { if (el) el.scrollTop = el.scrollHeight })
+  setTimeout(() => { if (el) el.scrollTop = el.scrollHeight }, 90)
 }
 
 async function ask(text?: string) {
@@ -930,6 +1004,9 @@ onActivated(() => {
     void stopDebug()
     void load()
   }
+  // KeepAlive 会把滚动位置一起留着：从别的页面切回来，停在上次看的地方，
+  // 而不是最新那句。这里的期待和首次进入一样——落在底部
+  void scrollBottom()
   // 端点列表每次激活都要重拉：去设置里加了新端点/改了路由再切回来，下拉必须跟上。
   // （KeepAlive 复用实例，onMounted 不再跑；这里只刷模型标签，不动对话状态）
   void loadModelLabel()
@@ -1051,6 +1128,12 @@ function onVisibility() {
             <span v-else class="micro faint ok-chip"><Icon name="check" :size="12" /> 语法没问题</span>
             <span class="grow" />
             <span class="micro faint">Ctrl + Enter 运行</span>
+            <button
+              class="btn sm ghost" title="把缩进和换行排整齐（Ctrl+Shift+F）"
+              @click="formatCode"
+            >
+              <Icon name="format" :size="12" /> 格式化
+            </button>
             <button v-if="!dbg" class="btn sm" :disabled="dbgBusy" title="停在你的代码第一行，之后每点一次「下一步」执行一行，变量跟着变" @click="startDebug">
               <Icon name="bug" :size="12" /> {{ dbgBusy ? '启动中…' : '调试' }}
             </button>
@@ -1073,7 +1156,7 @@ function onVisibility() {
             <CodeEditor
               ref="editorRef"
               v-model="code"
-              :min-height="editorMin"
+              fill
               :marks="marks"
               :diagnostics="diagnostics"
               :breakpoints="[]"
@@ -1081,6 +1164,7 @@ function onVisibility() {
               :hover-vars="curPos?.vars ?? []"
               :hover-eval="dbg && curPos ? inspectExpr : null"
               @run="runNow"
+              @format="formatCode"
             />
           </div>
           <DockHandles k="ed" />
@@ -1580,7 +1664,15 @@ function onVisibility() {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .ok-chip { display: inline-flex; align-items: center; gap: 4px; color: var(--ok) }
-.ed-scroll { flex: 1; min-height: 0; overflow: auto }
+.ed-scroll {
+  flex: 1;
+  min-height: 0;
+  /* 编辑器自己吃满这块高度、由它的 textarea 负责上下滚动。
+     这里再开 auto 就会出现两条并排的垂直滚动条（实测：pane 一拉矮就两条） */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 
 /* ---------- 运行响应 ---------- */
 .tiny-seg { padding: 2px }

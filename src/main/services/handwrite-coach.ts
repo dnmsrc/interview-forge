@@ -11,7 +11,7 @@
  * 2) 守住教练的嘴：模型给的回复要先过一遍「有没有贴实现」的检查（ai/coach.ts）；
  * 3) 上下文不膨胀：早期对话压成状态卡（tried / found），只带最近几轮原文。
  */
-import { all, get, run as exec } from '../db'
+import { all, get, run as exec, settingGet, settingSet } from '../db'
 import { handwriteCoachProfile } from './handwrite'
 import { coachAnswer, entryNames, reasoningNeedsZh, translateReasoning } from '../ai/coach'
 import { chat } from '../ai/gateway'
@@ -145,6 +145,25 @@ function opening(profile: CoachProfile): string {
 想让我按你现在的代码出一场景，就说「跑个场景」；卡在哪、哪儿报错，直接问。`
 }
 
+/**
+ * 上次选过的模型（全局，跨题沿用）。
+ *
+ * 存 settings 而不是只留在这道题的 session 行上：用户挑好一个模型，是想一直用它，
+ * 不该每开一道新题就退回「跟随设置」再挑一遍。
+ *
+ * 三态必须分清，否则语义会串：
+ *   - null（无记录）= 从没选过 → 新题用跟随设置
+ *   - 非空 id       = 上次用的是它 → 新题沿用
+ *   - 空串 ''       = 明确选过「跟随设置」→ 新题也别再拿旧 id 盖回去
+ * 因此 session.endpoint_id 里空串是一个有效值（"明确跟随"），只有 null 才是"没选过"。
+ */
+const LAST_EP_KEY = 'handwrite.lastEndpointId'
+
+function lastEndpoint(): string | null {
+  const v = settingGet<string | null>(LAST_EP_KEY, null)
+  return v == null ? null : String(v)
+}
+
 /** 建会话行（幂等）。返回 code / driver / 这道题指定的模型 */
 function ensureSession(profile: CoachProfile): { code: string; driver: string; endpointId: string | null } {
   const row = get<SessionRow>('SELECT * FROM handwrite_session WHERE handwrite_id=?', [profile.id])
@@ -178,7 +197,9 @@ export function coachOpen(id: string): CoachSession | null {
   const extra = get<Pick<SessionRow, 'elapsed_ms' | 'passed_at'>>(
     'SELECT elapsed_ms, passed_at FROM handwrite_session WHERE handwrite_id=?', [profile.id])
   return {
-    profile, code, driver, msgs, state: readState(profile.id), lastRun, endpointId,
+    profile, code, driver, msgs, state: readState(profile.id), lastRun,
+    // 这道题自己选过就用它；从没选过就沿上次全局的选择（新题不用再挑一遍）
+    endpointId: endpointId ?? lastEndpoint(),
     elapsedMs: Math.max(0, Number(extra?.elapsed_ms ?? 0) || 0),
     passedAt: extra?.passed_at ?? null
   }
@@ -193,7 +214,9 @@ export function coachModel(id: string, endpointId: string | null) {
   if (!profile) throw new Error('这道题还不能进工作台')
   ensureSession(profile)
   const ep = String(endpointId ?? '').trim()
-  exec('UPDATE handwrite_session SET endpoint_id=?, updated_at=? WHERE handwrite_id=?', [ep || null, now(), profile.id])
+  // 空串落库 = 「明确选了跟随设置」，和「没选过」的 null 分开存
+  exec('UPDATE handwrite_session SET endpoint_id=?, updated_at=? WHERE handwrite_id=?', [ep, now(), profile.id])
+  settingSet(LAST_EP_KEY, ep || null)
   return { ok: true, endpointId: ep || null }
 }
 
@@ -477,7 +500,8 @@ export async function coachRunAdaptive(id: string, code: string, driver: string)
       history: [],
       state: readState(profile.id),
       lastRun: first,
-      endpointId: endpointId ?? undefined,
+      // 空串 = 明确「跟随设置」，别把空串当成端点 id 传下去
+      endpointId: (endpointId ?? '').trim() || undefined,
       // 运行按钮后面站着用户：给 60s 上限，不能按对话的 4 分钟跑
       timeoutMs: 60000
     })
@@ -588,8 +612,9 @@ export async function coachAsk(id: string, question: string, code: string, drive
       state,
       lastRun,
       untouched,
-      // 以这道题存的选择为准；旧调用方没传就用它，都没设就交给路由
-      endpointId: savedEndpoint ?? (String(endpointId ?? '').trim() || undefined),
+      // 以这道题存的选择为准；存的是空串（明确「跟随设置」）就当没指定，交给路由。
+      // 旧调用方没传就退回它带来的选择，都没设同样交给路由
+      endpointId: (savedEndpoint ?? '').trim() || (String(endpointId ?? '').trim() || undefined),
       // 「停止生成」从界面打到这里：gateway 会立刻断请求，下面的落库自然不会发生
       signal: ac.signal
     }, sink)

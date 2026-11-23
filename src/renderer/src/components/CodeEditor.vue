@@ -19,6 +19,14 @@ const props = withDefaults(defineProps<{
   readonly?: boolean
   minHeight?: number
   /**
+   * 撑满父容器，而不是按 minHeight 长出去。
+   *
+   * 工作台里编辑器 pane 的高度是可拉的：组件必须自己吃满这块高度、把上下滚动
+   * 只交给 textarea 一条。否则外层 .ed-scroll 会因为 minHeight 撑出内容高度，
+   * 与 textarea 各长一条垂直滚动条——两条并排，滚轮落在谁身上都不确定。
+   */
+  fill?: boolean
+  /**
    * 需要标出来的行。
    *
    * kind 区分「谁说的」：
@@ -69,6 +77,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   readonly: false,
   minHeight: 320,
+  fill: false,
   marks: () => [],
   diagnostics: () => [],
   block: null,
@@ -81,6 +90,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
   (e: 'run'): void
+  /** 请求格式化（Ctrl+Shift+F 或编辑器头那颗按钮）。真正的排版在上层做，编辑器只报「要整理」 */
+  (e: 'format'): void
   /** 鼠标进/出「被标出来的那块地方」——收起后的解释靠它重新浮上来 */
   (e: 'hoverFlag', inside: boolean): void
   /** 点了行号槽：这一行的断点该开还是该关，由上层决定 */
@@ -489,6 +500,12 @@ function onKeydown(e: KeyboardEvent) {
     emit('run')
     return
   }
+  // Ctrl+Shift+F：整理排版。折叠态也放行——格式化本来就会把折叠全部展开
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+    e.preventDefault()
+    if (!props.readonly) emit('format')
+    return
+  }
   if (props.readonly) return
   // 折叠态 textarea 上是只读的显示文本：Tab/Enter 不能在假文本里算缩进，
   // 等用户点一下编辑器（onEditorClick 会先展开再聚焦）再继续写
@@ -738,7 +755,38 @@ function focusTodo(todo: string) {
   caretLine.value = line
 }
 
-defineExpose({ focusTodo, focusLine, scrollToLine })
+/**
+ * 整段替换（格式化用）。
+ *
+ * 折叠是按旧文本的行号记的，文本一换就得全部作废——否则「第 12 行折起来了」
+ * 会盖上第 12 行新长出来的另一段代码。光标放回原来那一行（夹进新行数内），
+ * 滚动位置也保下来：点一下「格式化」，视线不该被甩回文件开头。
+ */
+function replaceAll(next: string) {
+  if (next === text.value) return
+  foldedLines.value = []
+  hideVarTip()
+  hideDiagTip()
+  const line = Math.max(1, caretLine.value)
+  const oldTop = ta.value?.scrollTop ?? 0
+  text.value = next
+  emit('update:modelValue', next)
+  void nextTick(() => {
+    const el = ta.value
+    if (!el) { syncCaret(); return }
+    const lines = next.split('\n')
+    const ln = Math.min(line, lines.length)
+    let off = 0
+    for (let i = 0; i < ln - 1; i++) off += lines[i].length + 1
+    el.value = next
+    el.setSelectionRange(off, off)
+    el.scrollTop = Math.max(0, Math.min(oldTop, el.scrollHeight - el.clientHeight))
+    syncScroll()
+    syncCaret()
+  })
+}
+
+defineExpose({ focusTodo, focusLine, scrollToLine, replaceAll })
 
 /**
  * 只把视野滚到某一行，不抢焦点、不动光标。
@@ -1037,7 +1085,7 @@ watch(() => [props.hoverEval, props.hoverVars.length], () => { hideVarTip() })
 </script>
 
 <template>
-  <div class="ce" :class="{ 'is-ro': readonly }" :style="{ '--ce-lh': `${lineH}px` }">
+  <div class="ce" :class="{ 'is-ro': readonly, fill }" :style="{ '--ce-lh': `${lineH}px` }">
     <!-- 行号槽：独立滚动容器，滚动位置由 textarea 的 scroll 事件驱动。
          也是断点槽：点一下行号 = 在这一行设/取消断点（调试器那一侧的数据源） -->
     <div ref="gutter" class="ce-gutter">
@@ -1084,7 +1132,7 @@ watch(() => [props.hoverEval, props.hoverVars.length], () => { hideVarTip() })
         </div>
         <pre
           class="ce-hl"
-          :style="{ transform: `translate(${-scrollLeft}px, ${-scrollTop}px)`, minHeight: `${minHeight}px` }"
+          :style="{ transform: `translate(${-scrollLeft}px, ${-scrollTop}px)`, minHeight: fill ? undefined : `${minHeight}px` }"
           v-html="highlighted"
         />
       </div>
@@ -1093,7 +1141,7 @@ watch(() => [props.hoverEval, props.hoverVars.length], () => { hideVarTip() })
         class="ce-ta"
         :value="shownText"
         :readonly="readonly || folding"
-        :style="{ minHeight: `${minHeight}px` }"
+        :style="fill ? undefined : { minHeight: `${minHeight}px` }"
         spellcheck="false"
         autocapitalize="off"
         autocomplete="off"
@@ -1156,6 +1204,11 @@ watch(() => [props.hoverEval, props.hoverVars.length], () => { hideVarTip() })
 }
 .ce:focus-within { border-color: var(--accent); box-shadow: var(--ring-soft) }
 .ce.is-ro { background: var(--surface-2); border-color: var(--border) }
+/* 撑满模式：由父容器定高，内部 textarea 独占滚动。
+   resize 必须关掉——拖高 textarea 会让内容长出容器，外层再补一条滚动条，两条又回来了 */
+.ce.fill { height: 100%; min-height: 0 }
+.ce.fill .ce-ta { resize: none; min-height: 0 }
+.ce.fill .ce-hl { min-height: 0 }
 
 .ce-gutter {
   overflow: hidden;
