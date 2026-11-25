@@ -38,6 +38,7 @@ const NAV = [
   { to: '/practice', title: '练习模式', icon: 'pen' },
   { to: '/exam', title: '闭卷考试', icon: 'timer' },
   { to: '/graph', title: '知识图谱', icon: 'graph' },
+  { to: '/atlas', title: '知识星海', icon: 'sparkles' },
   { to: '/dashboard', title: '数据面板', icon: 'chart' },
   { to: '/bank', title: '题库·版本', icon: 'folder' },
   { to: '/settings', title: '设置', icon: 'gear' }

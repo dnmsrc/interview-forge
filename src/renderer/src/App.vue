@@ -23,6 +23,7 @@ const items = [
   { to: '/mistakes', title: '错题本', icon: 'alert', desc: '汇总答错的题，集中攻克' },
   { to: '/exam', title: '闭卷考试', icon: 'timer', desc: '限时答题，做完看解析' },
   { to: '/graph', title: '知识图谱', icon: 'graph', desc: '考点依赖关系与掌握程度' },
+  { to: '/atlas', title: '知识星海', icon: 'sparkles', desc: '三维考点星海 · 板块成团，点一颗星看这一考点' },
   { to: '/dashboard', title: '数据面板', icon: 'chart', desc: '正确率变化与薄弱点' },
   { to: '/bank', title: '题库·版本', icon: 'folder', desc: '题库版本、快照与回滚' },
   { to: '/settings', title: '设置', icon: 'gear', desc: 'AI 服务、路由与本地数据' }
@@ -118,11 +119,12 @@ watch(
           </span>
         </div>
         <nav class="nav" aria-label="主导航">
-          <!-- 两组菜单按索引切：7 = 「训练」组长度。增删菜单项时这两个数必须同步，
-               否则会出现同一项在两组里各渲染一次（插入「手写代码」时就踩过）。 -->
+          <!-- 两组菜单按索引切：6 = 「训练」组长度。增删菜单项时这两个数必须同步，
+               否则会出现同一项在两组里各渲染一次（插入「手写代码」时就踩过）。
+               两张图谱（/graph 与 /atlas）都归「洞察」：它们是回看用的，不属于日常训练流程。 -->
           <div class="nav-label">训练</div>
           <RouterLink
-            v-for="i in items.slice(0, 7)" :key="i.to" :to="i.to" custom v-slot="{ navigate, isExactActive }"
+            v-for="i in items.slice(0, 6)" :key="i.to" :to="i.to" custom v-slot="{ navigate, isExactActive }"
           >
             <a :href="i.to" class="nav-item" :class="{ on: isExactActive }" @click="navigate" :title="rail ? i.title : ''">
               <span class="ic"><Icon :name="i.icon" :size="17" /></span>
@@ -131,7 +133,7 @@ watch(
             </a>
           </RouterLink>
           <div class="nav-label">洞察</div>
-          <RouterLink v-for="i in items.slice(7)" :key="i.to" :to="i.to" custom v-slot="{ navigate, isExactActive }">
+          <RouterLink v-for="i in items.slice(6)" :key="i.to" :to="i.to" custom v-slot="{ navigate, isExactActive }">
             <a :href="i.to" class="nav-item" :class="{ on: isExactActive }" @click="navigate" :title="rail ? i.title : ''">
               <span class="ic"><Icon :name="i.icon" :size="17" /></span>
               <span class="lbl">{{ i.title }}</span>
