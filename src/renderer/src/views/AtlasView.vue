@@ -174,6 +174,36 @@ const selectedBankId = computed(() => (selected.value ? TREE_TO_BANK_NODE[select
 /** 选中节点的点亮是不是题库判的（题库判的不能手动取消，否则会跟后端打架） */
 const fromBank = computed(() => (selected.value ? litNames.value.has(selected.value.name) : false))
 
+/** 选中节点的关系（先修 / 衍生 / 易混 / 陷阱），点一下就跳过去 */
+const REL_LABEL: Record<KEdge['type'], string> = {
+  prereq: '先修',
+  extends: '衍生',
+  contrast: '易混',
+  pitfall: '陷阱',
+  practice: '练习',
+  relate: '相关'
+}
+const selectedRel = computed(() => {
+  const id = selectedId.value
+  if (!id) return []
+  const out: { key: string; id: string; name: string; type: KEdge['type']; label: string; outbound: boolean }[] = []
+  for (const e of MAP.edges) {
+    if (e.from !== id && e.to !== id) continue
+    const otherId = e.from === id ? e.to : e.from
+    const other = BY_ID.get(otherId)
+    if (!other) continue
+    out.push({
+      key: `${e.from}>${e.to}`,
+      id: otherId,
+      name: other.name,
+      type: e.type,
+      label: REL_LABEL[e.type],
+      outbound: e.from === id
+    })
+  }
+  return out.slice(0, 10)
+})
+
 function persistManual() {
   try {
     localStorage.setItem(LIT_KEY, JSON.stringify([...manualLit.value]))
@@ -345,6 +375,9 @@ function render() {
   ;(globalThis as unknown as Record<string, unknown>).__atlasGoal = goal
   ;(globalThis as unknown as Record<string, unknown>).__atlasStep = stepCamera
   ;(globalThis as unknown as Record<string, unknown>).__atlasDrag = () => !!drag
+  // 节点与关系给 QA 按数据定位用（不必靠猜屏幕坐标）
+  ;(globalThis as unknown as Record<string, unknown>).__atlasNodes = MAP.nodes
+  ;(globalThis as unknown as Record<string, unknown>).__atlasEdges = MAP.edges
   projected.clear()
 
   const maxLabelDepth = labelDepth()
@@ -740,6 +773,18 @@ onBeforeUnmount(() => {
           <span>{{ selectedKids }} 个下级</span>
           <span>{{ selected.size }} 个节点在此枝下</span>
         </div>
+        <div v-if="selectedRel.length" class="ax-cd-rel">
+          <a
+            v-for="r in selectedRel"
+            :key="r.key"
+            class="ax-rel"
+            :class="[`is-${r.type}`, { inbound: !r.outbound }]"
+            :title="r.outbound ? `本节点 → ${r.name}` : `${r.name} → 本节点`"
+            @click="focusNode(r.id)"
+          >
+            <i>{{ r.label }}</i>{{ r.name }}
+          </a>
+        </div>
         <div class="ax-cd-actions">
           <button class="ax-cd-practice" @click="practiceNode">
             {{ selectedBankId ? '练这个考点' : '去练习' }}
@@ -849,6 +894,20 @@ onBeforeUnmount(() => {
 }
 .ax-cd-desc { margin: 7px 0 0; font-size: 11.5px; line-height: 1.6; color: #b8c6dd }
 .ax-cd-meta { display: flex; gap: 12px; margin-top: 8px; font-size: 10.5px; color: #7f8da8 }
+
+.ax-cd-rel { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 9px }
+.ax-rel {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10px; padding: 2px 7px 2px 5px; border-radius: 6px; cursor: pointer;
+  color: #a9bcd9; background: rgba(122, 162, 255, 0.08);
+  border: 1px solid rgba(122, 162, 255, 0.14);
+}
+.ax-rel i { font-style: normal; color: #7d90ae; font-size: 9.5px }
+.ax-rel.is-prereq { border-color: rgba(126, 200, 255, 0.3) }
+.ax-rel.is-contrast { border-color: rgba(255, 176, 120, 0.3) }
+.ax-rel.is-pitfall { border-color: rgba(255, 120, 130, 0.32) }
+.ax-rel.inbound::before { content: '←'; color: #66799a }
+.ax-rel:hover { background: rgba(122, 162, 255, 0.2); color: #dbe6f8 }
 .ax-cd-kids { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px }
 .ax-cd-kids a {
   font-size: 10.5px; padding: 2px 7px; border-radius: 6px; cursor: pointer;
