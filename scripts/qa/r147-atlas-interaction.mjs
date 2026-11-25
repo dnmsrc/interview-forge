@@ -140,7 +140,7 @@ await sleep(400)
 
 /* ----------------------------------- 点亮制 --------------------------------- */
 
-await cdp.evaluate(`localStorage.removeItem('atlas.manualLit.v1'); localStorage.removeItem('atlas.skippedStages.v1'); return 1`)
+await cdp.evaluate(`localStorage.removeItem('atlas.manualLit.v1'); localStorage.removeItem('atlas.skippedStages.v2'); return 1`)
 await cdp.reloadHard(2600)
 await cdp.nav('/atlas')
 await sleep(2000)
@@ -169,8 +169,9 @@ const litState = await cdp.evaluate(`return JSON.stringify({
   scale: document.querySelector('.ax-scale')?.textContent.trim() ?? '',
   guide: document.querySelector('.ax-guide')?.innerText ?? ''
 })`).then(JSON.parse)
-assert(/已点亮 3 \/ 306/.test(litState.scale), `进度不对: ${litState.scale}`)
-assert(litState.nodes > 3 && litState.nodes < 306, `点亮 3 个后应是稀疏视图，实际 ${litState.nodes} 个点`)
+assert(/已点亮 3 \/ \d+/.test(litState.scale), `进度不对: ${litState.scale}`)
+const totalNodes = Number((litState.scale.match(/\/ (\d+)/) || [])[1] || 0)
+assert(litState.nodes > 3 && litState.nodes < totalNodes, `点亮 3 个后应是稀疏视图，实际 ${litState.nodes} 个点`)
 // 引导常驻（指出下一段该学什么），不再像旧的 coach 只在零点亮时出现
 assert(litState.guide.includes('阶段'), '学习模式应一直有阶段引导')
 await cdp.shot('data/qa/r147-learn-lit.png')

@@ -16,17 +16,17 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { parseKnowledge, type KEdge, type KNode } from '../atlas/vueMap'
-import { VUE_MAP_SRC } from '../atlas/vueMap.data'
+import { FE_MAP_SRC } from '../atlas/feMap.data'
 import { layoutTree, type Placed, type Vec3 } from '../atlas/layout'
 import { BANK_NODE_TO_TREE, BANK_TOPIC_TO_BRANCH, TREE_TO_BANK_NODE } from '../atlas/nodeMap'
 import { buildStages } from '../atlas/learnPath'
-import { VUE_NOTES } from '../atlas/vueNotes'
+import { FE_NOTES } from '../atlas/feNotes'
 import { ipc } from '../lib/ipc'
 import type { GraphNode } from '@shared/types'
 
 /* ---------------------------------- 数据 ---------------------------------- */
 
-const MAP = parseKnowledge(VUE_MAP_SRC)
+const MAP = parseKnowledge(FE_MAP_SRC)
 const POS = layoutTree(MAP.nodes)
 const BY_ID = new Map(MAP.nodes.map((n) => [n.id, n]))
 const PARENT = new Map<string, KNode>()
@@ -47,10 +47,19 @@ const ROOT_RGB: [number, number, number] = [232, 238, 249]
 const TAU = Math.PI * 2
 const FOCAL = 1050
 const DIST_MIN = 200
-const DIST_MAX = 4600
+const DIST_MAX = 14000
 const PITCH_LIMIT = 1.552
 
-const cam = { yaw: 0.62, pitch: -0.34, dist: 2300, panX: 0, panY: 28 }
+/** 整棵树的世界半径：初始相机要能一次装下，不能一进来就只看得到一角 */
+const TREE_RADIUS = (() => {
+  // 取 80 分位而不是最大值：少数离群节点会把半径拉大，导致整棵树缩成一小团
+  const ds: number[] = []
+  for (const p of POS.values()) ds.push(Math.hypot(p.pos.x, p.pos.y, p.pos.z))
+  ds.sort((a, b) => a - b)
+  return ds[Math.floor(ds.length * 0.8)] || 1
+})()
+
+const cam = { yaw: 0.62, pitch: -0.34, dist: 2600, panX: 0, panY: 28 }
 const goal = { ...cam }
 let vYaw = 0
 let vPitch = 0
@@ -98,7 +107,7 @@ const LIT_KEY = 'atlas.manualLit.v1'
  * 它不是点亮规则（点亮仍由题库或手动标记决定），只是推荐顺序 + 一个明确的入口。
  */
 const STAGES = buildStages(MAP.nodes)
-const STAGE_KEY = 'atlas.skippedStages.v1'
+const STAGE_KEY = 'atlas.skippedStages.v2'
 const skippedStages = ref<Set<string>>(new Set())
 try {
   const raw = localStorage.getItem(STAGE_KEY)
@@ -241,7 +250,7 @@ const learnVisible = computed<Set<string> | null>(() => {
 const isLit = (id: string) => litIds.value.has(id)
 
 /** 选中节点的正文；题库没有的节点返回空串 */
-const selectedNote = computed(() => (selected.value ? VUE_NOTES[selected.value.name] ?? '' : ''))
+const selectedNote = computed(() => (selected.value ? FE_NOTES[selected.value.name] ?? '' : ''))
 /**
  * 正文按空行分段，段内的 `xxx` 认成代码片段。
  * 为什么不直接 v-html：内容是自动生成的，走 v-html 等于把整页安全押在生成脚本上；
@@ -345,7 +354,8 @@ async function loadLit() {
     const s = new Set<string>()
     for (const r of rows) {
       const id = String(r.id ?? '')
-      if (!id.startsWith('fe.vue.') || !r.lit) continue
+      // 现在树覆盖整个前端：所有 fe.* 考点都要参与点亮，不只 Vue
+      if (!id.startsWith('fe.') || !r.lit) continue
       const target = BANK_NODE_TO_TREE[id]
       if (target) s.add(target)
       else if (r.topic && BANK_TOPIC_TO_BRANCH[r.topic]) s.add(BANK_TOPIC_TO_BRANCH[r.topic])
@@ -829,10 +839,16 @@ function onDblClick(e: MouseEvent) {
   if (id) focusNode(id)
 }
 
+/** 让整棵树落在画面里：半径 × FOCAL / 半个短边，再留一点边距 */
+function fitDist(): number {
+  const half = Math.min(cssW, cssH) * 0.34
+  return Math.max(1400, Math.min(DIST_MAX, (TREE_RADIUS * FOCAL) / Math.max(160, half)))
+}
+
 function reset() {
   goal.yaw = 0.62
   goal.pitch = -0.34
-  goal.dist = 2300
+  goal.dist = fitDist()
   goal.panX = 0
   goal.panY = 28
   vYaw = 0
@@ -860,6 +876,12 @@ function resize() {
 
 onMounted(() => {
   resize()
+  // 首次进入直接给「装得下整棵树」的距离，之后跟随用户自己的缩放
+  {
+    const d = fitDist()
+    cam.dist = d
+    goal.dist = d
+  }
   observer = new ResizeObserver(() => {
     resize()
   })
@@ -886,6 +908,12 @@ onMounted(() => {
     total: stageTotal.value
   })
   hook.__atlasSel = () => selectedId.value
+  // 隐藏窗口里 rAF 被节流，帧率测不出来；直接调一次 render 量真实开销
+  hook.__atlasRenderCost = () => {
+    const t0 = performance.now()
+    render()
+    return Math.round((performance.now() - t0) * 100) / 100
+  }
 })
 
 onBeforeUnmount(() => {

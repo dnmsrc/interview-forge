@@ -1,19 +1,21 @@
 /**
- * 题库 Vue 考点 → 知识树节点（点亮映射）
+ * 题库考点 → 知识树节点（点亮映射）
  * ----------------------------------------------------------------------------
  * 为什么要有这张表：题库的「点亮」是后端判的（services/srs.ts：答对两次以上、
  * 且最近两次有达标，node_mastery.lit 置 1），考点 id 形如 `fe.vue.reactivity.proxify`；
- * 而这里的星海树是另一套人工写的层级（305 个节点）。两边粒度不同，必须显式对齐，
+ * 而星海树是另一套人工写的层级（现在 1150+ 节点）。两边粒度不同，必须显式对齐，
  * 否则「做了题但树不亮」。不用关键词猜名字：猜错会亮错节点，比不亮更误导。
  *
  * 只映射题库的叶子考点（level 4）。level 3 是 topic 级汇总节点，没有自己的题，
  * lit 永远是 0，映射了也不会亮。
  *
- * 落不到具体节点的考点（题库里有、树里还没写）走 BANK_TOPIC_TO_BRANCH 兜底到主枝，
- * 保证「做过题就有进展」，不会白做。
+ * 覆盖范围：Vue 37 条 + 其余前端栈 74 条（js/html/css/ts/browser/network/build/
+ * perf/eco/electron/uniapp）。没覆盖的考点（题库里还没题目、或树里没有对应的）
+ * 走 BANK_TOPIC_TO_BRANCH 兜底到主枝，保证「做过题就有进展」。
  */
 
 export const BANK_NODE_TO_TREE: Record<string, string> = {
+  /* ------------------------------- Vue ------------------------------- */
   // 响应式
   'fe.vue.reactivity.proxify': 'Proxy 拦截',
   'fe.vue.reactivity.effect-dep': '依赖数据结构',
@@ -63,7 +65,7 @@ export const BANK_NODE_TO_TREE: Record<string, string> = {
   'fe.vue.router.navigation-guard': '守卫执行顺序',
   'fe.vue.router.dynamic-routes': '路由级懒加载',
 
-  // 性能：树里没有独立的「性能」枝，落到行为最接近的节点
+  // 性能：树里没有独立的「Vue 性能」枝，落到行为最接近的节点
   'fe.vue.perf.granularity-tools': 'v-memo',
   'fe.vue.perf.virtual-list': '列表渲染的 patch 成本',
   'fe.vue.perf.dom-reuse': '就地复用策略',
@@ -71,7 +73,101 @@ export const BANK_NODE_TO_TREE: Record<string, string> = {
   // 生态
   'fe.vue.ecosystem.vue-versions': '版本差异与迁移',
   'fe.vue.ecosystem.vapor-signals': '渐进式的含义',
-  'fe.vue.ecosystem.vue-vs-react': '响应式与渲染解耦'
+  'fe.vue.ecosystem.vue-vs-react': '响应式与渲染解耦',
+
+  /* ------------------------------ JavaScript ------------------------------ */
+  'fe.js.async.event-loop': '宏任务与微任务',
+  'fe.js.async.promise': 'Promise 状态机',
+  'fe.js.basics.coercion': '隐式转换',
+  'fe.js.basics.types': '七种原始类型',
+  'fe.js.dom.dom-api': '重排与重绘',
+  'fe.js.dom.event': '事件委托',
+  'fe.js.oop.prototype': '原型链的查找',
+  'fe.js.oop.this': '四种绑定规则',
+  'fe.js.scope.closure': '闭包与内存',
+  'fe.js.scope.hoisting': '变量提升',
+  // 算法与 ES6+ 两块是后来补的（题库有题、树原先没有）
+  'fe.js.dsa.complexity': '大 O 与前端场景的复杂度取舍',
+  'fe.js.dsa.hash': '哈希表与 Map、Set 的差异',
+  'fe.js.dsa.heap': '堆与优先队列',
+  'fe.js.dsa.linear': '数组、链表、栈与队列的选型',
+  'fe.js.dsa.sort': '四种经典排序的写法与场景',
+  'fe.js.dsa.tree': '树与二叉树的遍历',
+  'fe.js.es6.modern': '解构与默认值',
+
+  /* ------------------------------ HTML ------------------------------ */
+  'fe.html.form.form-basics': 'label 与控件的关联',
+  'fe.html.foundation.block-inline': '块级与行内元素的分类',
+  'fe.html.foundation.semantic-tags': '语义化地标与标题层级',
+
+  /* ------------------------------- CSS ------------------------------ */
+  'fe.css.box.bfc': 'BFC 与格式化上下文',
+  'fe.css.box.box-model': 'content-box 与 border-box',
+  'fe.css.foundation.selector-cascade': '优先级权重计算',
+  'fe.css.layout.flex': '主轴、交叉轴与换行',
+  'fe.css.layout.grid': 'grid-template-columns 与 fr',
+  'fe.css.layout.position': 'position 的五个值',
+  'fe.css.responsive.media-query': '媒体查询与断点策略',
+
+  /* ---------------------------- TypeScript ---------------------------- */
+  'fe.ts.advanced.generics-utility': '泛型约束',
+  'fe.ts.advanced.mapped-conditional': '映射类型',
+  'fe.ts.type-system.structural-typing': '结构化类型与类型兼容',
+  'fe.ts.type-system.type-narrowing': '类型断言与类型守卫',
+
+  /* ------------------------------ 浏览器 ------------------------------ */
+  'fe.browser.events.event-loop': '浏览器事件循环与渲染时机',
+  'fe.browser.events.input-frame': '长任务与输入延迟',
+  'fe.browser.render.pipeline': '从输入 URL 到首帧',
+  'fe.browser.render.reflow-repaint': '重排与重绘',
+  // 这条考点横跨 Cookie/WebStorage/IndexedDB，落在大块「存储」上而不是某一项
+  'fe.browser.storage.local': '存储',
+  'fe.browser.v8.engine': 'V8 执行流水线',
+  'fe.browser.v8.memory': '内存泄漏的排查路径',
+  'fe.browser.worker.thread': 'Web Worker',
+
+  /* ------------------------------- 网络 ------------------------------- */
+  'fe.network.optimize.conn-reuse': 'DNS 解析与预取',
+  'fe.network.optimize.load-priority': '资源预加载与预连接',
+  'fe.network.realtime.sse': '推送方案选型',
+  'fe.network.realtime.websocket': 'WebSocket 握手与帧',
+  'fe.network.transfer.upload': '大文件上传与分片',
+  'fe.network.transport.cache-strategy': '强缓存与协商缓存',
+  'fe.network.transport.cors-cookie': 'CORS 简单请求与 OPTIONS 预检',
+  'fe.network.transport.http-basics': '请求与响应报文结构',
+
+  /* ------------------------------ 工程化 ------------------------------ */
+  'fe.build.bundle.caching': 'chunk 拆分策略',
+  'fe.build.bundle.optimization': 'tree-shaking 的生效条件',
+  'fe.build.module.esm-cjs': '双包陷阱',
+  'fe.build.module.transform': 'esbuild 与 SWC 的分工',
+  'fe.build.toolchain.package-manager': 'npm 与 pnpm 的安装原理',
+  'fe.build.toolchain.vite': 'Vite 的按需 ESM 与预构建',
+  'fe.build.toolchain.webpack': 'Webpack 的 loader 与 plugin 分工',
+
+  /* ------------------------------- 性能 ------------------------------- */
+  'fe.perf.loading.critical-path': '关键渲染路径与首屏资源',
+  'fe.perf.loading.resource-hint': '图片格式与 srcset',
+  'fe.perf.longlist.offload': '长任务与切分',
+  'fe.perf.longlist.virtual': '虚拟列表的窗口化实现',
+  'fe.perf.metrics.core': 'Core Web Vitals 三项与阈值',
+  'fe.perf.metrics.profiling': 'Chrome Performance 面板读法',
+
+  /* --------------------------- 生态 / 跨端 --------------------------- */
+  'fe.eco.desktop.tauri': 'Rust 后端与前端通信',
+  'fe.eco.react.mechanism': 'Fiber 与可中断渲染',
+  'fe.eco.ssr.frameworks': 'RSC 的边界',
+  'fe.eco.styles.tailwind': 'Tailwind 的扫描与生成',
+  'fe.electron.ipc.channels': 'IPC 的 invoke 与 handle',
+  'fe.electron.process.model': '主进程与渲染进程的分工',
+  'fe.electron.security.csp': '安全清单与自查',
+  'fe.electron.ship.native-os': '托盘与全局快捷键',
+  'fe.electron.ship.package': '打包、签名与公证',
+  'fe.uniapp.compile.conditional': '条件编译',
+  'fe.uniapp.compile.cross-platform': '跨端编译原理',
+  'fe.uniapp.ecosystem.cross-framework': '跨端方案选型',
+  'fe.uniapp.mini.lifecycle': '页面生命周期与页面栈',
+  'fe.uniapp.mini.runtime': '双线程模型'
 }
 
 /** 考点落不到具体节点时，按 topic 兜底到主枝名 */
@@ -85,11 +181,59 @@ export const BANK_TOPIC_TO_BRANCH: Record<string, string> = {
   lifecycle: '生命周期',
   state: '路由与状态',
   router: '路由与状态',
-  perf: '工程化与生态',
-  ecosystem: '工程化与生态'
+  perf: '性能优化',
+  ecosystem: '工程化与生态',
+  // 非 Vue 栈：题库有题但树里暂时对不上的，按 topic 落到对应主干
+  async: 'JavaScript 核心',
+  basics: 'JavaScript 核心',
+  scope: 'JavaScript 核心',
+  oop: 'JavaScript 核心',
+  dom: 'JavaScript 核心',
+  dsa: 'JavaScript 核心',
+  es6: 'JavaScript 核心',
+  box: 'CSS 与布局',
+  layout: 'CSS 与布局',
+  responsive: 'CSS 与布局',
+  foundation: 'CSS 与布局',
+  'type-system': 'TypeScript 类型系统',
+  advanced: 'TypeScript 类型系统',
+  form: 'HTML 与页面结构',
+  events: '浏览器原理',
+  render: '浏览器原理',
+  storage: '浏览器原理',
+  worker: '浏览器原理',
+  v8: '浏览器原理',
+  transport: '网络与通信',
+  realtime: '网络与通信',
+  optimize: '网络与通信',
+  bundle: '前端工程化',
+  module: '前端工程化',
+  toolchain: '前端工程化',
+  loading: '性能优化',
+  longlist: '性能优化',
+  metrics: '性能优化',
+  mini: '跨端与桌面',
+  compile: '跨端与桌面',
+  ipc: '跨端与桌面',
+  process: '跨端与桌面',
+  security: '前端安全',
+  ship: '跨端与桌面',
+  ssr: 'React 与生态',
+  styles: '前端工程化',
+  desktop: '跨端与桌面'
 }
 
 /** 「练这个考点」需要反查：树节点名 → 题库考点 id（一对一取第一个） */
 export const TREE_TO_BANK_NODE: Record<string, string> = Object.fromEntries(
   Object.entries(BANK_NODE_TO_TREE).map(([bankId, treeName]) => [treeName, bankId])
 )
+
+/** 关卡地图用：树节点名 → 主枝名（点亮时未命中具体节点也能归到枝上） */
+export const TREE_NODE_TO_BRANCH: Record<string, string> = (() => {
+  const out: Record<string, string> = {}
+  for (const name of Object.keys(TREE_TO_BANK_NODE)) {
+    const topic = TREE_TO_BANK_NODE[name].split('.')[2] ?? ''
+    out[name] = BANK_TOPIC_TO_BRANCH[topic] ?? ''
+  }
+  return out
+})()

@@ -85,19 +85,19 @@ export function layoutTree(nodes: KNode[]): Map<string, Placed> {
     if (!kids.length) return
     const parent = placed.get(node.id)!
     // 只有一个孩子的节点不该被推开：链式结构保持父方向，枝才顺
-    const spread = node.depth === 0
-      ? 0
-      : Math.min(1.15, 0.1 + 0.42 * Math.sqrt(Math.max(0, kids.length - 0.4)))
+    // 第一层（Vue 那种「一枝套八枝」）也要接近半球展开：锥角太小会把整棵子树压成一团
+    const base = Math.min(1.5, 0.1 + 0.42 * Math.sqrt(Math.max(0, kids.length - 0.4)))
+    const spread = node.depth === 0 ? 0 : Math.min(1.55, base * (node.depth === 1 ? 1.18 : 1))
     const dirs = kids.map((k, i) => node.depth === 0 ? fibSphere(i, kids.length) : coneDirs(dir, kids.length, spread, i * 0.7)[i])
 
     kids.forEach((kid, i) => {
       const childBranch = node.depth === 0 ? i : branch
       // 步长随深度衰减，再按子树规模略放——大枝伸得更长，树冠才有轮廓
-      const decay = Math.pow(0.74, kid.depth)
+      const decay = Math.pow(0.8, kid.depth)
       const boost = 0.8 + (0.35 * Math.log2(1 + kid.size)) / 3
       // 独苗链路（只有一个孩子）收紧，否则会从树冠里甩出几根长触角
       const chain = kids.length === 1 ? 0.62 : 1
-      const step = Math.max(62, 300 * decay * boost * chain)
+      const step = Math.max(78, 300 * decay * boost * chain)
       const pos = add(parent.pos, scale(dirs[i], step))
       placed.set(kid.id, {
         pos,
