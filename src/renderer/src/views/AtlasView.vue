@@ -14,9 +14,14 @@
  *      标签做矩形避让，宁可少画也不叠。
  */
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { useRouter } from 'vue-router'
 import { parseKnowledge, type KEdge, type KNode } from '../atlas/vueMap'
 import { VUE_MAP_SRC } from '../atlas/vueMap.data'
 import { layoutTree, type Placed, type Vec3 } from '../atlas/layout'
+import { BANK_NODE_TO_TREE, BANK_TOPIC_TO_BRANCH, TREE_TO_BANK_NODE } from '../atlas/nodeMap'
+import { VUE_NOTES } from '../atlas/vueNotes'
+import { ipc } from '../lib/ipc'
+import type { GraphNode } from '@shared/types'
 
 /* ---------------------------------- 数据 ---------------------------------- */
 
@@ -55,7 +60,20 @@ const canvas = ref<HTMLCanvasElement | null>(null)
 const hoverId = ref<string | null>(null)
 const selectedId = ref<string | null>(null)
 const showLabels = ref(true)
+const showEdges = ref(true)
 const hint = ref('')
+
+/* -------------------------------- 学习模式 -------------------------------- */
+
+const router = useRouter()
+/** all = 全览（默认看整棵树）；learn = 只显示已点亮的，做题一点点长出来 */
+const mode = ref<'all' | 'learn'>('all')
+/** 题库判定为已点亮的考点，启动时换算成树节点名 */
+const litNames = ref<Set<string>>(new Set())
+/** 题库里没有对应考点的节点：学习者自己确认学会，存本地叠加 */
+const manualLit = ref<Set<string>>(new Set())
+const litLoading = ref(true)
+const LIT_KEY = 'atlas.manualLit.v1'
 
 let ctx: CanvasRenderingContext2D | null = null
 let cssW = 800
@@ -85,6 +103,103 @@ const childNames = computed(() => {
   if (!id) return []
   return MAP.nodes.filter((n) => n.parentId === id).slice(0, 9)
 })
+
+/* 点亮集合（树节点 id）：题库判定的 + 本地自己标的 */
+const litIds = computed(() => {
+  const out = new Set<string>()
+  for (const name of litNames.value) {
+    const n = MAP.byName.get(name)
+    if (n) out.add(n.id)
+  }
+  for (const name of manualLit.value) {
+    const n = MAP.byName.get(name)
+    if (n) out.add(n.id)
+  }
+  return out
+})
+
+const litCount = computed(() => litIds.value.size)
+
+/**
+ * 学习模式可见集：已点亮 + 它们的祖先链（不然树断成孤岛，看不出自己在哪一枝）+
+ * 前沿一层（父已亮、自己没亮，也就是「下一步能学的」）。
+ * 一个都没点亮时退化成根 + 一级，给人一个起点，而不是空屏。
+ */
+const learnVisible = computed<Set<string> | null>(() => {
+  if (mode.value !== 'learn') return null
+  const keep = new Set<string>()
+  for (const id of litIds.value) {
+    keep.add(id)
+    let cur = PARENT.get(id)
+    while (cur) {
+      keep.add(cur.id)
+      cur = PARENT.get(cur.id)
+    }
+  }
+  if (keep.size === 0) {
+    // 一个都没点亮：给主干 + 主枝 + 主枝下第一层，让人有地方下手；
+    // 只给主干和主枝的话是一棵不能展开的树，等于空屏
+    for (const r of MAP.roots) keep.add(r.id)
+    for (const n of MAP.nodes) if (n.depth <= 2) keep.add(n.id)
+    return keep
+  }
+  // 前沿只展开一层：先取快照，避免边遍历边往同一个 Set 里加
+  for (const id of [...keep]) {
+    for (const n of MAP.nodes) if (n.parentId === id) keep.add(n.id)
+  }
+  return keep
+})
+
+/** 当前节点是否已点亮 */
+const isLit = (id: string) => litIds.value.has(id)
+
+/** 选中节点的正文；题库没有的节点返回空串 */
+const selectedNote = computed(() => (selected.value ? VUE_NOTES[selected.value.name] ?? '' : ''))
+/** 选中节点对应的题库考点（没有就不能「练这个考点」） */
+const selectedBankId = computed(() => (selected.value ? TREE_TO_BANK_NODE[selected.value.name] ?? '' : ''))
+/** 选中节点的点亮是不是题库判的（题库判的不能手动取消，否则会跟后端打架） */
+const fromBank = computed(() => (selected.value ? litNames.value.has(selected.value.name) : false))
+
+function persistManual() {
+  try {
+    localStorage.setItem(LIT_KEY, JSON.stringify([...manualLit.value]))
+  } catch {
+    /* 隐私模式写不进去，不影响本次使用 */
+  }
+}
+
+function toggleManual(name: string) {
+  const s = new Set(manualLit.value)
+  if (s.has(name)) s.delete(name)
+  else s.add(name)
+  manualLit.value = s
+  persistManual()
+}
+
+/** 读题库点亮状态：只认 fe.vue.* 叶子考点，其余节点没有自己的题，lit 恒为 0 */
+async function loadLit() {
+  try {
+    const rows = (await ipc.graph.tree('fe')) as GraphNode[]
+    const s = new Set<string>()
+    for (const r of rows) {
+      const id = String(r.id ?? '')
+      if (!id.startsWith('fe.vue.') || !r.lit) continue
+      const target = BANK_NODE_TO_TREE[id]
+      if (target) s.add(target)
+      else if (r.topic && BANK_TOPIC_TO_BRANCH[r.topic]) s.add(BANK_TOPIC_TO_BRANCH[r.topic])
+    }
+    litNames.value = s
+  } catch (e) {
+    console.warn('[atlas] 读取点亮状态失败', e)
+  } finally {
+    litLoading.value = false
+  }
+}
+
+function practiceNode() {
+  const bank = selectedBankId.value
+  router.push({ name: 'practice', query: bank ? { node: bank } : {} })
+}
 
 /** 八条主枝的名字，顺序与 BRANCH_RGB 一一对应 */
 const BRANCH_NAMES = MAP.nodes.filter((n) => n.depth === 1).map((n) => n.name)
@@ -211,14 +326,19 @@ function render() {
   // 调试钩子：渲染完可以查这一帧的标签盒有没有互相压（开发期用，无副作用）
   ;(globalThis as unknown as Record<string, unknown>).__atlasBoxes = boxes
   ;(globalThis as unknown as Record<string, unknown>).__atlasPts = projected
+  // 相机状态调试钩子：QA 要断言缩放方向，靠投影均值反推不可靠（朝向一变就失真）
+  ;(globalThis as unknown as Record<string, unknown>).__atlasCam = cam
+  ;(globalThis as unknown as Record<string, unknown>).__atlasGoal = goal
   projected.clear()
 
   const maxLabelDepth = labelDepth()
 
   // 投影所有节点，算出可见度
-  interface Item { node: KNode; at: Screen; vis: number; px: number; alpha: number }
+  interface Item { node: KNode; at: Screen; vis: number; px: number; alpha: number; dim: number }
   const items: Item[] = []
+  const visSet = learnVisible.value
   for (const node of MAP.nodes) {
+    if (visSet && !visSet.has(node.id)) continue
     const placed = POS.get(node.id)
     if (!placed) continue
     const at = project(placed.pos)
@@ -231,29 +351,33 @@ function render() {
     const px = Math.min(isBranch ? 13 : 11, Math.max(isBranch ? 3.2 : 0.7, rawPx))
     const vis = isBranch ? 1 : smooth(0.55, 1.9, rawPx)
     if (vis <= 0.01) continue
-    items.push({ node, at, vis, px, alpha: Math.min(1, 0.42 + node.depth * -0.04 + vis * 0.6) })
+    // 学习模式里没点亮的就是「下一步能学的」前沿，压暗，跟已点亮的一眼分开
+    const dim = visSet ? (litIds.value.has(node.id) ? 1 : 0.32) : 1
+    items.push({ node, at, vis, px, dim, alpha: Math.min(1, 0.42 + node.depth * -0.04 + vis * 0.6) * dim })
   }
 
   // 结构线：父 → 子，先从根往外画，淡
   const visible = new Set(items.map((i) => i.node.id))
   g.lineWidth = 1
-  for (const node of MAP.nodes) {
-    if (!node.parentId) continue
-    const a = POS.get(node.id)
-    const b = POS.get(node.parentId)
-    if (!a || !b) continue
-    const pa = projected.get(node.id)
-    const pb = projected.get(node.parentId)
-    if (!pa || !pb || !visible.has(node.id)) continue
-    const childVis = items.find((i) => i.node.id === node.id)?.vis ?? 0
-    if (childVis < 0.12) continue
-    const placed = POS.get(node.id)!
-    const col = colorOf(node, placed)
-    g.strokeStyle = rgb(col, 0.55, 0.1 + childVis * 0.16)
-    g.beginPath()
-    g.moveTo(pb.x, pb.y)
-    g.lineTo(pa.x, pa.y)
-    g.stroke()
+  if (showEdges.value) {
+    for (const node of MAP.nodes) {
+      if (!node.parentId) continue
+      const a = POS.get(node.id)
+      const b = POS.get(node.parentId)
+      if (!a || !b) continue
+      const pa = projected.get(node.id)
+      const pb = projected.get(node.parentId)
+      if (!pa || !pb || !visible.has(node.id)) continue
+      const childVis = items.find((i) => i.node.id === node.id)?.vis ?? 0
+      if (childVis < 0.12) continue
+      const placed = POS.get(node.id)!
+      const col = colorOf(node, placed)
+      g.strokeStyle = rgb(col, 0.55, 0.1 + childVis * 0.16)
+      g.beginPath()
+      g.moveTo(pb.x, pb.y)
+      g.lineTo(pa.x, pa.y)
+      g.stroke()
+    }
   }
 
   // 语义线：曲线，只画两端都看得见的
@@ -265,30 +389,32 @@ function render() {
     practice: [210, 210, 130],
     relate: [170, 170, 220]
   }
-  for (const e of MAP.edges) {
-    if (!visible.has(e.from) || !visible.has(e.to)) continue
-    const a = POS.get(e.from)
-    const b = POS.get(e.to)
-    const pa = projected.get(e.from)
-    const pb = projected.get(e.to)
-    if (!a || !b || !pa || !pb) continue
-    // 缩远时跨枝的长线会横穿整棵树，把结构糊掉；只留就近的关系
-    if (cam.dist > 1500 && Math.hypot(pa.x - pb.x, pa.y - pb.y) > 300) continue
-    const mx = (pa.x + pb.x) / 2
-    const my = (pa.y + pb.y) / 2
-    const dx = pb.x - pa.x
-    const dy = pb.y - pa.y
-    const len = Math.hypot(dx, dy) || 1
-    // 控制点向法线外推，避免和结构线糊在一起
-    const cx = mx - (dy / len) * len * 0.16
-    const cy = my + (dx / len) * len * 0.16
-    const col = EDGE_COLOR[e.type]
-    g.strokeStyle = rgb(col, 1, e.type === 'pitfall' ? 0.3 : 0.17)
-    g.lineWidth = e.type === 'pitfall' ? 1.25 : 1
-    g.beginPath()
-    g.moveTo(pa.x, pa.y)
-    g.quadraticCurveTo(cx, cy, pb.x, pb.y)
-    g.stroke()
+  if (showEdges.value) {
+    for (const e of MAP.edges) {
+      if (!visible.has(e.from) || !visible.has(e.to)) continue
+      const a = POS.get(e.from)
+      const b = POS.get(e.to)
+      const pa = projected.get(e.from)
+      const pb = projected.get(e.to)
+      if (!a || !b || !pa || !pb) continue
+      // 缩远时跨枝的长线会横穿整棵树，把结构糊掉；只留就近的关系
+      if (cam.dist > 1500 && Math.hypot(pa.x - pb.x, pa.y - pb.y) > 300) continue
+      const mx = (pa.x + pb.x) / 2
+      const my = (pa.y + pb.y) / 2
+      const dx = pb.x - pa.x
+      const dy = pb.y - pa.y
+      const len = Math.hypot(dx, dy) || 1
+      // 控制点向法线外推，避免和结构线糊在一起
+      const cx = mx - (dy / len) * len * 0.16
+      const cy = my + (dx / len) * len * 0.16
+      const col = EDGE_COLOR[e.type]
+      g.strokeStyle = rgb(col, 1, e.type === 'pitfall' ? 0.3 : 0.17)
+      g.lineWidth = e.type === 'pitfall' ? 1.25 : 1
+      g.beginPath()
+      g.moveTo(pa.x, pa.y)
+      g.quadraticCurveTo(cx, cy, pb.x, pb.y)
+      g.stroke()
+    }
   }
 
   // 节点：远的先画
@@ -323,6 +449,14 @@ function render() {
     g.beginPath()
     g.arc(at.x, at.y, px, 0, TAU)
     g.fill()
+    // 学习模式：已点亮节点加一圈亮边，和「能学的」暗点区分开
+    if (visSet && litIds.value.has(node.id)) {
+      g.beginPath()
+      g.arc(at.x, at.y, px + 2.2, 0, TAU)
+      g.strokeStyle = rgb(col, 1.35, 0.5)
+      g.lineWidth = 1
+      g.stroke()
+    }
     g.globalAlpha = 1
   }
 
@@ -330,18 +464,23 @@ function render() {
   const labeled = items
     .filter((i) => i.node.depth <= maxLabelDepth && i.vis > 0.35)
     .sort((x, y) => (x.node.depth - y.node.depth) || (y.node.size - x.node.size))
-  for (const it of labeled) drawLabel(it.node, it.at, Math.min(1, it.vis))
+  for (const it of labeled) drawLabel(it.node, it.at, Math.min(1, it.vis * it.dim))
 }
 
 function frame() {
-  // 阻尼：拖动直接写 goal，相机追上去，手感有惯性但不飘
-  cam.yaw += (goal.yaw - cam.yaw) * 0.22
-  cam.pitch += (goal.pitch - cam.pitch) * 0.22
-  cam.dist += (goal.dist - cam.dist) * 0.2
-  cam.panX += (goal.panX - cam.panX) * 0.22
-  cam.panY += (goal.panY - cam.panY) * 0.22
+  // 阻尼：拖动直接写 goal，相机追上去。
+  // 拖拽中把跟随系数调大（贴身跟手），松手回落到较软的系数（惯性收得自然）。
+  const follow = drag ? 0.46 : 0.22
+  cam.yaw += (goal.yaw - cam.yaw) * follow
+  cam.pitch += (goal.pitch - cam.pitch) * follow
+  cam.dist += (goal.dist - cam.dist) * (drag ? 0.4 : 0.2)
+  cam.panX += (goal.panX - cam.panX) * follow
+  cam.panY += (goal.panY - cam.panY) * follow
 
-  if (Math.abs(vYaw) > 1e-5 || Math.abs(vPitch) > 1e-5) {
+  // 惯性只在不拖拽时积分。拖拽期间 goal 由 pointermove 绝对写入，
+  // 这里再推同一个值就会互相覆盖：指针停住相机自己飘，再动一下又被拉回，
+  // 手感就是「拖的时候内容抽搐」。
+  if (!drag && (Math.abs(vYaw) > 1e-5 || Math.abs(vPitch) > 1e-5)) {
     goal.yaw += vYaw
     goal.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, goal.pitch + vPitch))
     vYaw *= 0.93
@@ -432,13 +571,19 @@ function onPointerUp() {
     selectedId.value = pick(downLocal.x, downLocal.y)
     hoverId.value = null
   }
+  // 只是点一下不该带出惯性：手没动，松手后画面却继续转，会被当成抽搐
+  if (!moved) {
+    vYaw = 0
+    vPitch = 0
+  }
   drag = null
 }
 
 function onWheel(e: WheelEvent) {
   e.preventDefault()
-  // 对数缩放：每格固定比例，越近放得越慢，缩到极远也不会一步跳飞
-  const k = Math.exp(-e.deltaY * 0.0015)
+  // 对数缩放：每格固定比例，越近放得越慢，缩到极远也不会一步跳飞。
+  // 方向按滚轮直觉：向下滚 = 拉远（看全局），向上滚 = 推近（看细节）。
+  const k = Math.exp(e.deltaY * 0.0015)
   const next = Math.max(DIST_MIN, Math.min(DIST_MAX, goal.dist * k))
   if (next === goal.dist) return
   // 以光标为锚：光标底下那一点缩放前后保持不动，否则不管点哪都往画面中心漂
@@ -494,6 +639,15 @@ onMounted(() => {
   })
   if (canvas.value?.parentElement) observer.observe(canvas.value.parentElement)
   raf = requestAnimationFrame(frame)
+
+  // 本地手动标记：坏数据不该让整页起不来，解析失败就当没有
+  try {
+    const raw = localStorage.getItem(LIT_KEY)
+    if (raw) manualLit.value = new Set<string>(JSON.parse(raw))
+  } catch {
+    /* ignore */
+  }
+  loadLit()
 })
 
 onBeforeUnmount(() => {
@@ -518,10 +672,20 @@ onBeforeUnmount(() => {
       />
       <div v-if="hint" class="ax-hint">{{ hint }}</div>
 
+      <div v-if="mode === 'learn' && !litLoading && litCount === 0" class="ax-coach">
+        还没有点亮的知识点。做题答对，对应节点会自己亮起来；想先看内容，点任意节点就行。
+      </div>
+
       <div class="ax-tools">
+        <div class="ax-seg">
+          <button :class="{ on: mode === 'all' }" @click="mode = 'all'">全览</button>
+          <button :class="{ on: mode === 'learn' }" @click="mode = 'learn'">学习</button>
+        </div>
         <button class="ax-btn" @click="reset">复位</button>
         <button class="ax-btn" :class="{ on: showLabels }" @click="showLabels = !showLabels">标签</button>
-        <span class="ax-scale">{{ MAP.nodes.length }} 节点 · {{ MAP.edges.length }} 关系</span>
+        <button class="ax-btn" :class="{ on: showEdges }" @click="showEdges = !showEdges">连线</button>
+        <span v-if="mode === 'learn'" class="ax-scale">已点亮 {{ litCount }} / {{ MAP.nodes.length }}</span>
+        <span v-else class="ax-scale">{{ MAP.nodes.length }} 节点 · {{ MAP.edges.length }} 关系</span>
       </div>
 
       <div class="ax-legend">
@@ -538,10 +702,24 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <div class="ax-cd-path">{{ selectedPath.join(' / ') }}</div>
+        <div class="ax-cd-lit">
+          <i class="ax-dot" :class="{ on: isLit(selected.id) }" />
+          <span>{{ fromBank ? '题库判定已点亮' : isLit(selected.id) ? '已点亮（自己标记）' : '未点亮' }}</span>
+          <button v-if="!fromBank" class="ax-cd-mini" @click="toggleManual(selected.name)">
+            {{ manualLit.has(selected.name) ? '取消标记' : '标记已学' }}
+          </button>
+        </div>
         <p v-if="selected.desc" class="ax-cd-desc">{{ selected.desc }}</p>
+        <div v-if="selectedNote" class="ax-cd-note">{{ selectedNote }}</div>
+        <div v-else class="ax-cd-note ax-cd-note--empty">这一条还没有正文：先看上面的说明，或者直接去练这一支。</div>
         <div class="ax-cd-meta">
           <span>{{ selectedKids }} 个下级</span>
           <span>{{ selected.size }} 个节点在此枝下</span>
+        </div>
+        <div class="ax-cd-actions">
+          <button class="ax-cd-practice" @click="practiceNode">
+            {{ selectedBankId ? '练这个考点' : '去练习' }}
+          </button>
         </div>
         <div v-if="childNames.length" class="ax-cd-kids">
           <a v-for="c in childNames" :key="c.id" @click="focusNode(c.id)">{{ c.name }}</a>
@@ -568,6 +746,14 @@ onBeforeUnmount(() => {
   padding: 6px 10px; border-radius: 8px; pointer-events: none;
 }
 
+.ax-coach {
+  position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%);
+  max-width: 540px; text-align: center; font-size: 11.5px; line-height: 1.62;
+  color: #99a9c4; background: rgba(8, 12, 24, 0.74);
+  border: 1px solid rgba(122, 162, 255, 0.14); border-radius: 9px;
+  padding: 8px 14px; pointer-events: none;
+}
+
 .ax-tools {
   position: absolute; right: 12px; top: 10px; display: flex; align-items: center; gap: 6px;
   font-size: 11px; color: #8ea0bd;
@@ -581,6 +767,39 @@ onBeforeUnmount(() => {
 .ax-btn.on { color: #dfe8f7; border-color: rgba(122, 162, 255, 0.42) }
 .ax-scale { opacity: 0.55; margin-left: 4px }
 
+.ax-seg {
+  display: inline-flex; border-radius: 7px; overflow: hidden;
+  border: 1px solid rgba(122, 162, 255, 0.16);
+}
+.ax-seg button {
+  padding: 4px 10px; background: rgba(16, 22, 38, 0.86); border: 0;
+  color: #9fb0cc; font-size: 11px; cursor: pointer;
+}
+.ax-seg button.on { background: rgba(122, 162, 255, 0.24); color: #e2ecfb }
+
+.ax-cd-lit {
+  display: flex; align-items: center; gap: 5px; margin-top: 6px;
+  font-size: 10.5px; color: #8fa0bd;
+}
+.ax-dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(140, 160, 190, 0.3); display: block }
+.ax-dot.on { background: #7fd6ff; box-shadow: 0 0 6px rgba(127, 214, 255, 0.7) }
+.ax-cd-mini {
+  margin-left: auto; font-size: 10px; padding: 1px 7px; border-radius: 5px; cursor: pointer;
+  background: rgba(122, 162, 255, 0.1); border: 1px solid rgba(122, 162, 255, 0.18); color: #a9bcd9;
+}
+.ax-cd-mini:hover { background: rgba(122, 162, 255, 0.2); color: #d5e2f7 }
+.ax-cd-note {
+  margin-top: 8px; font-size: 11.5px; line-height: 1.68; color: #c3d0e4;
+  max-height: 34vh; overflow-y: auto; padding-right: 2px;
+}
+.ax-cd-note--empty { color: #7d8ba6 }
+.ax-cd-actions { display: flex; gap: 6px; margin-top: 9px }
+.ax-cd-practice {
+  padding: 5px 11px; border-radius: 7px; cursor: pointer; font-size: 11px;
+  color: #0b1020; background: #8fb8f5; border: 0; font-weight: 600;
+}
+.ax-cd-practice:hover { background: #a6c9fb }
+
 .ax-legend {
   position: absolute; left: 14px; top: 12px; max-width: 40%;
   display: flex; flex-wrap: wrap; gap: 4px 10px;
@@ -590,8 +809,9 @@ onBeforeUnmount(() => {
 .ax-br i { width: 6px; height: 6px; border-radius: 50%; display: block }
 
 .ax-card {
-  position: absolute; right: 12px; top: 44px; width: 274px;
-  background: rgba(11, 16, 30, 0.92); border: 1px solid rgba(122, 162, 255, 0.18);
+  position: absolute; right: 12px; top: 44px; width: 336px;
+  max-height: calc(100% - 58px); overflow-y: auto;
+  background: rgba(11, 16, 30, 0.94); border: 1px solid rgba(122, 162, 255, 0.18);
   border-radius: 11px; padding: 11px 12px 10px; backdrop-filter: blur(8px);
 }
 .ax-cd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px }
