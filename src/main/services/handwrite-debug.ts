@@ -189,7 +189,13 @@ function mapLine(s: Sess, line0: number): { file: 'user' | 'driver'; line: numbe
   return { file: 'user', line: 1 }
 }
 
-function buildScript(code: string, driver: string): string {
+/**
+ * 把「用户代码 + 场景脚本」拼成一条 sourceURL 脚本。
+ *
+ * 导出是为了让「真实浏览器运行」（handwrite-run-browser.ts）和单步调试共用同一份
+ * 拼装规则——两边的行号映射必须一模一样，否则同一个错误在两个入口会标到不同行。
+ */
+export function buildScript(code: string, driver: string): string {
   const body = String(code ?? '').replace(/\s+$/, '')
   const drv = String(driver ?? '').replace(/\s+$/, '')
   const inner = [`; window.__forgeEntry = 1`, body].filter((x) => x).join('\n')
@@ -210,11 +216,32 @@ function userLineCount(code: string): number {
  * 2) 场景脚本会用 check/same/ok，调试时也照常定义，否则一进来就是
  *    "check is not defined"，人会以为是自己的代码坏了。
  */
-function preamble(): string {
+export function preamble(opts: { collect?: boolean } = {}): string {
+  const collect = opts.collect === true
   return `(function(){
   if (window.__forgeInstalled) return 'ok'
   window.__forgeInstalled = true
   window.__forgeDone = false
+  window.__forgeCases = []
+  window.__forgeWaits = []
+  /** 收集态才有用：真实浏览器运行靠它把 console 输出带回去，单步调试读 CDP 事件 */
+  window.__forgeLogs = []
+  function errText(e) {
+    try { return String((e && e.message) || e) } catch (err) { return '抛了一个错' }
+  }
+  function lineOf(e) {
+    var st = String((e && e.stack) || '')
+    var at = st.indexOf('${RUN_URL}:') // 行号前缀，避免正则转义层数出错
+    if (at < 0) return 0
+    var rest = st.slice(at + '${RUN_URL}:'.length)
+    var m = /^[0-9]+/.exec(rest)
+    return m ? Number(m[0]) : 0
+  }
+  window.__forgeSettle = function () { return Promise.allSettled(window.__forgeWaits) }
+  window.onerror = function (msg) {
+    window.__forgeCrashed = { message: String(msg) }
+    return false
+  }
   var n = {
     log: console.log.bind(console), info: console.info.bind(console),
     warn: console.warn.bind(console), error: console.error.bind(console),
@@ -238,12 +265,40 @@ function preamble(): string {
   function wrap(level) { return function () {
     var parts = []
     for (var i = 0; i < arguments.length; i++) parts.push(fmt(arguments[i]))
-    n[level](parts.join(' '))
+    var text = parts.join(' ')
+    if (window.__forgeLogs.length < 200) window.__forgeLogs.push({ level: level, text: text })
+    n[level](text)
   } }
   console.log = wrap('log'); console.info = wrap('info'); console.warn = wrap('warn')
   console.error = wrap('error'); console.debug = wrap('debug')
   console.table = wrap('log'); console.dir = wrap('log')
-  window.check = function (name, fn) { return fn() }
+  if (${collect ? 'true' : 'false'}) {
+    /**
+     * 收集态：和 project-core 的 check 语义一致——抛错即该用例失败，后续用例继续。
+     * 与内核不同的是这里的断言就在用户真实浏览器里跑，所以 document / window 直接可用。
+     */
+    window.check = function (name, fn) {
+      var c = { name: String(name), ok: false, message: '', rawLine: 0 }
+      window.__forgeCases.push(c)
+      try {
+        var ret = fn()
+        if (ret && typeof ret.then === 'function') {
+          window.__forgeWaits.push(ret.then(
+            function () { c.ok = true },
+            function (e) { c.ok = false; c.message = errText(e); c.rawLine = lineOf(e) }
+          ))
+        } else {
+          c.ok = true
+        }
+      } catch (e) {
+        c.ok = false
+        c.message = errText(e)
+        c.rawLine = lineOf(e)
+      }
+    }
+  } else {
+    window.check = function (name, fn) { return fn() }
+  }
   window.ok = function (c, msg) { if (!c) throw new Error(msg || '期望为真') }
   window.same = function (a, b, msg) {
     if (JSON.stringify(a) !== JSON.stringify(b)) {

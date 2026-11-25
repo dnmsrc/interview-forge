@@ -16,6 +16,7 @@ import { handwriteCoachProfile } from './handwrite'
 import { coachAnswer, entryNames, reasoningNeedsZh, translateReasoning } from '../ai/coach'
 import { chat } from '../ai/gateway'
 import { runLevel } from '../../shared/project-core.mjs'
+import { runInBrowser } from './handwrite-run-browser'
 import type {
   ArchifyResult, CoachAskResult, CoachDeltaEvent, CoachMsg, CoachProfile, CoachRun, CoachRunAdaptive, CoachSession, CoachState
 } from '../../shared/api'
@@ -259,7 +260,26 @@ const HOST_GLOBALS = new Set([
   'Image', 'FileReader', 'Blob', 'URL', 'AbortController', 'fetch'
 ])
 
-function normalizeError(raw: any, profile: CoachProfile, codeLines: number) {
+function missingHostGlobal(r: any): string | null {
+  const pick = (msg: unknown): string | null => {
+    const m = /^(.+?) is not defined$/.exec(String(msg ?? ''))
+    if (!m) return null
+    const ref = m[1].trim()
+    return HOST_GLOBALS.has(ref) ? ref : null
+  }
+  // 形态一：顶层就崩了，错误直接落在 r.error 上
+  const fromError = pick(r?.error?.message)
+  if (fromError) return fromError
+  // 形态二：崩溃发生在 check() 里，被内核收成了一条失败用例
+  for (const c of Array.isArray(r?.cases) ? r.cases : []) {
+    if (c?.ok) continue
+    const ref = pick(c?.message)
+    if (ref) return ref
+  }
+  return null
+}
+
+function normalizeError(raw: any, profile: CoachProfile, codeLines: number, env: 'vm' | 'browser' = 'vm') {
   const name = String(raw?.name ?? '')
   const message = String(raw?.message ?? raw)
   const line = Number.isFinite(raw?.line) ? Number(raw.line) : undefined
@@ -287,12 +307,20 @@ function normalizeError(raw: any, profile: CoachProfile, codeLines: number) {
     } else if (HOST_GLOBALS.has(ref)) {
       // 浏览器 API：沙箱只有纯 JS 的 vm，没有 DOM。这条要盖掉内核的泛化诊断——
       // 那句 fix 是「先声明一下（const DOMParser = …）」，照做只会得到更多错误。
-      err.diag = {
-        source: 'code', kind: 'runtime',
-        title: `运行环境里没有 ${ref}——它只有纯 JS，没有浏览器 API`,
-        reason: `这行用到的是浏览器的 ${ref}，跑代码的沙箱里没有 DOM，所以走到这里就断了。跟你的写法对不对无关。`,
-        fix: `不依赖 ${ref} 的纯逻辑可以照常跑；要连 DOM 一起验，就在「运行脚本」里自己桩一个最小的 ${ref}（比如 const ${ref} = { parseFromString: () => ({ body: { innerHTML: '<div>a</div>' } }) }），再接着断言。`
-      }
+      // 到了 browser 通道还报缺，说明是真浏览器里也没有这个名字（多半是拼错了）。
+      err.diag = env === 'browser'
+        ? {
+            source: 'code', kind: 'runtime',
+            title: `真实浏览器里也没有 ${ref} 这个东西`,
+            reason: `这段已经放进 Chromium 里跑了，${ref} 仍然不存在——通常是名字拼错了，或者它属于某个库/第三方脚本而不是浏览器内置。`,
+            fix: `对照 MDN 核一下 ${ref} 的拼写；如果它来自某个依赖，就把它定义成普通对象再跑。`
+          }
+        : {
+            source: 'code', kind: 'runtime',
+            title: `运行环境里没有 ${ref}——它只有纯 JS，没有浏览器 API`,
+            reason: `这行用到的是浏览器的 ${ref}，跑代码的沙箱里没有 DOM，所以走到这里就断了。跟你的写法对不对无关。`,
+            fix: `不依赖 ${ref} 的纯逻辑可以照常跑；要连 DOM 一起验，就在「运行脚本」里自己桩一个最小的 ${ref}（比如 const ${ref} = { parseFromString: () => ({ body: { innerHTML: '<div>a</div>' } }) }），再接着断言。`
+          }
     } else if (!err.diag) {
       err.diag = {
         source: 'code', kind: 'runtime',
@@ -388,7 +416,21 @@ async function execScenario(profile: CoachProfile, code: string, driver: string)
   const src = String(code ?? '')
   const drv = wrapDriver(driver)
   const codeLines = src.split('\n').length
-  const r: any = await runLevel(src, drv, { timeoutMs: SCENARIO_TIMEOUT_MS })
+  let r: any = await runLevel(src, drv, { timeoutMs: SCENARIO_TIMEOUT_MS })
+  /**
+   * 纯 vm 里没有 DOM，但他写的代码（以及他自己写的运行脚本）里出现 document / window
+   * 太正常了。这不是「他写错了」，也不是「该去手写一个 document 桩」——
+   * 换个真浏览器跑一遍就对了。所以这里自动切到真实 Chromium 重跑一次，
+   * 结果结构与上面完全一样，界面只需要说明一句它换过环境。
+   */
+  let env: CoachRun['env'] = 'vm'
+  let envNote: string | undefined
+  const miss = missingHostGlobal(r)
+  if (miss) {
+    env = 'browser'
+    envNote = `这段用到 ${miss}，已切到真实浏览器环境里跑（有 DOM / window）`
+    r = await runInBrowser(src, drv, { timeoutMs: SCENARIO_TIMEOUT_MS + 3000 })
+  }
   /**
    * 用例里的行号只认用户代码范围内的。
    * 场景脚本的帧也长在 level-tests.js 里，内核会把「场景第 3 行」当成行号带出来，
@@ -400,7 +442,7 @@ async function execScenario(profile: CoachProfile, code: string, driver: string)
     message: c?.message ? String(c.message) : undefined,
     line: Number.isFinite(c?.line) && Number(c.line) >= 1 && Number(c.line) <= codeLines ? Number(c.line) : undefined
   }))
-  let error = r.error ? normalizeError(r.error, profile, codeLines) : null
+  let error = r.error ? normalizeError(r.error, profile, codeLines, env) : null
   /**
    * 场景过时检测（用例层）：check() 会把场景里抛的 ReferenceError 吞成一条失败用例，
    * 错误走不到 normalizeError——所以「场景调的名字他代码里已经没有」只能在这里认。
@@ -445,7 +487,9 @@ async function execScenario(profile: CoachProfile, code: string, driver: string)
     cases,
     logs: Array.isArray(r.logs) ? r.logs : [],
     error,
-    ms: Number(r.ms ?? 0)
+    ms: Number(r.ms ?? 0),
+    env,
+    envNote
   }
 }
 

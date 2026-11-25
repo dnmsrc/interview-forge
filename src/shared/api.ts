@@ -265,6 +265,17 @@ export interface CoachRun {
    * 界面据此说明「没有断言，想验证就自己写一段或让 bot 出场景」，而不是当失败处理。
    */
   bare?: boolean
+  /**
+   * 这次跑在哪个环境里：
+   * - vm（默认）：纯 JS 沙箱，快、有硬超时，但没有 DOM；
+   * - browser：代码用到 document/window 这类浏览器全局时，自动切到真实 Chromium 隐藏窗口重跑。
+   *
+   * 两条通道的执行语义一致（同一个 check/same/ok、同一套行号映射），界面只需要在
+   * browser 时说明一句「已切到真实浏览器」，别让人以为结果凭空变了。
+   */
+  env?: 'vm' | 'browser'
+  /** 切换环境的原因，给界面直接显示（例如「这段用到 document」） */
+  envNote?: string
 }
 
 /**

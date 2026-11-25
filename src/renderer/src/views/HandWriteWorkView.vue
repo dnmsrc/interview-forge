@@ -791,6 +791,8 @@ async function doRun(script: string) {
     driver.value = r.driver || script
     if (scriptOpen.value) scriptDraft.value = driver.value
     if (r.adapted) toast.info(r.adaptNote || '场景跟你的代码对不上，已按你现在的写法重出一段')
+    // 换过执行环境要说一声：结果不变但语义变了（真浏览器 vs 纯 JS 沙箱）
+    if (r.env === 'browser') toast.info(r.envNote || '这段用到浏览器 API，已切到真实浏览器环境里跑')
     // 有断言结果的轮次默认看「场景」，只有输出时看「输出」——别让人多点一次
     tab.value = r.cases.length ? 'cases' : 'out'
     if (!r.adapted) {
