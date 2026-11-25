@@ -1,976 +1,619 @@
 <script setup lang="ts">
 /**
- * 知识星海（Atlas）· 三维考点星海
+ * 知识星海 · Vue 知识树
  * ----------------------------------------------------------------------------
- * 与 `/graph`（闯关目录 + 关系聚焦）并列的新入口，不替换它：老图谱按「学什么、下一关是谁」
- * 组织，回答的是线性推进；这一页回答的是「我这张知识地图长什么样」——450 个考点铺成一个
- * 可以转起来看的星海。
+ * 一棵树，而不是一盘点：主干是 Vue，八条主枝（模板/响应式/组件/组合式/生命周期/
+ * 路由状态/工程化/底层原理），每条枝继续分叉到具体 API 和踩过的坑。
  *
- * 设计参考 github.com/asdfd3/3d-memory-sea（MIT）的三条取舍：
- *   1. 纯 Canvas 2D + 手写透视投影，不引 WebGL / 图库。450 点 + 1263 条语义边远没到需要
- *      3D 引擎的量级，瓶颈是投影与逐点绘制，不是光影。
- *   2. 位置不是随机的：簇先定球面上的方向，成员再在各自球壳里散开。这里把「簇」换成真实
- *      层级——板块 → 模块 → 章节 → 考点，四级同心球壳，于是星团形状本身就是知识结构。
- *   3. 颜色编码一个维度、大小编码另一个：颜色 = 板块（5 色，决定归属），半径 = 层级与权重，
- *      亮度与光环 = 掌握四态。掌握态不拿来当主色，因为 450 个点里 423 个还没碰过，
- *      全按掌握着色就是一片灰。
- *
- * 第一版只做基础：旋转/缩放/平移、悬停、点选、详情卡、板块过滤、复位、标签开关。
- * 刻意没做的（等验证过再加）：布局缓存、检索高亮、路径动画、节点拖拽、时间轴复盘。
+ * 三条实现取舍：
+ *   1. 位置由布局算，不由数据里的顺序拍脑袋。径向树：子节点在父方向的锥内分叉，
+ *      步长随深度衰减，所以主干近、叶子在梢，同一根枝的节点天然挨在一起。
+ *   2. 缩放跨三个数量级（dist 120 ~ 26000），没有任何硬上限。可见性按「节点在屏幕
+ *      上还剩几个像素」连续淡入淡出，所以缩小是自然的总结，放大是自然的展开。
+ *   3. 标签按层级给：缩到最远只留八条主枝名，越近逐层展开，叶子名最后出现。
+ *      标签做矩形避让，宁可少画也不叠。
  */
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef } from 'vue'
-import { useRouter } from 'vue-router'
-import type { GraphNode } from '@shared/types'
-import { RELATION_META, type RelationType } from '@shared/relations'
-import { ipc } from '../lib/ipc'
-import { DOMAIN_LABEL } from '../lib/ui'
-import KnowledgeDrawer from '../components/KnowledgeDrawer.vue'
-
-/* ---------------------------------- 常量 ---------------------------------- */
-
-/** 固定顺序：布局必须与数据到达顺序无关，否则每次打开星团都会转到不同角度 */
-const DOMAIN_ORDER = ['fe', 'be', 'cs', 'ai', 'eng'] as const
-const DOMAIN_RGB: Record<string, [number, number, number]> = {
-  fe: [110, 168, 255],   // 蓝
-  be: [79, 214, 196],    // 青
-  cs: [169, 140, 255],   // 紫
-  ai: [255, 159, 90],    // 橙
-  eng: [255, 209, 102]   // 金
-}
-const GOLDEN = 2.399963229728653
-const FOCAL = 1050
-const CAM0 = { yaw: 0.52, pitch: -0.42, dist: 1580, panX: 0, panY: 88 }
-/** 四级同心球壳半径：第 N 层子节点围绕父节点张开的最远距离 */
-const SHELL: Record<number, number> = { 2: 150, 3: 45, 4: 20 }
-/** 五个板块在赤道圈上的半径，配合 y 轴微差形成倾斜星系盘 */
-const DOMAIN_RING = 540
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { parseKnowledge, type KEdge, type KNode } from '../atlas/vueMap'
+import { VUE_MAP_SRC } from '../atlas/vueMap.data'
+import { layoutTree, type Placed, type Vec3 } from '../atlas/layout'
 
 /* ---------------------------------- 数据 ---------------------------------- */
 
-interface Star {
-  id: string
-  parentId: string | null
-  title: string
-  domain: string
-  level: number
-  mastery: number
-  qTotal: number
-  qDone: number
-  weight: number
-  summary: string | null
-  x: number
-  y: number
-  z: number
-  phase: number
-  rgb: [number, number, number]
-  /** 世界坐标下的核心半径（投影前），越大越重 */
-  core: number
+const MAP = parseKnowledge(VUE_MAP_SRC)
+const POS = layoutTree(MAP.nodes)
+const BY_ID = new Map(MAP.nodes.map((n) => [n.id, n]))
+const PARENT = new Map<string, KNode>()
+for (const n of MAP.nodes) {
+  if (n.parentId) {
+    const p = BY_ID.get(n.parentId)
+    if (p) PARENT.set(n.id, p)
+  }
 }
 
-interface Edge {
-  a: string
-  b: string
-  type: RelationType
-  rgb: [number, number, number]
-  alpha: number
-}
+/** 主干 + 八条主枝的配色；根用近白色 */
+const BRANCH_RGB: [number, number, number][] = [
+  [110, 168, 255], [79, 214, 196], [169, 140, 255], [255, 159, 90],
+  [255, 209, 102], [126, 231, 135], [247, 120, 186], [154, 167, 199]
+]
+const ROOT_RGB: [number, number, number] = [232, 238, 249]
 
-/** 屏幕矩形，用于标签避让 */
-interface Rect { x1: number; y1: number; x2: number; y2: number }
+const TAU = Math.PI * 2
+const FOCAL = 1050
+const DIST_MIN = 200
+const DIST_MAX = 4600
+const PITCH_LIMIT = 1.552
+
+const cam = { yaw: 0.62, pitch: -0.34, dist: 2300, panX: 0, panY: 28 }
+const goal = { ...cam }
+let vYaw = 0
+let vPitch = 0
 
 /* ---------------------------------- 状态 ---------------------------------- */
 
-const router = useRouter()
-const root = ref<HTMLElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
-const loading = ref(true)
-const failed = ref('')
-const ready = ref(false)
-
-const counts = ref({ nodes: 0, edges: 0, lit: 0, learning: 0, stale: 0, fresh: 0 })
-
-/** 非响应式渲染数据：每帧都要遍历，套上 Proxy 只会白白多一层拦截 */
-let stars: Star[] = []
-let edges: Edge[] = []
-let structLinks: { a: Star; b: Star }[] = []
-let byId = new Map<string, Star>()
-let cam = { ...CAM0 }
-
-const selected = shallowRef<Star | null>(null)
-const visible = ref<Set<string>>(new Set(DOMAIN_ORDER))
+const hoverId = ref<string | null>(null)
+const selectedId = ref<string | null>(null)
 const showLabels = ref(true)
-const drawerOpen = ref(false)
-const drawerNode = ref<string | null>(null)
-
-const legend = computed(() =>
-  DOMAIN_ORDER.map((d) => ({ id: d, label: DOMAIN_LABEL[d] ?? d, rgb: DOMAIN_RGB[d] }))
-)
-
-/* ------------------------------- 画布与相机 ------------------------------- */
+const hint = ref('')
 
 let ctx: CanvasRenderingContext2D | null = null
+let cssW = 800
+let cssH = 600
 let dpr = 1
-let cssW = 0
-let cssH = 0
 let raf = 0
-let running = false
-let resizeObs: ResizeObserver | null = null
-/** 上一帧的屏幕坐标，命中测试与 hover 都用它，避免重复投影 */
-let screen = new Map<string, { x: number; y: number; f: number; depth: number }>()
-/** 预渲染的光晕贴图：径向渐变逐帧建会拖慢 450 个点的绘制 */
-let glowSprites = new Map<string, HTMLCanvasElement>()
 
-function hash(str: string) {
-  let h = 2166136261
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i)
-    h = Math.imul(h, 16777619) >>> 0
-  }
-  return h >>> 0
-}
-const rand = (str: string) => (hash(str) % 100000) / 100000
+interface Screen { x: number; y: number; f: number; s: number }
+const projected = new Map<string, Screen>()
 
-function resize() {
-  const el = canvas.value
-  if (!el || !root.value) return
-  cssW = root.value.clientWidth
-  cssH = root.value.clientHeight
-  dpr = Math.min(2, window.devicePixelRatio || 1)
-  el.width = Math.floor(cssW * dpr)
-  el.height = Math.floor(cssH * dpr)
-  el.style.width = `${cssW}px`
-  el.style.height = `${cssH}px`
-  ctx?.setTransform(dpr, 0, 0, dpr, 0, 0)
-}
-
-function sprite(rgb: [number, number, number]) {
-  const key = rgb.join(',')
-  const hit = glowSprites.get(key)
-  if (hit) return hit
-  const size = 64
-  const c = document.createElement('canvas')
-  c.width = size
-  c.height = size
-  const g = c.getContext('2d')!
-  const grd = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2)
-  const [r, gg, b] = rgb
-  grd.addColorStop(0, `rgba(${r},${gg},${b},1)`)
-  grd.addColorStop(0.18, `rgba(${r},${gg},${b},0.62)`)
-  grd.addColorStop(0.42, `rgba(${r},${gg},${b},0.20)`)
-  grd.addColorStop(1, `rgba(${r},${gg},${b},0)`)
-  g.fillStyle = grd
-  g.fillRect(0, 0, size, size)
-  glowSprites.set(key, c)
-  return c
-}
-
-/* ---------------------------------- 布局 ---------------------------------- */
-
-/** 斐波那契球面：n 个点在一个球壳上尽量均匀地铺开 */
-function shellDirs(n: number, r: number, seed: string) {
-  const out: { x: number; y: number; z: number }[] = []
-  for (let i = 0; i < n; i++) {
-    if (n === 1) {
-      // 单子节点落在固定方向上：居中会和父点重合，看上去像一个点
-      const a = rand(seed + 'a') * Math.PI * 2
-      out.push({ x: Math.cos(a) * r * 0.7, y: r * 0.35, z: Math.sin(a) * r * 0.7 })
-      continue
-    }
-    const y = 1 - (i / (n - 1)) * 2
-    const ring = Math.sqrt(Math.max(0, 1 - y * y))
-    const phi = i * GOLDEN + rand(seed + i) * 0.5
-    // 压扁 y：球壳变成略扁的椭球，从默认俯角看层次更清楚
-    out.push({ x: Math.cos(phi) * ring * r, y: y * r * 0.86, z: Math.sin(phi) * ring * r })
+const selected = computed<KNode | null>(() => (selectedId.value ? BY_ID.get(selectedId.value) ?? null : null))
+const selectedPath = computed(() => {
+  const out: string[] = []
+  let cur = selected.value
+  while (cur) {
+    out.unshift(cur.name)
+    cur = PARENT.get(cur.id) ?? null
   }
   return out
+})
+const selectedKids = computed(() => {
+  const id = selectedId.value
+  return id ? MAP.nodes.filter((n) => n.parentId === id).length : 0
+})
+const childNames = computed(() => {
+  const id = selectedId.value
+  if (!id) return []
+  return MAP.nodes.filter((n) => n.parentId === id).slice(0, 9)
+})
+
+/** 八条主枝的名字，顺序与 BRANCH_RGB 一一对应 */
+const BRANCH_NAMES = MAP.nodes.filter((n) => n.depth === 1).map((n) => n.name)
+const branchName = (i: number) => BRANCH_NAMES[i] ?? ''
+
+/** 把一个点拉到画面中心并凑近；双击和详情卡里的下级都走这里 */
+function focusNode(id: string) {
+  const placed = POS.get(id)
+  if (!placed) return
+  const at = project(placed.pos)
+  if (!at) return
+  const node = BY_ID.get(id)
+  goal.panX -= (at.x - cssW / 2) / at.f
+  goal.panY -= (at.y - cssH / 2) / at.f
+  const depth = node?.depth ?? 2
+  goal.dist = Math.max(DIST_MIN, 900 * Math.max(0.16, 0.5 - depth * 0.06))
+  selectedId.value = id
 }
 
-function buildLayout(list: Star[]) {
-  const kids = new Map<string, Star[]>()
-  for (const s of list) {
-    if (!s.parentId) continue
-    const arr = kids.get(s.parentId) ?? []
-    arr.push(s)
-    kids.set(s.parentId, arr)
-  }
+/* -------------------------------- 投影与尺寸 ------------------------------- */
 
-  const centers = new Map<string, { x: number; y: number; z: number }>()
-  DOMAIN_ORDER.forEach((d, i) => {
-    const a = (i / DOMAIN_ORDER.length) * Math.PI * 2 + 0.55
-    centers.set(d, {
-      x: Math.cos(a) * DOMAIN_RING,
-      y: Math.sin(a * 2) * DOMAIN_RING * 0.11,
-      z: Math.sin(a) * DOMAIN_RING
-    })
-  })
-
-  const place = (parent: Star, depth: number) => {
-    const children = kids.get(parent.id)
-    if (!children?.length) return
-    const r = SHELL[depth + 1] ?? 18
-    // 子节点数量对球壳做一点补偿：5 个子节点需要的壳比 2 个更大，否则挤成一坨
-    const scaled = r * Math.max(0.72, Math.min(1.5, Math.sqrt(children.length / 4)))
-    const dirs = shellDirs(children.length, scaled, parent.id)
-    children.forEach((c, i) => {
-      c.x = parent.x + dirs[i].x
-      c.y = parent.y + dirs[i].y
-      c.z = parent.z + dirs[i].z
-      place(c, depth + 1)
-    })
-  }
-
-  for (const s of list) {
-    if (s.parentId) continue
-    const c = centers.get(s.domain) ?? { x: 0, y: 0, z: 0 }
-    s.x = c.x
-    s.y = c.y
-    s.z = c.z
-    place(s, 1)
+/** 世界坐标 → 屏幕；返回 null 表示在相机背后 */
+function project(p: Vec3): Screen | null {
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw)
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch)
+  const x1 = p.x * cy - p.z * sy
+  const z1 = p.x * sy + p.z * cy
+  const y1 = p.y * cp - z1 * sp
+  const z2 = p.y * sp + z1 * cp
+  const depth = cam.dist + z2
+  if (depth < 14) return null
+  const f = FOCAL / depth
+  return {
+    x: cssW / 2 + (cam.panX + x1) * f,
+    y: cssH / 2 + (cam.panY + y1) * f,
+    f,
+    s: f
   }
 }
 
-/* -------------------------------- 数据装配 -------------------------------- */
+const rgb = (c: [number, number, number], k = 1, a = 1) =>
+  `rgba(${Math.round(c[0] * k)},${Math.round(c[1] * k)},${Math.round(c[2] * k)},${a})`
 
-const CORE_BY_LEVEL: Record<number, number> = { 1: 4.6, 2: 3.0, 3: 1.9, 4: 1.3 }
-
-function toStars(roots: GraphNode[]): Star[] {
-  const out: Star[] = []
-  const walk = (n: GraphNode) => {
-    const mastery = Number(n.masteryLevel ?? n.mastery_level ?? 0)
-    const weight = Number(n.weight ?? 1)
-    out.push({
-      id: n.id,
-      parentId: n.parent ?? null,
-      title: n.title,
-      domain: n.domain,
-      level: n.level,
-      mastery,
-      qTotal: n.qTotal ?? 0,
-      qDone: n.qDone ?? 0,
-      weight,
-      summary: n.summary ?? null,
-      x: 0,
-      y: 0,
-      z: 0,
-      phase: rand(n.id) * Math.PI * 2,
-      rgb: DOMAIN_RGB[n.domain] ?? [170, 185, 210],
-      core: (CORE_BY_LEVEL[n.level] ?? 1.2) * (1 + Math.min(0.5, (weight - 1) * 0.12))
-    })
-    for (const c of n.children ?? []) walk(c)
-  }
-  for (const r of roots) walk(r)
-  return out
+function colorOf(node: KNode, placed: Placed): [number, number, number] {
+  if (placed.branch < 0) return ROOT_RGB
+  return BRANCH_RGB[placed.branch % BRANCH_RGB.length]
 }
 
-/** 语义边的视觉权重：进阶/依存是学习主链，要看得见；relate 有 800 多条，只能当雾 */
-const EDGE_ALPHA: Record<RelationType, number> = {
-  advance: 0.15, depend: 0.13, apply: 0.10, evolve: 0.09,
-  parallel: 0.07, contrast: 0.075, analogy: 0.06, verify: 0.07, relate: 0.038
+/** 屏幕像素半径 → 可见度（连续，避免硬切换） */
+const smooth = (a: number, b: number, x: number) => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
 }
 
-const hexRgb = (hex: string): [number, number, number] => {
-  const v = hex.replace('#', '')
-  return [parseInt(v.slice(0, 2), 16), parseInt(v.slice(2, 4), 16), parseInt(v.slice(4, 6), 16)]
-}
-
-async function load() {
-  loading.value = true
-  failed.value = ''
-  try {
-    // tree 会先重算一次四态（到期未复习要当场变生疏），首次打开可能几百毫秒
-    const [roots, es] = await Promise.all([ipc.graph.tree(), ipc.graph.edges()])
-    stars = toStars(roots)
-    byId = new Map(stars.map((s) => [s.id, s]))
-    buildLayout(stars)
-
-    edges = []
-    for (const e of es) {
-      const a = byId.get(e.from)
-      const b = byId.get(e.to)
-      if (!a || !b) continue
-      const meta = RELATION_META[e.type]
-      edges.push({
-        a: e.from, b: e.to, type: e.type,
-        rgb: hexRgb(meta?.hex.dark ?? '#8b949e'),
-        alpha: EDGE_ALPHA[e.type] ?? 0.05
-      })
-    }
-    structLinks = []
-    for (const s of stars) {
-      const p = s.parentId ? byId.get(s.parentId) : null
-      if (p) structLinks.push({ a: p, b: s })
-    }
-
-    const c = { nodes: stars.length, edges: edges.length + structLinks.length, lit: 0, learning: 0, stale: 0, fresh: 0 }
-    for (const s of stars) {
-      if (s.mastery === 2) c.lit++
-      else if (s.mastery === 1) c.learning++
-      else if (s.mastery === 3) c.stale++
-      else c.fresh++
-    }
-    counts.value = c
-    ready.value = true
-    // 仅开发环境暴露：QA 要精确点到某个考点，靠猜坐标不可靠。生产构建里这段会被 Vite 剔除。
-    if (import.meta.env.DEV) {
-      ;(window as any).__atlas = {
-        stars: () => stars.map((s) => ({ id: s.id, title: s.title, domain: s.domain, level: s.level, mastery: s.mastery })),
-        screen: () => Object.fromEntries(screen),
-        cam: () => ({ ...cam })
-      }
-    }
-  } catch (err) {
-    failed.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    loading.value = false
-  }
+/**
+ * 标签允许的最大层级：缩得越远越只留概括（主枝名），凑近才逐层展开到叶子。
+ * 用 dist 分段而不是屏幕尺寸，是为了缩小时「HTML/CSS/JS 那种分类」先出来。
+ */
+function labelDepth(): number {
+  const d = cam.dist
+  if (d > 2600) return 1
+  if (d > 1700) return 2
+  if (d > 1150) return 3
+  if (d > 700) return 4
+  return 5
 }
 
 /* ---------------------------------- 渲染 ---------------------------------- */
 
-function project(s: Star, t: number) {
-  // 极小幅度的漂移，只为了让整片海「活着」；幅度必须远小于层间距，否则结构会散
-  const wx = s.x + Math.sin(t / 3700 + s.phase) * 2.6
-  const wy = s.y + Math.cos(t / 4300 + s.phase * 0.9) * 2.2
-  const wz = s.z + Math.sin(t / 3100 + s.phase * 1.3) * 2.6
-  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw)
-  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch)
-  const x1 = wx * cy - wz * sy
-  const z1 = wx * sy + wz * cy
-  const y1 = wy * cp - z1 * sp
-  const z2 = wy * sp + z1 * cp
-  const depth = cam.dist + z2
-  const f = FOCAL / Math.max(180, depth)
-  return {
-    x: cssW / 2 + cam.panX * f + x1 * f,
-    y: cssH / 2 + cam.panY * f + y1 * f,
-    f,
-    depth
+const boxes: { x1: number; y1: number; x2: number; y2: number }[] = []
+
+function drawLabel(node: KNode, at: Screen, strength: number) {
+  if (!ctx || !showLabels.value) return
+  const g = ctx
+  const placed = POS.get(node.id)
+  if (!placed) return
+  const label = node.name
+  const isBranch = node.depth <= 1
+  const size = isBranch ? (node.depth === 0 ? 15 : 13) : 11.5
+  ctx.font = `${isBranch ? 600 : 400} ${size}px ui-sans-serif, "Segoe UI", system-ui, sans-serif`
+  const w = ctx.measureText(label).width
+  const padX = 5
+  const h = size + 5
+  // 先试右边，挤就换左边，还不行就放弃这条标签（宁缺勿叠）
+  const candidates: { x: number; y: number }[] = [
+    { x: at.x + placed.radius * at.f + 7, y: at.y - h / 2 },
+    { x: at.x - placed.radius * at.f - 7 - w - padX * 2, y: at.y - h / 2 },
+    { x: at.x - (w + padX * 2) / 2, y: at.y - placed.radius * at.f - h - 4 }
+  ]
+  for (const c of candidates) {
+    const box = { x1: c.x - padX, y1: c.y, x2: c.x + w + padX, y2: c.y + h }
+    // 贴边的半截标签比没有更碍事，直接不画
+    if (box.x1 < 2 || box.y1 < 2 || box.x2 > cssW - 2 || box.y2 > cssH - 2) continue
+    if (boxes.some((b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2))) continue
+    boxes.push(box)
+    const col = colorOf(node, placed)
+    // 底板给所有标签都垫上，只是层级越深越淡：密一点的区域文字才不糊
+    const plate = node.depth <= 1 ? 0.72 : node.depth === 2 ? 0.5 : 0.34
+    g.globalAlpha = strength
+    g.fillStyle = `rgba(7,11,22,${plate})`
+    g.beginPath()
+    g.roundRect(box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1, 4)
+    g.fill()
+    g.fillStyle = rgb(col, isBranch ? 1.06 : 0.86, isBranch ? 0.98 : 0.8)
+    g.textBaseline = 'top'
+    g.fillText(label, c.x, c.y + 2)
+    g.globalAlpha = 1
+    return
   }
 }
 
-/** 掌握态的光环：未接触不画（423 个，画了就是噪声） */
-function ringOf(s: Star): string | null {
-  if (s.mastery === 1) return 'rgba(255,196,90,'
-  if (s.mastery === 2) return 'rgba(104,224,147,'
-  if (s.mastery === 3) return 'rgba(255,120,110,'
-  return null
-}
-
-function drawSky(t: number) {
+function render() {
   if (!ctx) return
-  ctx.save()
-  for (let i = 0; i < 150; i++) {
-    const x = ((hash(`sx${i}`) % 1000) / 1000) * cssW
-    const y = ((hash(`sy${i}`) % 1000) / 1000) * cssH
-    const a = 0.04 + ((Math.sin(t / 3000 + i) + 1) / 2) * 0.1
-    ctx.fillStyle = `rgba(160,188,255,${a})`
-    ctx.fillRect(x, y, 1, 1)
-  }
-  ctx.restore()
-}
+  const g = ctx
 
-function frame(t: number) {
-  if (!ctx) return
-  raf = requestAnimationFrame(frame)
-  ctx.clearRect(0, 0, cssW, cssH)
-  drawSky(t)
-  if (!ready.value) return
+  // 背景：中心稍亮的深空
+  const bg = g.createRadialGradient(cssW * 0.5, cssH * 0.46, 40, cssW * 0.5, cssH * 0.5, Math.max(cssW, cssH) * 0.78)
+  bg.addColorStop(0, '#0b1020')
+  bg.addColorStop(1, '#05070f')
+  g.fillStyle = bg
+  g.fillRect(0, 0, cssW, cssH)
 
-  const vis = visible.value
-  const list = stars.filter((s) => vis.has(s.domain))
-  const pos = new Map<string, { x: number; y: number; f: number; depth: number }>()
-  for (const s of list) pos.set(s.id, project(s, t))
-  screen = pos
+  boxes.length = 0
+  // 调试钩子：渲染完可以查这一帧的标签盒有没有互相压（开发期用，无副作用）
+  ;(globalThis as unknown as Record<string, unknown>).__atlasBoxes = boxes
+  ;(globalThis as unknown as Record<string, unknown>).__atlasPts = projected
+  projected.clear()
 
-  /* ---- 结构线（父子）：最淡的一层，用来让人看出星团是「章节包考点」 ---- */
-  const structByDomain = new Map<string, Path2D>()
-  for (const link of structLinks) {
-    if (!vis.has(link.a.domain) || !vis.has(link.b.domain)) continue
-    const A = pos.get(link.a.id)
-    const B = pos.get(link.b.id)
-    if (!A || !B) continue
-    const p = structByDomain.get(link.b.domain) ?? new Path2D()
-    p.moveTo(A.x, A.y)
-    p.lineTo(B.x, B.y)
-    structByDomain.set(link.b.domain, p)
-  }
-  ctx.lineWidth = 0.85
-  for (const [domain, path] of structByDomain) {
-    const [r, g, b] = DOMAIN_RGB[domain] ?? [150, 170, 200]
-    ctx.strokeStyle = `rgba(${r},${g},${b},0.085)`
-    ctx.stroke(path)
+  const maxLabelDepth = labelDepth()
+
+  // 投影所有节点，算出可见度
+  interface Item { node: KNode; at: Screen; vis: number; px: number; alpha: number }
+  const items: Item[] = []
+  for (const node of MAP.nodes) {
+    const placed = POS.get(node.id)
+    if (!placed) continue
+    const at = project(placed.pos)
+    if (!at) continue
+    projected.set(node.id, at)
+    const rawPx = placed.radius * at.f
+    // 主枝是「概括层」：缩到最远也要在，所以给最小尺寸并强制可见；
+    // 其余节点按真实像素连续淡出，缩远时自然退场。
+    const isBranch = node.depth <= 1
+    const px = Math.min(isBranch ? 13 : 11, Math.max(isBranch ? 3.2 : 0.7, rawPx))
+    const vis = isBranch ? 1 : smooth(0.55, 1.9, rawPx)
+    if (vis <= 0.01) continue
+    items.push({ node, at, vis, px, alpha: Math.min(1, 0.42 + node.depth * -0.04 + vis * 0.6) })
   }
 
-  /* ---- 语义边：按 9 类分桶，每桶一次 stroke，避免 1263 次独立绘制 ---- */
-  const edgeBuckets = new Map<RelationType, Path2D>()
-  for (const e of edges) {
-    const A = pos.get(e.a)
-    const B = pos.get(e.b)
-    if (!A || !B) continue
-    // 两端都不可见时 pos 里没有，自然跳过
-    const p = edgeBuckets.get(e.type) ?? new Path2D()
-    p.moveTo(A.x, A.y)
-    p.lineTo(B.x, B.y)
-    edgeBuckets.set(e.type, p)
-  }
-  ctx.lineWidth = 0.9
-  for (const [type, path] of edgeBuckets) {
-    const meta = RELATION_META[type]
-    const [r, g, b] = hexRgb(meta?.hex.dark ?? '#8b949e')
-    ctx.strokeStyle = `rgba(${r},${g},${b},${EDGE_ALPHA[type] ?? 0.05})`
-    ctx.stroke(path)
+  // 结构线：父 → 子，先从根往外画，淡
+  const visible = new Set(items.map((i) => i.node.id))
+  g.lineWidth = 1
+  for (const node of MAP.nodes) {
+    if (!node.parentId) continue
+    const a = POS.get(node.id)
+    const b = POS.get(node.parentId)
+    if (!a || !b) continue
+    const pa = projected.get(node.id)
+    const pb = projected.get(node.parentId)
+    if (!pa || !pb || !visible.has(node.id)) continue
+    const childVis = items.find((i) => i.node.id === node.id)?.vis ?? 0
+    if (childVis < 0.12) continue
+    const placed = POS.get(node.id)!
+    const col = colorOf(node, placed)
+    g.strokeStyle = rgb(col, 0.55, 0.1 + childVis * 0.16)
+    g.beginPath()
+    g.moveTo(pb.x, pb.y)
+    g.lineTo(pa.x, pa.y)
+    g.stroke()
   }
 
-  /* ---- 板块名：浮在每个星团的上方，作为整张图的坐标系 ---- */
-  ctx.font = '600 13.5px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
-  ctx.textAlign = 'center'
-  // 用包围盒而不是点的平均位置：一个远处散点就能把平均值拉偏，标签会飘到团外面
-  const domainBox = new Map<string, { minX: number; maxX: number; minY: number }>()
-  for (const s of list) {
-    const p = pos.get(s.id)
-    if (!p) continue
-    const b = domainBox.get(s.domain) ?? { minX: Infinity, maxX: -Infinity, minY: Infinity }
-    b.minX = Math.min(b.minX, p.x)
-    b.maxX = Math.max(b.maxX, p.x)
-    b.minY = Math.min(b.minY, p.y)
-    domainBox.set(s.domain, b)
+  // 语义线：曲线，只画两端都看得见的
+  const EDGE_COLOR: Record<KEdge['type'], [number, number, number]> = {
+    prereq: [126, 200, 255],
+    extends: [150, 235, 190],
+    contrast: [255, 176, 120],
+    pitfall: [255, 120, 130],
+    practice: [210, 210, 130],
+    relate: [170, 170, 220]
   }
-  // 板块名先占位：它是读图的第一层坐标，不能被模块名压住
-  const taken: Rect[] = []
-  const boxes: { domain: string; label: string; x: number; y: number; w: number; color: [number, number, number] }[] = []
-  for (const [domain, b] of domainBox) {
-    const label = DOMAIN_LABEL[domain] ?? domain
-    const x = (b.minX + b.maxX) / 2
-    const y = Math.max(26, b.minY - 13)
-    const w = ctx.measureText(label).width + 18
-    boxes.push({ domain, label, x, y, w, color: DOMAIN_RGB[domain] ?? [170, 185, 210] })
-    taken.push({ x1: x - w / 2, y1: y - 12, x2: x + w / 2, y2: y + 8 })
+  for (const e of MAP.edges) {
+    if (!visible.has(e.from) || !visible.has(e.to)) continue
+    const a = POS.get(e.from)
+    const b = POS.get(e.to)
+    const pa = projected.get(e.from)
+    const pb = projected.get(e.to)
+    if (!a || !b || !pa || !pb) continue
+    // 缩远时跨枝的长线会横穿整棵树，把结构糊掉；只留就近的关系
+    if (cam.dist > 1500 && Math.hypot(pa.x - pb.x, pa.y - pb.y) > 300) continue
+    const mx = (pa.x + pb.x) / 2
+    const my = (pa.y + pb.y) / 2
+    const dx = pb.x - pa.x
+    const dy = pb.y - pa.y
+    const len = Math.hypot(dx, dy) || 1
+    // 控制点向法线外推，避免和结构线糊在一起
+    const cx = mx - (dy / len) * len * 0.16
+    const cy = my + (dx / len) * len * 0.16
+    const col = EDGE_COLOR[e.type]
+    g.strokeStyle = rgb(col, 1, e.type === 'pitfall' ? 0.3 : 0.17)
+    g.lineWidth = e.type === 'pitfall' ? 1.25 : 1
+    g.beginPath()
+    g.moveTo(pa.x, pa.y)
+    g.quadraticCurveTo(cx, cy, pb.x, pb.y)
+    g.stroke()
   }
-  for (const b of boxes) {
-    const [r, g, bl] = b.color
-    // 底板：名字压在线和点上会读不出来，垫一层近乎不透明的深色
-    ctx.fillStyle = 'rgba(6,9,18,0.86)'
-    ctx.strokeStyle = `rgba(${r},${g},${bl},0.28)`
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    ctx.roundRect(b.x - b.w / 2, b.y - 12, b.w, 20, 10)
-    ctx.fill()
-    ctx.stroke()
-    ctx.fillStyle = `rgba(${r},${g},${bl},0.95)`
-    ctx.fillText(b.label, b.x, b.y + 2)
-  }
-  ctx.textAlign = 'left'
 
-  /* ---- 点：远 → 近排序，后画的压住先画的 ---- */
-  const order = list.slice().sort((a, b) => pos.get(b.id)!.depth - pos.get(a.id)!.depth)
-  for (const s of order) {
-    const p = pos.get(s.id)!
-    // 层级决定基础亮度：一级板块像恒星，四级考点是星尘。全同亮度会让结构读不出来。
-    const levelDim = s.level <= 2 ? 1 : s.level === 3 ? 0.84 : 0.72
-    const dim = (s.mastery === 0 ? 0.62 : 1) * levelDim
-    const isHot = selected.value?.id === s.id || hoverId === s.id
-    const dot = Math.max(0.75, s.core * p.f * 2.1) * (isHot ? 1.9 : 1)
-    const alpha = Math.min(1, (0.34 + p.f * 0.95) * dim) * (isHot ? 1 : 0.92)
-
-    const glow = sprite(s.rgb)
-    const gs = dot * (isHot ? 14 : 11)
-    ctx.globalAlpha = alpha * (isHot ? 0.95 : 0.72)
-    ctx.drawImage(glow, p.x - gs / 2, p.y - gs / 2, gs, gs)
-
-    ctx.globalAlpha = alpha
-    ctx.fillStyle = `rgba(${s.rgb[0]},${s.rgb[1]},${s.rgb[2]},${isHot ? 1 : 0.9})`
-    ctx.beginPath()
-    ctx.arc(p.x, p.y, dot, 0, Math.PI * 2)
-    ctx.fill()
-
-    const ring = ringOf(s)
-    if (ring && (isHot || p.f > 0.5)) {
-      ctx.globalAlpha = alpha * (isHot ? 0.9 : 0.5)
-      ctx.strokeStyle = `${ring}${isHot ? 0.85 : 0.4})`
-      ctx.lineWidth = isHot ? 1.5 : 1
-      ctx.beginPath()
-      ctx.arc(p.x, p.y, dot * (isHot ? 3.6 : 2.9), 0, Math.PI * 2)
-      ctx.stroke()
+  // 节点：远的先画
+  items.sort((x, y) => x.at.f - y.at.f)
+  for (const it of items) {
+    const { node, at, vis, px } = it
+    const placed = POS.get(node.id)!
+    const col = colorOf(node, placed)
+    const hot = node.id === selectedId.value || node.id === hoverId.value
+    if (hot) {
+      g.beginPath()
+      g.arc(at.x, at.y, px + 4.5, 0, TAU)
+      g.strokeStyle = rgb(col, 1.15, 0.55)
+      g.lineWidth = 1.2
+      g.stroke()
     }
+    // 光晕：主枝画成「星团核」，缩到最远也能看出这一块有多大；其余只有点够大才画
+    const haloR = node.depth <= 1
+      ? px * (4.4 + Math.log2(1 + node.size) * 0.8)
+      : px * 2.6
+    if (node.depth <= 1 || px > 1.6) {
+      const halo = g.createRadialGradient(at.x, at.y, px * 0.4, at.x, at.y, haloR)
+      halo.addColorStop(0, rgb(col, 1, 0.15 * vis))
+      halo.addColorStop(1, rgb(col, 1, 0))
+      g.fillStyle = halo
+      g.beginPath()
+      g.arc(at.x, at.y, haloR, 0, TAU)
+      g.fill()
+    }
+    g.globalAlpha = it.alpha
+    g.fillStyle = rgb(col, node.depth <= 1 ? 1.08 : 0.94)
+    g.beginPath()
+    g.arc(at.x, at.y, px, 0, TAU)
+    g.fill()
+    g.globalAlpha = 1
   }
-  ctx.globalAlpha = 1
 
-  /* ---- 标签：模块名按屏幕格子避让，只有接近时才出现 ---- */
-  if (showLabels.value) drawModuleLabels(list, pos, taken)
-  if (hoverId) drawHoverTag(pos)
-
-  if (Date.now() - startedAt > 400) ready.value = true
+  // 标签：层级优先（主枝先占位），同级里子树大的优先
+  const labeled = items
+    .filter((i) => i.node.depth <= maxLabelDepth && i.vis > 0.35)
+    .sort((x, y) => (x.node.depth - y.node.depth) || (y.node.size - x.node.size))
+  for (const it of labeled) drawLabel(it.node, it.at, Math.min(1, it.vis))
 }
 
-function drawModuleLabels(
-  list: Star[],
-  pos: Map<string, { x: number; y: number; f: number }>,
-  taken: Rect[]
-) {
-  if (!ctx) return
-  const hits = (r: Rect) =>
-    taken.some((t) => !(r.x2 < t.x1 || r.x1 > t.x2 || r.y2 < t.y1 || r.y1 > t.y2))
-  ctx.font = '10.5px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
-  ctx.textAlign = 'left'
-  // 只标 level<=2，且只标最近的 20 个：43 个模块名全标出来必然叠成一片，
-  // 剩下的靠悬停与选中补足（那时名字显示在详情卡里，信息更全）。
-  const cands = list
-    .filter((s) => s.level === 2)
-    .sort((a, b) => (pos.get(b.id)?.f ?? 0) - (pos.get(a.id)?.f ?? 0))
-  let drawn = 0
-  for (const s of cands) {
-    if (drawn >= 20) break
-    const p = pos.get(s.id)
-    if (!p || p.f < 0.58) continue
-    if (p.x < 8 || p.x > cssW - 8 || p.y < 8 || p.y > cssH - 8) continue
-    if (p.y < 104 && (p.x < 400 || p.x > cssW - 200)) continue
-    if (p.y > cssH - 110 && (p.x < 600 || p.x > cssW - 340)) continue
-    const label = s.title.length > 12 ? `${s.title.slice(0, 12)}…` : s.title
-    const w = ctx.measureText(label).width
-    const x = Math.round(p.x + 7)
-    const y = Math.round(p.y - 4)
-    const rect: Rect = { x1: x - 2, y1: y - 10, x2: x + w + 2, y2: y + 3 }
-    if (x + w > cssW - 4 || hits(rect)) continue
-    taken.push(rect)
-    drawn++
-    ctx.globalAlpha = Math.min(0.82, 0.5 + p.f * 0.4)
-    ctx.fillStyle = `rgba(${s.rgb[0]},${s.rgb[1]},${s.rgb[2]},0.95)`
-    ctx.fillText(label, x, y)
-  }
-  ctx.globalAlpha = 1
-}
+function frame() {
+  // 阻尼：拖动直接写 goal，相机追上去，手感有惯性但不飘
+  cam.yaw += (goal.yaw - cam.yaw) * 0.22
+  cam.pitch += (goal.pitch - cam.pitch) * 0.22
+  cam.dist += (goal.dist - cam.dist) * 0.2
+  cam.panX += (goal.panX - cam.panX) * 0.22
+  cam.panY += (goal.panY - cam.panY) * 0.22
 
-function drawHoverTag(pos: Map<string, { x: number; y: number }>) {
-  if (!ctx || !hoverId) return
-  const s = byId.get(hoverId)
-  const p = pos.get(hoverId)
-  if (!s || !p) return
-  const label = s.title.length > 20 ? `${s.title.slice(0, 20)}…` : s.title
-  ctx.font = '12px system-ui, -apple-system, "Microsoft YaHei", sans-serif'
-  const w = ctx.measureText(label).width + 16
-  const x = Math.min(cssW - w - 6, p.x + 12)
-  const y = p.y - 30
-  ctx.fillStyle = 'rgba(8,11,20,0.9)'
-  ctx.strokeStyle = 'rgba(130,168,255,0.3)'
-  ctx.lineWidth = 1
-  ctx.beginPath()
-  ctx.roundRect(x, y, w, 23, 7)
-  ctx.fill()
-  ctx.stroke()
-  ctx.fillStyle = '#e3ecff'
-  ctx.fillText(label, x + 8, y + 15)
+  if (Math.abs(vYaw) > 1e-5 || Math.abs(vPitch) > 1e-5) {
+    goal.yaw += vYaw
+    goal.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, goal.pitch + vPitch))
+    vYaw *= 0.93
+    vPitch *= 0.93
+  }
+
+  // 画崩一次不该让整页停摆：异常照记，下一帧继续
+  try {
+    render()
+  } catch (e) {
+    console.error('[atlas] render failed', e)
+  }
+  raf = requestAnimationFrame(frame)
 }
 
 /* ---------------------------------- 交互 ---------------------------------- */
 
-let hoverId: string | null = null
-let drag: { x: number; y: number; mode: 'orbit' | 'pan'; yaw: number; pitch: number; panX: number; panY: number } | null = null
-let dragMoved = false
-let startedAt = 0
+interface DragState { x: number; y: number; yaw: number; pitch: number; panX: number; panY: number; mode: 'orbit' | 'pan' }
+let drag: DragState | null = null
+let moved = false
+let lastT = 0
+let downLocal = { x: 0, y: 0 }
 
-function pick(mx: number, my: number): Star | null {
-  let best: Star | null = null
-  let bestDist = 17
-  for (const s of stars) {
-    if (!visible.value.has(s.domain)) continue
-    const p = screen.get(s.id)
-    if (!p) continue
-    const d = Math.hypot(p.x - mx, p.y - my)
-    if (d < bestDist) {
-      bestDist = d
-      best = s
+function toLocal(e: PointerEvent | WheelEvent): { x: number; y: number } {
+  const el = canvas.value
+  if (!el) return { x: 0, y: 0 }
+  const r = el.getBoundingClientRect()
+  return { x: e.clientX - r.left, y: e.clientY - r.top }
+}
+
+function pick(x: number, y: number): string | null {
+  let best: string | null = null
+  let bestD = Infinity
+  for (const [id, at] of projected) {
+    const placed = POS.get(id)
+    if (!placed) continue
+    const d = Math.hypot(at.x - x, at.y - y)
+    const hit = Math.max(7, placed.radius * at.f + 5)
+    if (d < hit && d < bestD) {
+      bestD = d
+      best = id
     }
   }
   return best
 }
 
-/**
- * 用鼠标事件而不是 PointerEvent：CDP 的 Input.dispatchMouseEvent 只产生 mouse 事件，
- * 拿 pointer 监听去接会「拖动完全没反应」而 click 又正常——排查时极具误导性。
- * 监听到 window 上，拖动鼠标滑出画布也不会中断旋转。
- */
-function localXY(e: MouseEvent) {
-  const r = canvas.value!.getBoundingClientRect()
-  return { x: e.clientX - r.left, y: e.clientY - r.top }
-}
-
-function onDown(e: MouseEvent) {
-  if (e.button !== 0 && e.button !== 2) return
-  const el = canvas.value
-  if (!el || e.target !== el) return
-  const { x, y } = localXY(e)
-  drag = {
-    x, y,
-    mode: e.button === 2 ? 'pan' : 'orbit',
-    yaw: cam.yaw, pitch: cam.pitch, panX: cam.panX, panY: cam.panY
+function onPointerDown(e: PointerEvent) {
+  if (e.button === 2 || e.shiftKey) {
+    drag = { ...goal, x: e.clientX, y: e.clientY, mode: 'pan' }
+  } else if (e.button === 0) {
+    drag = { ...goal, x: e.clientX, y: e.clientY, mode: 'orbit' }
   }
-  dragMoved = false
-  el.style.cursor = 'grabbing'
+  downLocal = toLocal(e)
+  moved = false
+  lastT = performance.now()
+  vYaw = 0
+  vPitch = 0
+  canvas.value?.setPointerCapture(e.pointerId)
 }
 
-function onMove(e: MouseEvent) {
-  const el = canvas.value
-  if (!el) return
-  if (drag) {
-    const { x, y } = localXY(e)
-    const dx = x - drag.x
-    const dy = y - drag.y
-    if (Math.hypot(dx, dy) > 4) dragMoved = true
-    if (drag.mode === 'orbit') {
-      cam.yaw = drag.yaw + dx * 0.0055
-      // pitch 夹在 ±75°：越过极点后画面会翻面，读图会瞬间失去方向感
-      cam.pitch = Math.max(-1.3, Math.min(1.3, drag.pitch - dy * 0.0055))
-    } else {
-      const k = cam.dist / FOCAL
-      cam.panX = drag.panX - dx * k
-      cam.panY = drag.panY - dy * k
-    }
+function onPointerMove(e: PointerEvent) {
+  const p = toLocal(e)
+  if (!drag) {
+    hoverId.value = pick(p.x, p.y)
+    hint.value = hoverId.value ? BY_ID.get(hoverId.value)?.desc || '' : ''
     return
   }
-  if (e.target !== el) {
-    hoverId = null
-    return
+  const dx = e.clientX - drag.x
+  const dy = e.clientY - drag.y
+  if (Math.abs(dx) + Math.abs(dy) > 3) moved = true
+  if (drag.mode === 'orbit') {
+    goal.yaw = drag.yaw + dx * 0.006
+    goal.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, drag.pitch - dy * 0.006))
+    const now = performance.now()
+    const dt = Math.max(1, now - lastT)
+    vYaw = (dx * 0.006) / dt * 3.2
+    vPitch = (-dy * 0.006) / dt * 3.2
+    lastT = now
+  } else {
+    const k = goal.dist / FOCAL
+    goal.panX = drag.panX - dx * k
+    goal.panY = drag.panY - dy * k
   }
-  const { x, y } = localXY(e)
-  const hit = pick(x, y)
-  hoverId = hit?.id ?? null
-  el.style.cursor = hit ? 'pointer' : 'grab'
 }
 
-function onUp() {
-  if (!drag) return
+function onPointerUp() {
+  if (drag && !moved && drag.mode === 'orbit') {
+    selectedId.value = pick(downLocal.x, downLocal.y)
+    hoverId.value = null
+  }
   drag = null
-  if (canvas.value) canvas.value.style.cursor = hoverId ? 'pointer' : 'grab'
 }
 
 function onWheel(e: WheelEvent) {
   e.preventDefault()
-  const factor = e.deltaY > 0 ? 1.07 : 0.935
-  cam.dist = Math.min(3400, Math.max(520, cam.dist * factor))
+  // 对数缩放：每格固定比例，越近放得越慢，缩到极远也不会一步跳飞
+  const k = Math.exp(-e.deltaY * 0.0015)
+  const next = Math.max(DIST_MIN, Math.min(DIST_MAX, goal.dist * k))
+  if (next === goal.dist) return
+  // 以光标为锚：光标底下那一点缩放前后保持不动，否则不管点哪都往画面中心漂
+  const p = toLocal(e)
+  const f0 = FOCAL / goal.dist
+  const f1 = FOCAL / next
+  const dPan = 1 / f1 - 1 / f0
+  // 只跟 70%：完全跟光标会让内容在边缘滚动时被推出画布
+  goal.panX += (p.x - cssW / 2) * dPan * 0.7
+  goal.panY += (p.y - cssH / 2) * dPan * 0.7
+  goal.dist = next
 }
 
-function onClick(e: MouseEvent) {
-  if (dragMoved) {
-    dragMoved = false
-    return
-  }
-  const { x, y } = localXY(e)
-  const hit = pick(x, y)
-  selected.value = hit
-  if (hit) drawerNode.value = hit.id
+function onDblClick(e: MouseEvent) {
+  const p = toLocal(e as PointerEvent)
+  const id = pick(p.x, p.y)
+  if (id) focusNode(id)
 }
 
-function resetCam() {
-  cam = { ...CAM0 }
-  selected.value = null
-  hoverId = null
-  // 只有过滤状态下才需要重新取景：全览时 CAM0 就是手调好的构图，
-  // 再按内容跨度自动伸缩反而会把画面推远（实测复位到 2493，比预期的 1580 远得多）
-  if (!allVisible.value) recenter()
+function reset() {
+  goal.yaw = 0.62
+  goal.pitch = -0.34
+  goal.dist = 2300
+  goal.panX = 0
+  goal.panY = 28
+  vYaw = 0
+  vPitch = 0
+  selectedId.value = null
+  hoverId.value = null
 }
 
-/**
- * 把可见内容重新框到画面中央。
- * 过滤掉板块后，剩下的星团还留在它原来的轨道位置上——不重新取景就会缩在角落，
- * 用户会以为「过滤把图弄丢了」。
- */
-function recenter() {
-  const list = stars.filter((s) => visible.value.has(s.domain))
-  if (!list.length || !cssW || !cssH) return
-  const box = () => {
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, f = 0
-    for (const s of list) {
-      const p = project(s, 0)
-      minX = Math.min(minX, p.x)
-      maxX = Math.max(maxX, p.x)
-      minY = Math.min(minY, p.y)
-      maxY = Math.max(maxY, p.y)
-      f += p.f
-    }
-    return { minX, maxX, minY, maxY, f: f / list.length }
-  }
-  const b0 = box()
-  const span = Math.max(b0.maxX - b0.minX, b0.maxY - b0.minY)
-  if (span > 1) {
-    // f 与 dist 成反比，所以跨度与 dist 近似线性，调整一次即可
-    const want = Math.min(cssW, cssH) * 0.72
-    const k = Math.max(0.4, Math.min(2.4, span / want))
-    cam.dist = Math.max(420, Math.min(3600, cam.dist * k))
-  }
-  const b1 = box()
-  cam.panX += (cssW / 2 - (b1.minX + b1.maxX) / 2) / b1.f
-  cam.panY += (cssH / 2 - (b1.minY + b1.maxY) / 2) / b1.f
+/* ---------------------------------- 生命周期 ------------------------------ */
+
+let observer: ResizeObserver | null = null
+
+function resize() {
+  const el = canvas.value
+  if (!el) return
+  dpr = Math.min(2, window.devicePixelRatio || 1)
+  const rect = el.getBoundingClientRect()
+  cssW = Math.max(320, Math.round(rect.width))
+  cssH = Math.max(240, Math.round(rect.height))
+  el.width = Math.round(cssW * dpr)
+  el.height = Math.round(cssH * dpr)
+  ctx = el.getContext('2d')
+  if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 }
 
-function toggleDomain(d: string) {
-  const next = new Set(visible.value)
-  if (next.has(d)) next.delete(d)
-  else next.add(d)
-  // 全关掉会只剩空天幕，没有退路，所以至少留一个
-  if (!next.size) next.add(d)
-  visible.value = next
-  recenter()
-}
-
-const allVisible = computed(() => visible.value.size === DOMAIN_ORDER.length)
-
-function showAll() {
-  visible.value = new Set(DOMAIN_ORDER)
-  cam = { ...CAM0 }
-}
-
-function goPractice(id: string) {
-  void router.push({ path: '/practice', query: { node: id } })
-}
-
-const selDomainLabel = computed(() => (selected.value ? DOMAIN_LABEL[selected.value.domain] ?? selected.value.domain : ''))
-const selMastery = computed(() => {
-  const m = selected.value?.mastery ?? 0
-  return ['未接触', '学习中', '已掌握', '已生疏'][m] ?? '未接触'
-})
-const selMasteryTone = computed(() => {
-  const m = selected.value?.mastery ?? 0
-  return m === 2 ? 'ok' : m === 1 ? 'warn' : m === 3 ? 'bad' : 'dim'
-})
-
-/* ------------------------------- 生命周期 ------------------------------- */
-
-function start() {
-  if (running) return
-  running = true
+onMounted(() => {
+  resize()
+  observer = new ResizeObserver(() => {
+    resize()
+  })
+  if (canvas.value?.parentElement) observer.observe(canvas.value.parentElement)
   raf = requestAnimationFrame(frame)
-}
-function stop() {
-  running = false
-  cancelAnimationFrame(raf)
-}
-
-onMounted(async () => {
-  if (!canvas.value) return
-  ctx = canvas.value.getContext('2d')
-  resize()
-  resizeObs = new ResizeObserver(() => resize())
-  if (root.value) resizeObs.observe(root.value)
-  // 挂在 window 上而不是 canvas 上：拖动到画布外时旋转不应中断
-  window.addEventListener('mousemove', onMove)
-  window.addEventListener('mouseup', onUp)
-  startedAt = Date.now()
-  start()
-  await load()
-  // 首次拿到数据后重排一次：canvas 尺寸此时才稳定
-  resize()
-})
-
-onActivated(() => {
-  // KeepAlive 回来时要重算尺寸并恢复循环，否则画布还停在离开时的窗口大小
-  resize()
-  window.addEventListener('mousemove', onMove)
-  window.addEventListener('mouseup', onUp)
-  start()
-  if (!stars.length && !loading.value) void load()
-})
-
-onDeactivated(() => {
-  stop()
-  // 缓存的页面仍在 DOM 树外活着，window 监听必须摘掉，否则在别的页面上还会跑命中测试
-  window.removeEventListener('mousemove', onMove)
-  window.removeEventListener('mouseup', onUp)
 })
 
 onBeforeUnmount(() => {
-  stop()
-  window.removeEventListener('mousemove', onMove)
-  window.removeEventListener('mouseup', onUp)
-  resizeObs?.disconnect()
-  glowSprites.clear()
+  cancelAnimationFrame(raf)
+  observer?.disconnect()
 })
 </script>
 
 <template>
-  <div ref="root" class="atlas" :data-ready="ready ? '1' : '0'">
-    <canvas
-      ref="canvas"
-      @mousedown="onDown"
-      @click="onClick"
-      @wheel="onWheel"
-      @contextmenu.prevent
-    />
+  <div class="atlas">
+    <div class="ax-stage">
+      <canvas
+        ref="canvas"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointercancel="onPointerUp"
+        @pointerleave="hoverId = null"
+        @wheel="onWheel"
+        @dblclick="onDblClick"
+        @contextmenu.prevent
+      />
+      <div v-if="hint" class="ax-hint">{{ hint }}</div>
 
-    <!-- 左上：身份与总量 -->
-    <div class="hud head">
-      <div class="title-row">
-        <h1>知识星海</h1>
-        <span class="tag">实验版</span>
+      <div class="ax-tools">
+        <button class="ax-btn" @click="reset">复位</button>
+        <button class="ax-btn" :class="{ on: showLabels }" @click="showLabels = !showLabels">标签</button>
+        <span class="ax-scale">{{ MAP.nodes.length }} 节点 · {{ MAP.edges.length }} 关系</span>
       </div>
-      <p class="sub">每个点是一个考点，位置由层级决定，颜色看板块</p>
-      <div class="stats">
-        <span><b>{{ counts.nodes }}</b> 考点</span>
-        <span class="sep" />
-        <span><b>{{ counts.edges }}</b> 关系</span>
-        <span class="sep" />
-        <span><b>{{ counts.lit + counts.learning + counts.stale }}</b> 碰过</span>
-      </div>
-    </div>
 
-    <!-- 右上：掌握四态图例。类名不能叫 .legend / .card / .pill：这三个是全局类，
-         全局的 .legend 是「底部居中的图例」（left:50% + translateX + z-index:9），
-         只覆盖一部分属性会把盒子拉满整个画布并吃掉所有鼠标事件——踩过。 -->
-    <div class="hud ax-key">
-      <div class="lg"><i class="dot m2" />已掌握 <b>{{ counts.lit }}</b></div>
-      <div class="lg"><i class="dot m1" />学习中 <b>{{ counts.learning }}</b></div>
-      <div class="lg"><i class="dot m3" />已生疏 <b>{{ counts.stale }}</b></div>
-      <div class="lg"><i class="dot m0" />未接触 <b>{{ counts.fresh }}</b></div>
-    </div>
-
-    <!-- 左下：板块过滤 + 视图开关 -->
-    <div class="hud tools">
-      <div class="chips">
-        <button class="chip" :class="{ on: allVisible }" @click="showAll">全部</button>
-        <button
-          v-for="d in legend" :key="d.id" class="chip" :class="{ on: visible.has(d.id) }"
-          :style="{ '--c': `rgb(${d.rgb.join(',')})` }" @click="toggleDomain(d.id)"
-        >
-          <i class="sw" />{{ d.label }}
-        </button>
+      <div class="ax-legend">
+        <span v-for="(rgbArr, i) in BRANCH_RGB" :key="i" class="ax-br">
+          <i :style="{ background: `rgb(${rgbArr.join(',')})` }" />{{ branchName(i) }}
+        </span>
       </div>
-      <div class="acts">
-        <button class="act" :class="{ on: showLabels }" @click="showLabels = !showLabels">标签</button>
-        <button class="act" @click="resetCam">复位</button>
+
+      <div v-if="selected" class="ax-card">
+        <div class="ax-cd-head">
+          <b>{{ selected.name }}</b>
+          <span class="ax-cd-diff" :title="`难度 ${selected.diff}/5`">
+            <i v-for="d in 5" :key="d" :class="{ lit: d <= selected.diff }" />
+          </span>
+        </div>
+        <div class="ax-cd-path">{{ selectedPath.join(' / ') }}</div>
+        <p v-if="selected.desc" class="ax-cd-desc">{{ selected.desc }}</p>
+        <div class="ax-cd-meta">
+          <span>{{ selectedKids }} 个下级</span>
+          <span>{{ selected.size }} 个节点在此枝下</span>
+        </div>
+        <div v-if="childNames.length" class="ax-cd-kids">
+          <a v-for="c in childNames" :key="c.id" @click="focusNode(c.id)">{{ c.name }}</a>
+        </div>
+        <button class="ax-cd-close" @click="selectedId = null">×</button>
       </div>
     </div>
-
-    <!-- 右下：选中详情 -->
-    <div v-if="selected" class="hud ax-card">
-      <button class="x" aria-label="关闭" @click="selected = null">×</button>
-      <div class="k">{{ selDomainLabel }} · L{{ selected.level }}</div>
-      <h3>{{ selected.title }}</h3>
-      <div class="meta">
-        <span class="ax-pill" :class="selMasteryTone">{{ selMastery }}</span>
-        <span v-if="selected.qTotal">刷过 {{ selected.qDone }}/{{ selected.qTotal }} 题</span>
-        <span v-else>暂无题目</span>
-      </div>
-      <p v-if="selected.summary" class="sum">{{ selected.summary }}</p>
-      <div class="card-acts">
-        <button class="primary" @click="goPractice(selected!.id)">去练习</button>
-        <button @click="drawerOpen = true; drawerNode = selected!.id">知识全文</button>
-      </div>
-    </div>
-
-    <div v-if="!selected" class="hint">拖动旋转 · 滚轮缩放 · 右键平移 · 点一颗星看详情</div>
-    <div v-if="loading" class="veil">正在重算掌握状态与布局…</div>
-    <div v-else-if="failed" class="veil err">读不到图谱：{{ failed }}</div>
-
-    <KnowledgeDrawer
-      v-model:open="drawerOpen"
-      :node-id="drawerNode"
-      @practice-node="(id: string) => goPractice(id)"
-    />
   </div>
 </template>
 
 <style scoped>
 .atlas {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-  background:
-    radial-gradient(120% 90% at 50% 40%, #0b1020 0%, #070911 55%, #04050a 100%);
-  color: #cfd8ea;
-  user-select: none;
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  background: #05070f; overflow: hidden;
 }
-canvas { position: absolute; inset: 0; display: block; cursor: grab; touch-action: none }
+.ax-stage { position: relative; flex: 1; min-height: 0 }
+.ax-stage canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none }
+.ax-stage canvas:active { cursor: grabbing }
 
-.hud {
-  position: absolute;
-  z-index: 3;
-  background: rgba(10, 14, 24, 0.66);
-  border: 1px solid rgba(122, 162, 255, 0.16);
-  border-radius: 12px;
-  backdrop-filter: blur(9px);
-  box-shadow: 0 18px 48px -20px rgba(0, 0, 0, 0.8);
+.ax-hint {
+  position: absolute; left: 14px; bottom: 12px; max-width: 48%;
+  font-size: 11.5px; line-height: 1.55; color: #9fb0cc;
+  background: rgba(8, 12, 24, 0.74); border: 1px solid rgba(122, 162, 255, 0.14);
+  padding: 6px 10px; border-radius: 8px; pointer-events: none;
 }
 
-.head { top: 16px; left: 16px; padding: 12px 15px; max-width: 340px }
-.title-row { display: flex; align-items: center; gap: 8px }
-.head h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1em; color: #a8c4ff }
-.tag {
-  font-size: 10px; padding: 1px 7px; border-radius: 999px; color: #8aa0c8;
-  border: 1px solid rgba(122, 162, 255, 0.28); background: rgba(122, 162, 255, 0.08);
+.ax-tools {
+  position: absolute; right: 12px; top: 10px; display: flex; align-items: center; gap: 6px;
+  font-size: 11px; color: #8ea0bd;
 }
-.head .sub { margin: 6px 0 0; font-size: 11.5px; line-height: 1.5; color: #75839f }
-.stats { margin-top: 9px; display: flex; align-items: center; gap: 9px; font-size: 11.5px; color: #8d9ab5 }
-.stats b { color: #dfe8ff; font-weight: 650; font-variant-numeric: tabular-nums }
-.stats .sep { width: 1px; height: 10px; background: rgba(122, 162, 255, 0.22) }
+.ax-btn {
+  padding: 4px 10px; border-radius: 7px; cursor: pointer;
+  background: rgba(16, 22, 38, 0.86); border: 1px solid rgba(122, 162, 255, 0.16);
+  color: #c2cee4; font-size: 11px;
+}
+.ax-btn:hover { border-color: rgba(122, 162, 255, 0.36) }
+.ax-btn.on { color: #dfe8f7; border-color: rgba(122, 162, 255, 0.42) }
+.ax-scale { opacity: 0.55; margin-left: 4px }
 
-.ax-key { top: 16px; right: 16px; left: auto; bottom: auto; transform: none; padding: 10px 12px; display: grid; gap: 5px; z-index: 3 }
-.lg { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: #93a1bb }
-.lg b { margin-left: auto; padding-left: 12px; color: #dfe8ff; font-variant-numeric: tabular-nums }
-.lg .dot { width: 7px; height: 7px; border-radius: 50% }
-.dot.m0 { background: #7f8da8; opacity: 0.55 }
-.dot.m1 { background: #ffc45a; box-shadow: 0 0 7px rgba(255, 196, 90, 0.7) }
-.dot.m2 { background: #68e093; box-shadow: 0 0 7px rgba(104, 224, 147, 0.7) }
-.dot.m3 { background: #ff786e; box-shadow: 0 0 7px rgba(255, 120, 110, 0.7) }
+.ax-legend {
+  position: absolute; left: 14px; top: 12px; max-width: 40%;
+  display: flex; flex-wrap: wrap; gap: 4px 10px;
+  font-size: 10.5px; color: #93a3bf; pointer-events: none;
+}
+.ax-br { display: inline-flex; align-items: center; gap: 4px }
+.ax-br i { width: 6px; height: 6px; border-radius: 50%; display: block }
 
-.tools { left: 16px; bottom: 16px; padding: 9px 10px; display: grid; gap: 8px; max-width: 560px }
-.chips { display: flex; flex-wrap: wrap; gap: 5px }
-.chip {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 4px 9px; font-size: 11.5px; cursor: pointer;
-  color: #8694b0; background: rgba(122, 162, 255, 0.07);
-  border: 1px solid rgba(122, 162, 255, 0.16); border-radius: 999px;
-  transition: color 0.15s, background 0.15s, border-color 0.15s;
+.ax-card {
+  position: absolute; right: 12px; top: 44px; width: 274px;
+  background: rgba(11, 16, 30, 0.92); border: 1px solid rgba(122, 162, 255, 0.18);
+  border-radius: 11px; padding: 11px 12px 10px; backdrop-filter: blur(8px);
 }
-.chip:hover { color: #cfdcf7; border-color: rgba(122, 162, 255, 0.34) }
-.chip.on { color: #e8f0ff; background: rgba(122, 162, 255, 0.18); border-color: rgba(122, 162, 255, 0.42) }
-.chip .sw { width: 6px; height: 6px; border-radius: 50%; background: var(--c, #8fa3c4); opacity: 0.9 }
-.chip.on .sw { box-shadow: 0 0 8px var(--c, #8fa3c4) }
-.acts { display: flex; gap: 5px }
-.act {
-  padding: 4px 11px; font-size: 11.5px; color: #8694b0; cursor: pointer;
-  background: rgba(122, 162, 255, 0.07); border: 1px solid rgba(122, 162, 255, 0.16);
-  border-radius: 8px;
+.ax-cd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px }
+.ax-cd-head b { font-size: 13px; color: #e4ecfb; line-height: 1.35 }
+.ax-cd-diff { display: inline-flex; gap: 2px; padding-top: 3px }
+.ax-cd-diff i { width: 5px; height: 5px; border-radius: 50%; background: rgba(140, 160, 190, 0.28) }
+.ax-cd-diff i.lit { background: #7fa8e0 }
+.ax-cd-path {
+  margin-top: 5px; font-size: 10.5px; color: #7f8da8; line-height: 1.5;
+  word-break: break-all;
 }
-.act:hover { color: #d8e4fb; border-color: rgba(122, 162, 255, 0.34) }
-.act.on { color: #9fc0ff; background: rgba(122, 162, 255, 0.18) }
-
-.ax-card { right: 16px; bottom: 16px; left: auto; top: auto; width: 322px; padding: 13px 15px 14px; animation: card-in 0.16s ease-out; z-index: 3 }
-@keyframes card-in { from { transform: translateY(6px); opacity: 0.4 } }
-.ax-card .x {
-  position: absolute; top: 8px; right: 8px; width: 22px; height: 22px;
-  display: grid; place-content: center; font-size: 15px; line-height: 1;
-  color: #7d8aa6; background: transparent; border: 0; border-radius: 6px; cursor: pointer;
+.ax-cd-desc { margin: 7px 0 0; font-size: 11.5px; line-height: 1.6; color: #b8c6dd }
+.ax-cd-meta { display: flex; gap: 12px; margin-top: 8px; font-size: 10.5px; color: #7f8da8 }
+.ax-cd-kids { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px }
+.ax-cd-kids a {
+  font-size: 10.5px; padding: 2px 7px; border-radius: 6px; cursor: pointer;
+  color: #9db4d6; background: rgba(122, 162, 255, 0.1);
+  border: 1px solid rgba(122, 162, 255, 0.14);
 }
-.ax-card .x:hover { color: #dbe6ff; background: rgba(122, 162, 255, 0.14) }
-.ax-card .k { font-size: 10.5px; letter-spacing: 0.1em; color: #6d7b96; text-transform: uppercase }
-.ax-card h3 { margin: 5px 0 8px; font-size: 14.5px; line-height: 1.42; font-weight: 620; color: #eaf1ff; padding-right: 18px }
-.meta { display: flex; align-items: center; gap: 9px; font-size: 11.5px; color: #8b98b3 }
-.ax-pill { padding: 1px 8px; border-radius: 999px; font-size: 11px }
-.ax-pill.dim { color: #93a0ba; background: rgba(147, 160, 186, 0.14) }
-.ax-pill.warn { color: #ffcb72; background: rgba(255, 196, 90, 0.14) }
-.ax-pill.ok { color: #7ee6a4; background: rgba(104, 224, 147, 0.14) }
-.ax-pill.bad { color: #ff9a91; background: rgba(255, 120, 110, 0.14) }
-.ax-card .sum {
-  margin: 9px 0 0; font-size: 12px; line-height: 1.6; color: #98a5c0;
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+.ax-cd-kids a:hover { background: rgba(122, 162, 255, 0.2); color: #d5e2f7 }
+.ax-cd-close {
+  position: absolute; right: 7px; bottom: 6px; background: transparent; border: 0;
+  color: #6d7b96; font-size: 15px; cursor: pointer; line-height: 1;
 }
-.card-acts { margin-top: 11px; display: flex; gap: 7px }
-.card-acts button {
-  flex: 1; padding: 6px 10px; font-size: 12px; cursor: pointer; color: #b6c8e8;
-  background: rgba(122, 162, 255, 0.1); border: 1px solid rgba(122, 162, 255, 0.24);
-  border-radius: 8px;
-}
-.card-acts button:hover { background: rgba(122, 162, 255, 0.18); color: #e4edff }
-.card-acts .primary { color: #0d1424; background: #8fb4ff; border-color: #8fb4ff; font-weight: 600 }
-.card-acts .primary:hover { background: #a8c5ff; color: #0d1424 }
-
-.hint {
-  position: absolute; left: 50%; bottom: 17px; transform: translateX(-50%);
-  z-index: 2; font-size: 11px; color: #4f5b74; pointer-events: none;
-}
-.veil {
-  position: absolute; inset: 0; z-index: 4; display: grid; place-content: center;
-  font-size: 13px; color: #8fa0c0; background: rgba(4, 6, 12, 0.55);
-}
-.veil.err { color: #ff9a9a }
 </style>
