@@ -255,6 +255,10 @@ export const impl = {
     async coachRun(id: string, code: string, driver: string) {
       return coachSvc.coachRun(String(id ?? ''), String(code ?? ''), String(driver ?? ''))
     },
+    // 只保存用户自己写的运行脚本，不执行
+    async coachSaveScript(id: string, driver: string) {
+      return coachSvc.coachSaveScript(String(id ?? ''), String(driver ?? ''))
+    },
     // 自适应运行：旧场景跟当前代码对不上时自动让 bot 重出一次（60s 内只自动一次）
     async coachRunAdaptive(id: string, code: string, driver: string) {
       return coachSvc.coachRunAdaptive(String(id ?? ''), String(code ?? ''), String(driver ?? ''))

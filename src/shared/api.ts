@@ -260,6 +260,11 @@ export interface CoachRun {
   /** 代码整体没跑起来时的那一个异常；diag 是中文诊断，翻不出来时为 null */
   error: { name?: string; message: string; stack: string; line?: number; diag?: CodeDiag | null } | null
   ms: number
+  /**
+   * true = 这次没有运行脚本，只执行了你的代码顶层。
+   * 界面据此说明「没有断言，想验证就自己写一段或让 bot 出场景」，而不是当失败处理。
+   */
+  bare?: boolean
 }
 
 /**
@@ -762,7 +767,7 @@ export const API_METHODS: Record<string, string[]> = {
   settings: ['all', 'get', 'set'],
   game: ['overview', 'badges', 'events', 'drainEvents', 'bosses', 'chapters', 'reportExplorer'],
   project: ['list', 'detail', 'run', 'saveDraft', 'resetLevel', 'revertLevel', 'stepAnswer', 'diagnose', 'resetAll', 'coverage'],
-  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachRunAdaptive', 'coachAsk', 'coachStop', 'coachElapsed', 'coachPassed', 'coachModel', 'coachReset', 'coachDeleteMsg', 'coachClearMsgs', 'coachCompress', 'archifyRender', 'debugStart', 'debugStep', 'debugSkip', 'debugStop', 'debugInspect'],
+  handwrite: ['list', 'detail', 'coachOpen', 'coachCode', 'coachRun', 'coachSaveScript', 'coachRunAdaptive', 'coachAsk', 'coachStop', 'coachElapsed', 'coachPassed', 'coachModel', 'coachReset', 'coachDeleteMsg', 'coachClearMsgs', 'coachCompress', 'archifyRender', 'debugStart', 'debugStep', 'debugSkip', 'debugStop', 'debugInspect'],
   progress: ['summary', 'resetAll']
 }
 
@@ -1001,6 +1006,11 @@ export interface ForgeApi {
      * 用户代码与场景脚本在同一个 vm context 里，所以脚本能直接调用用户定义的函数。
      */
     coachRun(id: string, code: string, driver: string): Promise<CoachRun>
+    /**
+     * 只保存用户自己写的运行脚本，不执行。
+     * 运行脚本不是 bot 的专利：他自己能写断言、能造输入，就自己写——这条是给编辑框用的。
+     */
+    coachSaveScript(id: string, driver: string): Promise<{ ok: boolean }>
     /**
      * 自适应运行：先按旧场景跑一次；发现场景跟当前代码对不上（调了不存在的入口名，
      * 或用了沙箱没有的 timer API）就自动让 bot 按当前代码重出一段再跑。

@@ -245,6 +245,20 @@ export function coachSaveCode(id: string, code: string) {
  */
 const ASSERT_FAILED = /期望 .+实际|断言失败|不应等于/
 
+/**
+ * 浏览器才有的全局名。
+ *
+ * 沙箱是纯 JS 的 vm，没有 DOM；但手写题里 DOM 相关题目不少，代码里出现 DOMParser / document
+ * 很正常。这种 ReferenceError 要说明「环境里没有它」，不能套「你没定义变量」——
+ * 后者会让他去写 `const document = ...`，那才是真的错。
+ */
+const HOST_GLOBALS = new Set([
+  'DOMParser', 'XMLSerializer', 'document', 'window', 'navigator', 'localStorage', 'sessionStorage',
+  'HTMLElement', 'Element', 'Node', 'NodeList', 'Event', 'CustomEvent', 'MutationObserver',
+  'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
+  'Image', 'FileReader', 'Blob', 'URL', 'AbortController', 'fetch'
+])
+
 function normalizeError(raw: any, profile: CoachProfile, codeLines: number) {
   const name = String(raw?.name ?? '')
   const message = String(raw?.message ?? raw)
@@ -257,10 +271,10 @@ function normalizeError(raw: any, profile: CoachProfile, codeLines: number) {
   } = { name, message, stack: String(raw?.stack ?? ''), line: userLine, diag: raw?.diag ?? null }
 
   const missing = /^(.+?) is not defined$/.exec(message)
-  if (missing && name === 'ReferenceError' && !err.diag) {
+  if (missing && name === 'ReferenceError') {
     const ref = missing[1].trim()
     const isEntry = entryNames(profile).includes(ref)
-    if (isEntry) {
+    if (isEntry && !err.diag) {
       // 他换了写法（比如把工厂函数写成了 class），场景还在调旧名字——这不是他写错，
       // 是场景过时了。教学上要把这两个方向分开：让他改代码去凑旧场景，等于又回到
       // 「预设写法」的老路；正确动作是让 bot 按他现在的代码重新出一段场景。
@@ -270,7 +284,16 @@ function normalizeError(raw: any, profile: CoachProfile, codeLines: number) {
         reason: `这段场景是按你之前的代码生成的。你换了写法它没跟上——不是你写错了，用什么形式实现（函数、class、const）都行。`,
         fix: `让 bot 按你现在的代码重新出一段场景，接着跑。`
       }
-    } else {
+    } else if (HOST_GLOBALS.has(ref)) {
+      // 浏览器 API：沙箱只有纯 JS 的 vm，没有 DOM。这条要盖掉内核的泛化诊断——
+      // 那句 fix 是「先声明一下（const DOMParser = …）」，照做只会得到更多错误。
+      err.diag = {
+        source: 'code', kind: 'runtime',
+        title: `运行环境里没有 ${ref}——它只有纯 JS，没有浏览器 API`,
+        reason: `这行用到的是浏览器的 ${ref}，跑代码的沙箱里没有 DOM，所以走到这里就断了。跟你的写法对不对无关。`,
+        fix: `不依赖 ${ref} 的纯逻辑可以照常跑；要连 DOM 一起验，就在「运行脚本」里自己桩一个最小的 ${ref}（比如 const ${ref} = { parseFromString: () => ({ body: { innerHTML: '<div>a</div>' } }) }），再接着断言。`
+      }
+    } else if (!err.diag) {
       err.diag = {
         source: 'code', kind: 'runtime',
         title: `用到了一个没定义的变量：${ref}`,
@@ -427,9 +450,12 @@ async function execScenario(profile: CoachProfile, code: string, driver: string)
 }
 
 /**
- * 手动/自动跑一次场景。
- * 空脚本直接返回一句人话，不执行——运行空脚本只会得到「什么也没发生」，
- * 而用户点按钮是想看结果，不是想看空白。
+ * 跑一次：执行他的代码顶层，再跑运行脚本（如果有）。
+ *
+ * 没有运行脚本不再直接返回错误。以前这里回一句「还没有场景脚本」就收场，
+ * 用户点运行等于按了个哑键——代码里明明写了 console.log，面板一个字都不出。
+ * 现在没有脚本也照跑顶层：至少能看到输出，或者「第一行就崩了」的那处异常。
+ * 返回里带 bare=true，界面据此说明「这次没跑断言」，而不是把它当成一次失败。
  */
 export async function coachRun(id: string, code: string, driver: string): Promise<CoachRun> {
   const profile = handwriteCoachProfile(id)
@@ -437,26 +463,20 @@ export async function coachRun(id: string, code: string, driver: string): Promis
   const src = String(code ?? '')
   const drv = String(driver ?? '')
   exec('UPDATE handwrite_session SET code=?, driver=?, updated_at=? WHERE handwrite_id=?', [src, drv, now(), id])
-  if (!drv.trim()) {
-    return {
-      driver: '',
-      cases: [],
-      logs: [],
-      error: {
-        name: 'NoScenario',
-        message: '还没有场景脚本',
-        stack: '',
-        diag: {
-          source: 'tests', kind: 'runtime',
-          title: '还没有场景可以跑',
-          reason: '响应面板跑的是教练给的那段场景脚本，不是你的代码本身——它负责调用你写的函数、把结果和期望摆出来对比。',
-          fix: '在右边问一句「什么样才算写对了」，教练会给一段场景；它到了这里会自动跑。'
-        }
-      },
-      ms: 0
-    }
-  }
-  return execScenario(profile, src, drv)
+  const r = await execScenario(profile, src, drv)
+  return drv.trim() ? r : { ...r, bare: true }
+}
+
+/**
+ * 保存用户自己写的运行脚本。
+ * 他不一定写完就立刻跑（可能先攒几行断言），所以「收起编辑框」也要能留住。
+ */
+export function coachSaveScript(id: string, driver: string) {
+  const profile = handwriteCoachProfile(id)
+  if (!profile) throw new Error('这道题还不能进工作台')
+  ensureSession(profile)
+  exec('UPDATE handwrite_session SET driver=?, updated_at=? WHERE handwrite_id=?', [String(driver ?? ''), now(), profile.id])
+  return { ok: true }
 }
 
 /**
@@ -476,7 +496,8 @@ export async function coachRunAdaptive(id: string, code: string, driver: string)
   const drv = String(driver ?? '')
   // 先按原场景跑一次：多数运行是正常的，不该为了「可能过时」先花一次模型调用
   const first = await coachRun(id, src, drv)
-  if (first.error?.diag?.adapt !== true) return first
+  // bare = 他还没写运行脚本，这次只跑了顶层：没有「场景过时」这回事，不该自动重出
+  if (first.bare || first.error?.diag?.adapt !== true) return first
 
   const last = lastAdaptAt.get(id) ?? 0
   if (Date.now() - last < ADAPT_COOLDOWN_MS) {

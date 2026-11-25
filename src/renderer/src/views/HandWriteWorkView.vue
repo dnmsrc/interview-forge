@@ -41,6 +41,15 @@ const error = ref('')
 const session = ref<CoachSession | null>(null)
 const code = ref('')
 const driver = ref('')
+/**
+ * 运行脚本编辑器。
+ *
+ * 脚本从来不是 bot 的专利：他完全可以自己写断言、自己造输入。
+ * 编辑态单独放在一个 ref 里，因为「正在敲」和「跑的那份」必须分开——
+ * 边敲边覆盖 driver 会让上一次的结果和这次的文本对不上。
+ */
+const scriptOpen = ref(false)
+const scriptDraft = ref('')
 const msgs = ref<CoachMsg[]>([])
 const state = ref<CoachState>({ tried: [], found: [], next: '' })
 const run = ref<CoachRun | null>(null)
@@ -780,10 +789,14 @@ async function doRun(script: string) {
     run.value = r
     // 自动重出过就是新场景，显示这次真正跑的那一段
     driver.value = r.driver || script
+    if (scriptOpen.value) scriptDraft.value = driver.value
     if (r.adapted) toast.info(r.adaptNote || '场景跟你的代码对不上，已按你现在的写法重出一段')
     // 有断言结果的轮次默认看「场景」，只有输出时看「输出」——别让人多点一次
     tab.value = r.cases.length ? 'cases' : 'out'
-    if (!r.adapted) toast.ok(r.ms ? `跑完了 · ${r.ms}ms` : '跑完了')
+    if (!r.adapted) {
+      if (r.bare) toast.ok(r.ms ? `跑完了 · ${r.ms}ms，只执行了顶层` : '跑完了，只执行了顶层')
+      else toast.ok(r.ms ? `跑完了 · ${r.ms}ms` : '跑完了')
+    }
   } catch (e: unknown) {
     toast.err(`运行失败：${e instanceof Error ? e.message : String(e)}`)
   } finally {
@@ -792,17 +805,56 @@ async function doRun(script: string) {
 }
 
 /**
- * 顶部/面板的运行按钮：重跑最近一次场景。
- * 还没场景时不要派他「先去右边问一句」——他点运行就是想看结果，
- * 这里直接让 bot 按他现在的代码出一段，出完 coachAsk 会自己跑给他看。
+ * 顶部/面板的运行按钮。
+ *
+ * 没有运行脚本也直接跑：先执行他的代码顶层，至少能看到 console 输出或崩在哪一行。
+ * 早先这里会转而「让 bot 先出一段场景」——但那一刻如果 bot 正在回话，
+ * ask() 会被 asking 挡住直接 return，界面上就是彻头彻尾的「点了没反应」。
+ * 想跑断言，面板里有「运行脚本」可以自己写。
  */
 function runNow() {
-  if (!driver.value.trim()) {
-    if (code.value.trim()) void ask('按我现在的代码出一段场景，我想直接跑')
-    else toast.info('先写点代码，再跑')
+  if (!code.value.trim()) {
+    toast.info('先写点代码，再跑')
+    return
+  }
+  /**
+   * 编辑框开着的时候，顶部「运行」必须跑他正在敲的那份，而不是上一次的。
+   * 否则「写完没跑、顺手点了运行」会拿旧脚本给出一个看起来对的结果——最坏的一种错。
+   */
+  if (scriptOpen.value) {
+    runScriptDraft()
     return
   }
   void doRun(driver.value)
+}
+
+/* ---------------- 运行脚本（自己写） ---------------- */
+
+/** 打开编辑框：用当前真正在跑的那份做底，不凭空清空 */
+function openScript() {
+  scriptDraft.value = driver.value
+  scriptOpen.value = true
+}
+
+/**
+ * 收起编辑框。
+ *
+ * 没跑就收起也要留住：他可能先敲两行断言，去右边问一句，再回来接着写。
+ * 这里只在内容真的变了时落库，空脚本等于删掉，也照存——下一次运行就回到「只跑顶层」。
+ */
+function closeScript() {
+  scriptOpen.value = false
+  if (scriptDraft.value === driver.value) return
+  driver.value = scriptDraft.value
+  void ipc.handwrite.coachSaveScript(id.value, driver.value).catch(() => { /* 落库失败不挡人，运行时会再存一次 */ })
+}
+
+/** 把编辑框里的脚本跑掉：跑完自动收起，把面板让给结果 */
+function runScriptDraft() {
+  const s = scriptDraft.value
+  driver.value = s
+  scriptOpen.value = false
+  void doRun(s)
 }
 
 /* ---------------- 对话 ---------------- */
@@ -848,7 +900,11 @@ async function ask(text?: string) {
     // 这次是兜底端点回的：得让用户知道，不然他会以为主力模型突然变笨了
     fallbackNote.value = r.fallbackNote ?? ''
     if (r.fallbackNote) toast.info(r.fallbackNote)
-    if (r.msg.scenario) driver.value = r.msg.scenario
+    if (r.msg.scenario) {
+      driver.value = r.msg.scenario
+      // 编辑框开着的时候也得跟上：否则他手里那份还是旧的，一跑就以为 bot 没给
+      if (scriptOpen.value) scriptDraft.value = r.msg.scenario
+    }
     if (r.run) {
       run.value = r.run
       tab.value = r.run.cases.length ? 'cases' : 'out'
@@ -955,7 +1011,14 @@ function partsOf(text: string) {
 
 const greenCount = computed(() => (run.value?.cases ?? []).filter((c) => c.ok).length)
 const redCount = computed(() => (run.value?.cases ?? []).filter((c) => !c.ok).length)
-const hasRun = computed(() => !!run.value && (!!run.value.error || run.value.cases.length > 0 || run.value.logs.length > 0))
+/**
+ * 跑过没有。
+ *
+ * 判据就是「有没有一次运行的结果」——早先要求有 error / cases / logs 三者之一，
+ * 结果「顶层跑通、但既没输出也没断言」被当成没跑过：点了运行，界面还是那张空态，
+ * 看起来跟没反应一模一样。bare（只跑顶层）必须也算跑过。
+ */
+const hasRun = computed(() => !!run.value)
 
 /**
  * 这一段场景全过了：没有报错、有断言、每一条都绿。
@@ -1192,13 +1255,42 @@ function onVisibility() {
             </div>
             <span class="grow" />
             <span v-if="run && tab !== 'debug'" class="micro faint num">{{ run.ms }}ms</span>
-            <button class="btn sm" :disabled="running || !driver.trim()" @click="runNow">
+            <!-- 脚本入口常驻：它不该只在「空态」出现一次。写的人随时能改，不写的人也不碍事 -->
+            <button
+              class="btn sm ghost" :class="{ on: scriptOpen }"
+              :title="driver.trim() ? '看看 / 改改这次的运行脚本' : '自己写一段运行脚本'"
+              @click="scriptOpen ? closeScript() : openScript()"
+            >
+              <Icon name="code" :size="12" /> 脚本
+            </button>
+            <button class="btn sm" :disabled="running || !code.trim()" @click="runNow">
               <Icon name="play" :size="12" /> {{ running ? '跑着…' : '运行' }}
             </button>
             <DockBar k="resp" />
           </div>
 
           <div class="resp-body">
+            <!-- 运行脚本编辑器。放最上面：打开它就是为了敲字，结果让位 -->
+            <div v-if="scriptOpen" class="script-ed">
+              <div class="script-ed-head">
+                <b>运行脚本</b>
+                <span class="micro faint">跑在你的代码之后，能直接调你声明的变量和函数</span>
+              </div>
+              <textarea
+                v-model="scriptDraft" class="script-ta" spellcheck="false" wrap="off"
+                placeholder="check('深拷贝后改原对象，不影响副本', () => {&#10;  const a = { n: 1 }&#10;  const b = deepClone(a)&#10;  a.n = 2&#10;  same(b.n, 1)&#10;})"
+                @keydown.ctrl.enter.prevent="runScriptDraft"
+              />
+              <div class="script-actions">
+                <button class="btn sm" :disabled="running" @click="runScriptDraft">
+                  <Icon name="play" :size="11" /> 跑这段
+                </button>
+                <button class="btn sm ghost" @click="closeScript">收起</button>
+                <span class="grow" />
+                <span class="micro faint">Ctrl + Enter 直接跑</span>
+                <button class="btn sm ghost" :disabled="asking" @click="ask('按我现在的代码出一段场景')">让 Bot 写</button>
+              </div>
+            </div>
             <!-- 全绿横幅：这一段场景他真的扛住了。放在结果最上面，因为它比任何一条断言都重要 -->
             <div v-if="allGreen" class="win" :class="{ burst: celebrating }">
               <span class="win-ic"><Icon name="check" :size="15" /></span>
@@ -1268,20 +1360,33 @@ function onVisibility() {
               </div>
             </template>
 
-            <!-- 空态：第一次进来这里什么都没有，得告诉他「这里会有什么」 -->
+            <!-- 空态：第一次进来这里什么都没有，得告诉他「这里会有什么」，
+                 以及最重要的——这里不是只能等 bot -->
             <div v-else-if="!hasRun" class="resp-empty">
               <Icon name="zap" :size="20" />
               <div>
-                <b>这里跑的是「场景」，不是你的代码本身</b>
+                <b>这里跑的是你的代码 + 一段运行脚本</b>
                 <p>
-                  场景是 bot 按你现在的代码生成的一小段调用：拿具体输入喂你写出来的入口，把结果和期望摆出来对比。
-                  点下面这个按钮，它会照你的写法出一段并当场跑。
+                  点运行会先执行左边代码的顶层，再跑运行脚本：脚本替你造输入、调用你写的入口，把结果和期望摆出来对比。
+                  脚本 Bot 能写，你自己也能写——右上角「脚本」随时打开。
                 </p>
-                <button class="btn" @click="askForScenario">让 Bot 按我的代码出一个场景</button>
+                <div class="empty-actions">
+                  <button class="btn" @click="openScript"><Icon name="code" :size="12" /> 我自己写一段</button>
+                  <button class="btn ghost" :disabled="asking" @click="askForScenario">让 Bot 写一段</button>
+                  <button class="btn ghost" @click="runNow">只跑代码顶层</button>
+                </div>
               </div>
             </div>
 
             <template v-else>
+              <!-- 只跑了顶层（没有运行脚本）：说清楚「这不是失败」，并给一步就能补上 -->
+              <div v-if="run?.bare" class="bare-note">
+                <Icon name="info" :size="12" />
+                <span>这次只执行了你代码的顶层，没有运行脚本，所以没有断言对错。</span>
+                <button type="button" :disabled="asking" @click="openScript">写一段运行脚本</button>
+                <button type="button" :disabled="asking" @click="askForScenario">让 Bot 写</button>
+              </div>
+
               <!-- 错误位置已经直接标在他的代码行上（波浪线 + 行尾气泡）。这里只说
                    「怎么改」和下一步动作——同一句话在行里和行外各说一遍反而更乱 -->
               <div v-if="runError && runError.line" class="err-actions">
@@ -1315,7 +1420,9 @@ function onVisibility() {
                    是两种完全不同的进度感受 -->
               <div v-if="tab === 'cases'" class="cases">
                 <div v-if="!run?.cases.length" class="cases-none">
-                  {{ run?.error ? '代码没跑起来，断言一条都没执行到。' : '这段场景里没有写断言（same / ok）——只看输出就行。' }}
+                  {{ run?.bare
+                    ? '这次没有运行脚本，所以一条断言也没跑。想验证对错，就自己写一段断言，或者让 Bot 出一段场景。'
+                    : run?.error ? '代码没跑起来，断言一条都没执行到。' : '这段场景里没有写断言（same / ok）——只看输出就行。' }}
                 </div>
                 <div
                   v-for="(c, i) in run?.cases ?? []" :key="i"
@@ -1333,7 +1440,9 @@ function onVisibility() {
 
               <!-- 输出：就是 console 的样子。打印的东西原样给，不加工 -->
               <div v-else class="out">
-                <div v-if="!run?.logs.length" class="cases-none">这段场景里没有 console 输出。</div>
+                <div v-if="!run?.logs.length" class="cases-none">
+                  {{ run?.bare ? '代码跑完了，顶层没有 console 输出——它可能只声明了函数。' : '这段场景里没有 console 输出。' }}
+                </div>
                 <div v-for="(l, i) in run?.logs ?? []" :key="i" class="logline" :class="l.level">
                   <span class="lv">{{ l.level }}</span>
                   <span class="tx">{{ l.text }}</span>
@@ -1682,6 +1791,46 @@ function onVisibility() {
 .resp-empty > .ic { color: var(--text-faint) }
 .resp-empty b { display: block; color: var(--text); font-size: var(--fs-base); margin-bottom: 4px }
 .resp-empty p { margin: 0 0 var(--sp-3); line-height: 1.6; max-width: 62ch }
+.empty-actions { display: flex; gap: 6px; flex-wrap: wrap }
+
+/* 「脚本」按钮打开时点亮：它是个切换，不是一次性动作 */
+.pane-head .btn.ghost.on { color: var(--accent); background: color-mix(in oklab, var(--accent) 12%, transparent) }
+
+/* 运行脚本编辑器：自己写脚本的入口 */
+.script-ed {
+  border: 1px solid color-mix(in oklab, var(--accent) 28%, var(--border));
+  background: color-mix(in oklab, var(--accent) 6%, var(--surface));
+  border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3);
+  margin-bottom: var(--sp-3); display: grid; gap: 6px;
+}
+.script-ed-head { display: flex; align-items: baseline; gap: var(--sp-2); flex-wrap: wrap }
+.script-ed-head b { font-size: var(--fs-xs); color: var(--accent) }
+.script-ta {
+  width: 100%; min-height: 108px; resize: vertical;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg); color: var(--text);
+  font-family: var(--mono); font-size: 12px; line-height: 1.6;
+  padding: 8px 10px; tab-size: 2;
+}
+.script-ta:focus { outline: none; border-color: var(--accent) }
+.script-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+
+/* 只跑了顶层：中性提示，不能做成红色报错——他没做错什么 */
+.bare-note {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  border: 1px dashed color-mix(in oklab, var(--accent) 34%, var(--border));
+  background: color-mix(in oklab, var(--accent) 5%, var(--surface));
+  border-radius: var(--r-md); padding: 7px 10px; margin-bottom: var(--sp-3);
+  color: var(--text-dim); font-size: var(--fs-xs);
+}
+.bare-note > .ic { color: var(--accent) }
+.bare-note button {
+  border: 1px solid var(--accent); background: color-mix(in oklab, var(--accent) 12%, transparent);
+  color: var(--accent); cursor: pointer; border-radius: 6px;
+  padding: 2px 9px; font-size: var(--fs-xs);
+}
+.bare-note button:hover:not(:disabled) { background: color-mix(in oklab, var(--accent) 20%, transparent) }
+.bare-note button:disabled { opacity: .55; cursor: default }
 
 .errbox {
   border: 1px solid color-mix(in oklab, var(--bad) 26%, var(--border));
