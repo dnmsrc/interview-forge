@@ -13,7 +13,7 @@
  *   3. 标签按层级给：缩到最远只留八条主枝名，越近逐层展开，叶子名最后出现。
  *      标签做矩形避让，宁可少画也不叠。
  */
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { parseKnowledge, type KEdge, type KNode } from '../atlas/vueMap'
 import { VUE_MAP_SRC } from '../atlas/vueMap.data'
@@ -68,6 +68,20 @@ const hint = ref('')
 const router = useRouter()
 /** all = 全览（默认看整棵树）；learn = 只显示已点亮的，做题一点点长出来 */
 const mode = ref<'all' | 'learn'>('all')
+/** 记住上次停在哪个模式：学习是连续的事，不该每次重进都掉回全览 */
+const MODE_KEY = 'atlas.mode.v1'
+try {
+  if (localStorage.getItem(MODE_KEY) === 'learn') mode.value = 'learn'
+} catch {
+  /* 读不到就用默认值 */
+}
+watch(mode, (v) => {
+  try {
+    localStorage.setItem(MODE_KEY, v)
+  } catch {
+    /* ignore */
+  }
+})
 /** 题库判定为已点亮的考点，启动时换算成树节点名 */
 const litNames = ref<Set<string>>(new Set())
 /** 题库里没有对应考点的节点：学习者自己确认学会，存本地叠加 */

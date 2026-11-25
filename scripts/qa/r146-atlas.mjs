@@ -54,21 +54,28 @@ const zoom = async (dy, times) => {
   await sleep(1000)
 }
 
+// 页内状态会被 KeepAlive 记住（上次停在「学习」模式），先点回全览，保证断言针对整棵树
+await cdp.evaluate(`return (() => {
+  const b = [...document.querySelectorAll('.ax-seg button')].find(x => x.textContent.trim() === '全览')
+  if (b) b.click()
+})()`)
+await sleep(700)
+
 // 1. 首屏
 let o = await overlap()
 assert(o.n >= 20 && o.pairs === 0, `首屏标签重叠: ${JSON.stringify(o)}`)
 await cdp.shot('data/qa/r146-1-tree.png')
 
-// 2. 最远：只剩八条主枝 + 主干
-await zoom(-120, 30)
+// 2. 最远：只剩八条主枝 + 主干（deltaY>0 = 滚轮向下 = 拉远）
+await zoom(120, 30)
 o = await overlap()
 assert(o.n <= 12 && o.pairs === 0, `最远档应是概括层: ${JSON.stringify(o)}`)
 await cdp.shot('data/qa/r146-2-far.png')
 
-// 3. 复位后再连续放大到底，确认没有卡死在某处
+// 3. 复位后再连续放大到底，确认没有卡死在某处（deltaY<0 = 滚轮向上 = 推近）
 await cdp.evaluate(`return (() => { document.querySelectorAll('.ax-btn')[0].click() })()`)
 await sleep(1100)
-await zoom(120, 22)
+await zoom(-120, 22)
 o = await overlap()
 assert(o.pairs === 0, `放大后标签重叠: ${JSON.stringify(o)}`)
 await cdp.shot('data/qa/r146-3-leaf.png')
