@@ -329,6 +329,8 @@ function render() {
   // 相机状态调试钩子：QA 要断言缩放方向，靠投影均值反推不可靠（朝向一变就失真）
   ;(globalThis as unknown as Record<string, unknown>).__atlasCam = cam
   ;(globalThis as unknown as Record<string, unknown>).__atlasGoal = goal
+  ;(globalThis as unknown as Record<string, unknown>).__atlasStep = stepCamera
+  ;(globalThis as unknown as Record<string, unknown>).__atlasDrag = () => !!drag
   projected.clear()
 
   const maxLabelDepth = labelDepth()
@@ -467,8 +469,12 @@ function render() {
   for (const it of labeled) drawLabel(it.node, it.at, Math.min(1, it.vis * it.dim))
 }
 
-function frame() {
-  // 阻尼：拖动直接写 goal，相机追上去。
+/**
+ * 相机步进：一帧的阻尼 + 惯性。
+ * 单独抽出来有两个原因：一是 frame 只剩「步进 + 渲染 + 排下一帧」，
+ * 二是隐藏窗口里 rAF 会被节流，QA 必须能手推 N 帧才能测出真实手感。
+ */
+function stepCamera() {
   // 拖拽中把跟随系数调大（贴身跟手），松手回落到较软的系数（惯性收得自然）。
   const follow = drag ? 0.46 : 0.22
   cam.yaw += (goal.yaw - cam.yaw) * follow
@@ -486,6 +492,10 @@ function frame() {
     vYaw *= 0.93
     vPitch *= 0.93
   }
+}
+
+function frame() {
+  stepCamera()
 
   // 画崩一次不该让整页停摆：异常照记，下一帧继续
   try {
