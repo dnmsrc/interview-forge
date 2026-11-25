@@ -26,8 +26,17 @@ for (let i = 1; i <= 8; i++) {
       problems.push(`g${i} 缺正文：${n}`)
       continue
     }
-    if (/\n/.test(body)) problems.push(`g${i} 正文含换行：${n}`)
-    if (body.trim().length < 30) problems.push(`g${i} 正文过短(${body.trim().length})：${n}`)
+    const text = body.trim()
+    // 新版正文允许分段（新手视角：场景 / 用法 / 坑），但最多三段，别变成文章
+    const paras = text.split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean)
+    if (paras.some((p) => p.includes('\n'))) problems.push(`g${i} 段内有裸换行：${n}`)
+    if (paras.length > 3) problems.push(`g${i} 段落过多(${paras.length})：${n}`)
+    if (text.length < 120) problems.push(`g${i} 正文过短(${text.length})：${n}`)
+    if (text.length > 540) problems.push(`g${i} 正文过长(${text.length})：${n}`)
+    // 旧文案的毛病是「总结体开头」：第一句就归纳，假设读者已有上下文
+    const BANNED = ['这一块', '它是', '本质上', '核心在于', '共同点', '所谓', '总的来说', '本节点', '这段']
+    const head = BANNED.find((w) => paras[0].startsWith(w))
+    if (head) problems.push(`g${i} 仍是总结体开头（“${head}”）：${n}`)
     if (note[n]) problems.push(`重复节点名：${n}`)
     note[n] = body.trim()
   }
@@ -47,7 +56,7 @@ if (problems.length) {
  * 它是切分边界，正文单独给一条。
  */
 const EXTRA = {
-  Vue: '整棵树的主干，往下分成模板与指令、响应式、组件、组合式 API、生命周期、路由与状态、工程化与生态、底层原理八条枝。建议先顺着一条主枝从上往下走通，遇到易混或陷阱再横向跳到别的枝。'
+  Vue: '这棵树是 Vue 的地图，八个主干各管一块：模板与指令（页面上写什么）、响应式（数据变了页面为什么跟着变）、组件（怎么把页面拆成块）、组合式 API（逻辑怎么组织）、生命周期（代码在什么时候跑）、路由与状态（多个页面怎么切、数据怎么共享）、工程化与生态（构建和周边工具）、底层原理（源码级怎么实现）。别从根往下挨个点，从「模板与指令」那条枝的浅层开始走，能最快跑出第一个能动的页面。'
 }
 for (const [k, v] of Object.entries(EXTRA)) {
   if (!note[k]) note[k] = v
