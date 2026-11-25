@@ -19,6 +19,7 @@ import { parseKnowledge, type KEdge, type KNode } from '../atlas/vueMap'
 import { VUE_MAP_SRC } from '../atlas/vueMap.data'
 import { layoutTree, type Placed, type Vec3 } from '../atlas/layout'
 import { BANK_NODE_TO_TREE, BANK_TOPIC_TO_BRANCH, TREE_TO_BANK_NODE } from '../atlas/nodeMap'
+import { buildStages } from '../atlas/learnPath'
 import { VUE_NOTES } from '../atlas/vueNotes'
 import { ipc } from '../lib/ipc'
 import type { GraphNode } from '@shared/types'
@@ -89,6 +90,75 @@ const manualLit = ref<Set<string>>(new Set())
 const litLoading = ref(true)
 const LIT_KEY = 'atlas.manualLit.v1'
 
+/* -------------------------------- 学习路线 -------------------------------- */
+
+/**
+ * 学习模式全暗时最大的问题是「不知道先点哪」。这里给一条有阶段的路线：
+ * 阶段按「先跑出页面 → 懂响应式 → 路由 → 工程化 → 源码」排，阶段内父在子前、兄弟由易到难。
+ * 它不是点亮规则（点亮仍由题库或手动标记决定），只是推荐顺序 + 一个明确的入口。
+ */
+const STAGES = buildStages(MAP.nodes)
+const STAGE_KEY = 'atlas.skippedStages.v1'
+const skippedStages = ref<Set<string>>(new Set())
+try {
+  const raw = localStorage.getItem(STAGE_KEY)
+  if (raw) skippedStages.value = new Set<string>(JSON.parse(raw))
+} catch {
+  /* ignore */
+}
+watch(
+  skippedStages,
+  (v) => {
+    try {
+      localStorage.setItem(STAGE_KEY, JSON.stringify([...v]))
+    } catch {
+      /* ignore */
+    }
+  },
+  { deep: true }
+)
+/** 当前阶段：第一个还有未点亮节点的、没被跳过的阶段 */
+const currentStage = computed(() => {
+  for (const st of STAGES) {
+    if (skippedStages.value.has(st.id)) continue
+    if (st.nodes.some((n) => !litIds.value.has(n.id))) return st
+  }
+  return STAGES[STAGES.length - 1]
+})
+const stageNo = computed(() => Math.max(1, STAGES.indexOf(currentStage.value) + 1))
+const stageIds = computed(() => new Set(currentStage.value.nodes.map((n) => n.id)))
+const stageDone = computed(() => currentStage.value.nodes.filter((n) => litIds.value.has(n.id)).length)
+const stageTotal = computed(() => currentStage.value.nodes.length)
+const stagePct = computed(() =>
+  stageTotal.value ? Math.round((stageDone.value / stageTotal.value) * 100) : 0
+)
+/**
+ * 推荐的下一个节点：阶段内第一个没点亮的。
+ * 优先挑「当前可见」的——学习模式只画可见集，推荐一个看不见的节点等于没推荐。
+ */
+const nextNode = computed<KNode | null>(() => {
+  const cand = currentStage.value.nodes.filter((n) => !litIds.value.has(n.id))
+  if (!cand.length) return null
+  const vis = learnVisible.value
+  const visible = cand.filter((n) => !vis || vis.has(n.id))
+  // 根和主枝是目录不是知识点：从枝下第一个具体节点起步，别让人从一句概括开始学
+  const concrete = visible.filter((n) => n.depth >= 2)
+  return concrete[0] ?? visible[0] ?? cand[0]
+})
+
+function startFromHere(): void {
+  const n = nextNode.value
+  if (!n) return
+  mode.value = 'learn'
+  focusNode(n.id)
+}
+
+function skipStage(): void {
+  const s = new Set(skippedStages.value)
+  s.add(currentStage.value.id)
+  skippedStages.value = s
+}
+
 let ctx: CanvasRenderingContext2D | null = null
 let cssW = 800
 let cssH = 600
@@ -157,6 +227,9 @@ const learnVisible = computed<Set<string> | null>(() => {
     for (const n of MAP.nodes) if (n.depth <= 2) keep.add(n.id)
     return keep
   }
+  // 当前阶段的节点也画出来：左侧引导说「这一段该学」，画面就得能看到这一段。
+  // 否则点亮的若是别的枝，当前阶段整枝不可见，推荐会退化成主干本身。
+  for (const id of stageIds.value) keep.add(id)
   // 前沿只展开一层：先取快照，避免边遍历边往同一个 Set 里加
   for (const id of [...keep]) {
     for (const n of MAP.nodes) if (n.parentId === id) keep.add(n.id)
@@ -169,8 +242,53 @@ const isLit = (id: string) => litIds.value.has(id)
 
 /** 选中节点的正文；题库没有的节点返回空串 */
 const selectedNote = computed(() => (selected.value ? VUE_NOTES[selected.value.name] ?? '' : ''))
+/**
+ * 正文按空行分段，段内的 `xxx` 认成代码片段。
+ * 为什么不直接 v-html：内容是自动生成的，走 v-html 等于把整页安全押在生成脚本上；
+ * 拆成段 + 代码片后由 Vue 正常转义渲染，正文里写什么都不会变成标签。
+ */
+type NoteSeg = { code: boolean; text: string }
+const NOTE_PARAS = computed<NoteSeg[][]>(() => {
+  if (!selectedNote.value) return []
+  return selectedNote.value
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) =>
+      p
+        .split(/(`[^`]+`)/g)
+        .filter(Boolean)
+        .map((s) =>
+          s.length > 1 && s.startsWith('`') && s.endsWith('`')
+            ? { code: true, text: s.slice(1, -1) }
+            : { code: false, text: s }
+        )
+    )
+})
 /** 选中节点对应的题库考点（没有就不能「练这个考点」） */
 const selectedBankId = computed(() => (selected.value ? TREE_TO_BANK_NODE[selected.value.name] ?? '' : ''))
+/**
+ * 实际能练的考点。概括层（根、主枝）自己没有题，此时往下找最近一个能定向练习的子孙——
+ * 别让 query 空掉：练习页没 node 参数就随机抽全库题，抽到最难的，对刚点进来的人等于劝退。
+ */
+const practiceBank = computed(() => {
+  if (selectedBankId.value) return selectedBankId.value
+  const root = selected.value
+  if (!root) return ''
+  const queue = [root.id]
+  const seen = new Set<string>()
+  while (queue.length) {
+    const id = queue.shift()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    const node = BY_ID.get(id)
+    if (!node) continue
+    const bid = TREE_TO_BANK_NODE[node.name]
+    if (bid) return bid
+    for (const c of MAP.nodes) if (c.parentId === id) queue.push(c.id)
+  }
+  return ''
+})
 /** 选中节点的点亮是不是题库判的（题库判的不能手动取消，否则会跟后端打架） */
 const fromBank = computed(() => (selected.value ? litNames.value.has(selected.value.name) : false))
 
@@ -241,7 +359,7 @@ async function loadLit() {
 }
 
 function practiceNode() {
-  const bank = selectedBankId.value
+  const bank = practiceBank.value
   router.push({ name: 'practice', query: bank ? { node: bank } : {} })
 }
 
@@ -355,6 +473,33 @@ function drawLabel(node: KNode, at: Screen, strength: number) {
   }
 }
 
+/** 学习模式的起点标记：先占一个标签盒，后面的标签会自然避开它 */
+function drawStartTag(at: Screen, px: number): void {
+  if (!ctx) return
+  const g = ctx
+  const label = '从这里开始'
+  g.font = '600 10.5px ui-sans-serif, "Segoe UI", system-ui, sans-serif'
+  const w = g.measureText(label).width
+  const padX = 6
+  const h = 17
+  const x = at.x - (w + padX * 2) / 2
+  const y = at.y + px + 8
+  if (y + h > cssH - 2 || x < 2 || x + w + padX * 2 > cssW - 2) return
+  const box = { x1: x, y1: y, x2: x + w + padX * 2, y2: y + h }
+  boxes.push(box)
+  g.fillStyle = 'rgba(9, 14, 28, 0.92)'
+  g.strokeStyle = 'rgba(127, 214, 255, 0.62)'
+  g.lineWidth = 1
+  g.beginPath()
+  g.roundRect(box.x1, box.y1, box.x2 - box.x1, h, 5)
+  g.fill()
+  g.stroke()
+  g.fillStyle = '#a8ddff'
+  g.textBaseline = 'middle'
+  g.fillText(label, box.x1 + padX, box.y1 + h / 2 + 0.5)
+  g.textBaseline = 'top'
+}
+
 function render() {
   if (!ctx) return
   const g = ctx
@@ -402,8 +547,15 @@ function render() {
     const px = Math.min(isBranch ? 13 : 11, Math.max(isBranch ? 3.2 : 0.7, rawPx))
     const vis = isBranch ? 1 : smooth(0.55, 1.9, rawPx)
     if (vis <= 0.01) continue
-    // 学习模式里没点亮的就是「下一步能学的」前沿，压暗，跟已点亮的一眼分开
-    const dim = visSet ? (litIds.value.has(node.id) ? 1 : 0.32) : 1
+    // 学习模式里没点亮的就是「下一步能学的」前沿，压暗，跟已点亮的一眼分开；
+    // 当前阶段内的点再亮一档，让「这段该学什么」在画面里也有层次，而不只是靠左侧说明
+    const dim = visSet
+      ? litIds.value.has(node.id)
+        ? 1
+        : stageIds.value.has(node.id)
+          ? 0.52
+          : 0.3
+      : 1
     items.push({ node, at, vis, px, dim, alpha: Math.min(1, 0.42 + node.depth * -0.04 + vis * 0.6) * dim })
   }
 
@@ -509,6 +661,21 @@ function render() {
       g.stroke()
     }
     g.globalAlpha = 1
+  }
+
+  // 学习模式：给「下一步」画一颗唯一的呼吸光环 + 一句「从这里开始」。
+  // 只推荐一个——同时点亮十个候选，等于又回到「不知道点哪」。
+  const start = visSet && nextNode.value
+    ? items.find((i) => i.node.id === nextNode.value!.id)
+    : null
+  if (start) {
+    const t = (performance.now() % 2600) / 2600
+    g.beginPath()
+    g.arc(start.at.x, start.at.y, start.px + 3.5 + t * 8, 0, TAU)
+    g.strokeStyle = `rgba(140, 205, 255, ${0.5 * (1 - t)})`
+    g.lineWidth = 1.3
+    g.stroke()
+    drawStartTag(start.at, start.px)
   }
 
   // 标签：层级优先（主枝先占位），同级里子树大的优先
@@ -707,6 +874,18 @@ onMounted(() => {
     /* ignore */
   }
   loadLit()
+
+  // 调试钩子：QA 要断言「推荐了哪个节点」「当前第几阶段」，靠读画面文字不可靠
+  const hook = globalThis as unknown as Record<string, unknown>
+  hook.__atlasGuide = () => ({
+    stage: currentStage.value.id,
+    stageName: currentStage.value.name,
+    next: nextNode.value?.id ?? null,
+    nextName: nextNode.value?.name ?? null,
+    done: stageDone.value,
+    total: stageTotal.value
+  })
+  hook.__atlasSel = () => selectedId.value
 })
 
 onBeforeUnmount(() => {
@@ -731,8 +910,22 @@ onBeforeUnmount(() => {
       />
       <div v-if="hint" class="ax-hint">{{ hint }}</div>
 
-      <div v-if="mode === 'learn' && !litLoading && litCount === 0" class="ax-coach">
-        还没有点亮的知识点。做题答对，对应节点会自己亮起来；想先看内容，点任意节点就行。
+      <div v-if="mode === 'learn'" class="ax-guide">
+        <div class="ax-gd-head">
+          <b>第 {{ stageNo }} 阶段 · {{ currentStage.name }}</b>
+          <span class="ax-gd-count">{{ stageDone }} / {{ stageTotal }}</span>
+        </div>
+        <div class="ax-gd-hint">{{ currentStage.hint }}</div>
+        <div class="ax-gd-bar"><i :style="{ width: stagePct + '%' }" /></div>
+        <div class="ax-gd-next">
+          <template v-if="nextNode">下一步：<b>{{ nextNode.name }}</b></template>
+          <template v-else>这一阶段都点过了，跳过它继续</template>
+        </div>
+        <div class="ax-gd-row">
+          <button class="ax-gd-go" :disabled="!nextNode" @click="startFromHere">从这里开始</button>
+          <button class="ax-gd-skip" @click="skipStage">{{ nextNode ? '跳过本阶段' : '下一阶段' }}</button>
+        </div>
+        <div class="ax-gd-foot">点亮靠做题判对，题库没覆盖的可以手动「标记已学」；这里只是建议顺序。</div>
       </div>
 
       <div class="ax-tools">
@@ -769,7 +962,14 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <p v-if="selected.desc" class="ax-cd-desc">{{ selected.desc }}</p>
-        <div v-if="selectedNote" class="ax-cd-note">{{ selectedNote }}</div>
+        <div v-if="selectedNote" class="ax-cd-note">
+          <p v-for="(para, i) in NOTE_PARAS" :key="i">
+            <template v-for="(seg, j) in para" :key="j">
+              <code v-if="seg.code">{{ seg.text }}</code>
+              <template v-else>{{ seg.text }}</template>
+            </template>
+          </p>
+        </div>
         <div v-else class="ax-cd-note ax-cd-note--empty">这一条还没有正文：先看上面的说明，或者直接去练这一支。</div>
         <div class="ax-cd-meta">
           <span>{{ selectedKids }} 个下级</span>
@@ -789,7 +989,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="ax-cd-actions">
           <button class="ax-cd-practice" @click="practiceNode">
-            {{ selectedBankId ? '练这个考点' : '去练习' }}
+            {{ selectedBankId ? '练这个考点' : practiceBank ? '练这一支的题目' : '去练习' }}
           </button>
         </div>
         <div v-if="childNames.length" class="ax-cd-kids">
@@ -817,13 +1017,39 @@ onBeforeUnmount(() => {
   padding: 6px 10px; border-radius: 8px; pointer-events: none;
 }
 
-.ax-coach {
-  position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%);
-  max-width: 540px; text-align: center; font-size: 11.5px; line-height: 1.62;
-  color: #99a9c4; background: rgba(8, 12, 24, 0.74);
-  border: 1px solid rgba(122, 162, 255, 0.14); border-radius: 9px;
-  padding: 8px 14px; pointer-events: none;
+.ax-guide {
+  position: absolute; left: 14px; top: 52px; width: 292px;
+  background: rgba(11, 16, 30, 0.92); border: 1px solid rgba(122, 162, 255, 0.18);
+  border-radius: 11px; padding: 10px 12px 9px; backdrop-filter: blur(8px);
+  font-size: 11px; color: #9fb0cc; line-height: 1.5;
 }
+.ax-gd-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px }
+.ax-gd-head b { font-size: 11.5px; color: #d8e4f8; font-weight: 600 }
+.ax-gd-count { font-size: 10px; color: #7fd6ff; font-variant-numeric: tabular-nums }
+.ax-gd-hint { margin-top: 5px; color: #8fa1bd; font-size: 10.5px; line-height: 1.55 }
+.ax-gd-bar {
+  margin-top: 7px; height: 3px; border-radius: 2px;
+  background: rgba(122, 162, 255, 0.12); overflow: hidden;
+}
+.ax-gd-bar i {
+  display: block; height: 100%; border-radius: 2px;
+  background: linear-gradient(90deg, #6ea8ff, #7fd6ff); transition: width 0.25s;
+}
+.ax-gd-next { margin-top: 7px; color: #b6c6de }
+.ax-gd-next b { color: #e6eeff; font-weight: 600 }
+.ax-gd-row { display: flex; gap: 6px; margin-top: 9px; align-items: center }
+.ax-gd-go {
+  padding: 5px 12px; border-radius: 7px; cursor: pointer; font-size: 11px; font-weight: 600;
+  color: #0b1020; background: #8fb8f5; border: 0;
+}
+.ax-gd-go:hover:not(:disabled) { background: #a6c9fb }
+.ax-gd-go:disabled { opacity: 0.45; cursor: default }
+.ax-gd-skip {
+  padding: 5px 10px; border-radius: 7px; cursor: pointer; font-size: 10.5px;
+  background: rgba(122, 162, 255, 0.1); border: 1px solid rgba(122, 162, 255, 0.18); color: #a9bcd9;
+}
+.ax-gd-skip:hover { background: rgba(122, 162, 255, 0.2); color: #d5e2f7 }
+.ax-gd-foot { margin-top: 8px; font-size: 9.5px; color: #6f8098; line-height: 1.5 }
 
 .ax-tools {
   position: absolute; right: 12px; top: 10px; display: flex; align-items: center; gap: 6px;
@@ -862,6 +1088,14 @@ onBeforeUnmount(() => {
 .ax-cd-note {
   margin-top: 8px; font-size: 11.5px; line-height: 1.68; color: #c3d0e4;
   max-height: 34vh; overflow-y: auto; padding-right: 2px;
+}
+.ax-cd-note p + p { margin-top: 7px }
+.ax-cd-note code {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 10.5px; padding: 1px 4px; border-radius: 4px;
+  background: rgba(122, 162, 255, 0.13); color: #bcd8ff;
+  /* 新正文里的示例常常是整行模板（<component :is='x'>），nowrap 会横向溢出卡片 */
+  white-space: normal; overflow-wrap: anywhere;
 }
 .ax-cd-note--empty { color: #7d8ba6 }
 .ax-cd-actions { display: flex; gap: 6px; margin-top: 9px }

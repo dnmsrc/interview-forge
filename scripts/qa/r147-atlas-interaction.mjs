@@ -140,7 +140,7 @@ await sleep(400)
 
 /* ----------------------------------- 点亮制 --------------------------------- */
 
-await cdp.evaluate(`localStorage.removeItem('atlas.manualLit.v1'); return 1`)
+await cdp.evaluate(`localStorage.removeItem('atlas.manualLit.v1'); localStorage.removeItem('atlas.skippedStages.v1'); return 1`)
 await cdp.reloadHard(2600)
 await cdp.nav('/atlas')
 await sleep(2000)
@@ -150,10 +150,11 @@ await sleep(900)
 const cold = await cdp.evaluate(`return JSON.stringify({
   nodes: __atlasPts.size,
   scale: document.querySelector('.ax-scale')?.textContent.trim() ?? '',
-  coach: !!document.querySelector('.ax-coach')
+  guide: document.querySelector('.ax-guide')?.innerText ?? ''
 })`).then(JSON.parse)
 assert(cold.nodes > 20, `零点亮时也要给可下手的起点，实际只有 ${cold.nodes} 个点`)
-assert(cold.coach, '零点亮时应给出「怎么点亮」的提示')
+assert(/第 1 阶段/.test(cold.guide), `零点亮时应停在第 1 阶段，实际: ${cold.guide.slice(0, 40)}`)
+assert(cold.guide.includes('从这里开始'), '引导条要给出明确的起点按钮')
 
 // 塞三个已点亮，看是否只长对应的枝
 const LIT = ['Proxy 拦截', 'diff 算法', '模块拆分']
@@ -166,11 +167,12 @@ await sleep(900)
 const litState = await cdp.evaluate(`return JSON.stringify({
   nodes: __atlasPts.size,
   scale: document.querySelector('.ax-scale')?.textContent.trim() ?? '',
-  coach: !!document.querySelector('.ax-coach')
+  guide: document.querySelector('.ax-guide')?.innerText ?? ''
 })`).then(JSON.parse)
 assert(/已点亮 3 \/ 306/.test(litState.scale), `进度不对: ${litState.scale}`)
 assert(litState.nodes > 3 && litState.nodes < 306, `点亮 3 个后应是稀疏视图，实际 ${litState.nodes} 个点`)
-assert(!litState.coach, '有点亮后不该再显示引导')
+// 引导常驻（指出下一段该学什么），不再像旧的 coach 只在零点亮时出现
+assert(litState.guide.includes('阶段'), '学习模式应一直有阶段引导')
 await cdp.shot('data/qa/r147-learn-lit.png')
 
 /* ---------------------------------- 详情卡 ---------------------------------- */
