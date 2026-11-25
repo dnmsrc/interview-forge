@@ -42,6 +42,17 @@ if (problems.length) {
   process.exit(1)
 }
 
+/**
+ * 分组是按「主干」切的，根节点自己不是任何一条主干，所以不在任何一组的输入里。
+ * 它是切分边界，正文单独给一条。
+ */
+const EXTRA = {
+  Vue: '整棵树的主干，往下分成模板与指令、响应式、组件、组合式 API、生命周期、路由与状态、工程化与生态、底层原理八条枝。建议先顺着一条主枝从上往下走通，遇到易混或陷阱再横向跳到别的枝。'
+}
+for (const [k, v] of Object.entries(EXTRA)) {
+  if (!note[k]) note[k] = v
+}
+
 const total = Object.keys(note).length
 const lines = Object.keys(note).map((k) => `  ${JSON.stringify(k)}: ${JSON.stringify(note[k])}`)
 const ts = `/**
