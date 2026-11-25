@@ -1,7 +1,7 @@
 import { app, BrowserWindow, Menu, shell } from 'electron'
 import { join, dirname } from 'node:path'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
-import { initDatabase, resolveDataDir, settingGet, seedStats } from './db'
+import { initDatabase, resolveDataDir, settingGet, seedStats, bootDatabase } from './db'
 import { registerIpc } from './ipc'
 import * as detachSvc from './services/detach'
 
@@ -161,8 +161,10 @@ function buildMenu() {
 
 /** 每周自动扩充（默认关；开启后距上次更新超 7 天且在用的端点可用时静默跑） */
 async function maybeAutoUpdate() {
-  if (!settingGet<boolean>('bank.autoWeekUpdate')) return
+  // settingGet 也会摸库：库没就绪时它抛的是 unhandledRejection（启动日志里那条
+  // 「数据库尚未初始化」就是这么来的），所以判断本身也得在 try 里。
   try {
+    if (!settingGet<boolean>('bank.autoWeekUpdate')) return
     const { get } = await import('./db')
     const last = get?.<{ created_at: string }>(`SELECT created_at FROM bank_versions WHERE kind='update' ORDER BY created_at DESC LIMIT 1`)?.created_at
     if (last && Date.now() - new Date(last.replace(' ', 'T')).getTime() < 7 * 86400000) return
@@ -186,13 +188,14 @@ if (!gotLock) {
     win.focus()
   })
   app.on('child-process-gone', (_e, d) => bootLog(`child-process-gone ${JSON.stringify(d)}`))
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     bootLog(`ready electron=${process.versions.electron} node=${process.versions.node} chrome=${process.versions.chrome} data=${process.env.FORGE_DATA_DIR}`)
-    try {
-      initDatabase()
-    } catch (e: any) {
-      bootLog(`[db] 初始化失败：${String(e?.stack || e)}`)
-    }
+    // 多开时几个实例指向同一个 data/app.db，撞锁是暂时的：另一个实例可能正处在
+    // 加列迁移或 seed 的写事务里。只试一次就把「库被占用」判成终局，等于让用户
+    // 开出一个功能全废的空壳。bootDatabase 内部按 locked/busy 重试，别的原因立刻放弃。
+    const boot = await bootDatabase()
+    for (const t of boot.tries) bootLog(`[db] 初始化失败（第 ${t.n}/${boot.attempts} 次）：${t.error}`)
+    if (!boot.ok) bootLog(`[db] 放弃初始化：${boot.reason}`)
     if (seedStats?.error) bootLog(`[db] 题库导入报错：${seedStats.error}`)
     else if (seedStats) bootLog(`[db] 导入 节点${seedStats.nodes} 题目${seedStats.questions} 变体${seedStats.variants}`)
     try {

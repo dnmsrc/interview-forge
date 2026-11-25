@@ -6,6 +6,7 @@ import Icon from './components/Icon.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import RiseHost from './components/RiseHost.vue'
 import { useNaiveTheme } from './lib/theme'
+import { ipc } from './lib/ipc'
 
 const store = useForgeStore()
 const route = useRoute()
@@ -69,7 +70,32 @@ onMounted(() => {
   theme.set(theme.themeMode.value)
   window.addEventListener('keydown', onGlobalKey)
   void store.boot()
+  void checkDb()
 })
+
+/* ---------- 启动自检：库没起来时说清原因，并允许原地重试 ----------
+ * 事故现场：打开手写代码，整块报「数据库尚未初始化」，然后什么都不能用。
+ * 真因是另一个实例占着 data/app.db。那种情况下用户唯一能做的就是关掉别的窗口，
+ * 但界面既没说是这个原因，也没给他「关掉之后试着救回来」的按钮 —— 只能重开应用，
+ * 而重开会再撞同一把锁，看起来就像彻底坏了。 */
+const dbIssue = ref('')
+const dbRetrying = ref(false)
+async function checkDb() {
+  const h = await ipc.boot.health().catch(() => null)
+  if (h && !h.ok) dbIssue.value = h.reason
+}
+async function retryDb() {
+  dbRetrying.value = true
+  try {
+    const r = await ipc.boot.retryDb()
+    if (r.ok) { location.reload(); return }   // 库通了就整页重来：所有页面都按「库可用」写的
+    dbIssue.value = r.reason
+  } catch (e: any) {
+    dbIssue.value = String(e?.message ?? e)
+  } finally {
+    dbRetrying.value = false
+  }
+}
 onUnmounted(() => window.removeEventListener('keydown', onGlobalKey))
 watch(
   () => route.path,
@@ -128,6 +154,13 @@ watch(
       </aside>
 
       <div class="main">
+        <!-- 启动自检失败横幅：库没起来时每个页面各报一句，但只有这里能说清「是同一件事、
+             而且能点重试」。不显示在独立窗口里（那扇窗只装写字台，横幅会挤掉正文）。 -->
+        <div v-if="dbIssue && !standalone" class="db-flag">
+          <Icon name="alert" :size="15" />
+          <span class="db-flag-txt" :title="dbIssue">{{ dbIssue }}</span>
+          <button class="db-flag-btn" :disabled="dbRetrying" @click="retryDb">{{ dbRetrying ? '重试中…' : '重试' }}</button>
+        </div>
         <header v-if="!standalone" class="topbar">
           <button class="icon-btn" :aria-label="rail ? '展开侧栏' : '收起侧栏'" :title="(rail ? '展开侧栏 ' : '收起侧栏 ') + '⌘B'" @click="rail = !rail">
             <Icon name="panelLeft" :size="17" />
@@ -180,6 +213,22 @@ watch(
 </template>
 
 <style scoped>
+/* 启动自检失败横幅：一条、可点重试，不再让每个页面各报一句 */
+.db-flag {
+  display: flex; align-items: center; gap: 10px;
+  margin: 10px 16px 0; padding: 9px 12px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--bad) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent);
+  color: var(--bad); font-size: var(--fs-base);
+}
+.db-flag-txt { flex: 1; min-width: 0; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.db-flag-btn {
+  flex: none; padding: 4px 12px; border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--bad) 45%, transparent);
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.db-flag-btn:disabled { opacity: .6; cursor: default; }
 .nav-item {
   position: relative; display: flex; align-items: center; gap: 10px; padding: 8px 10px;
   border-radius: var(--r-md); color: var(--text-dim); text-decoration: none;

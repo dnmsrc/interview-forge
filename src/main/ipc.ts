@@ -2,7 +2,7 @@ import { ipcMain, shell, app } from 'electron'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { resolveDataDir, contentRoot, settingGet, settingSet, reloadContent, get } from './db'
+import { resolveDataDir, contentRoot, settingGet, settingSet, reloadContent, get, dbReady, dbFailReason, bootDatabase } from './db'
 import type { ForgeApi, ExplainRunResult, TutorChatResult } from '../shared/api'
 import type { AppSettings, FallbackConfig } from '../shared/types'
 import * as graphSvc from './services/graph'
@@ -31,6 +31,24 @@ import { questionOf } from './services/grading'
 const projectRoot = () => process.env.FORGE_ROOT || join(__dirname, '..', '..', '..')
 
 export const impl = {
+  /**
+   * 启动自检。库没起来时，界面上每一个页面都会各自报一句错（手写台「工作台没打开」、
+   * 侧栏永远「加载中」），但没人告诉用户这是同一件事、更没告诉他怎么办。
+   * health 让顶栏能挂一条统一的横幅 + 一个「重试」。
+   */
+  boot: {
+    async health() {
+      return { ok: dbReady(), reason: dbFailReason(), dataDir: resolveDataDir() }
+    },
+    /**
+     * 重新初始化数据库。撞锁时用户关掉另一个窗口、点这里就能救回来，
+     * 不必重开应用（重开仍会撞同一把锁，看起来更像「彻底坏了」）。
+     */
+    async retryDb() {
+      const r = await bootDatabase()
+      return { ok: r.ok, reason: r.reason, tries: r.tries.length }
+    },
+  },
   app: {
     async paths() {
       return { db: join(resolveDataDir(), 'app.db'), content: contentRoot(), snapshots: join(projectRoot(), 'snapshots') }

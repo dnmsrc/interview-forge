@@ -750,6 +750,8 @@ export type ProjectDiagResult = ProjectDiag | ExplainErr
 /** preload 据此生成同名桥接方法（必须与主进程 impl 的方法名一一对应） */
 export const API_METHODS: Record<string, string[]> = {
   app: ['paths', 'openExternal', 'reveal', 'versions'],
+  // 启动自检：库没起来时统一说明原因，并允许在不重开应用的情况下重试
+  boot: ['health', 'retryDb'],
   // 整体脱离主窗口：写字台搬进独立的真窗口（可最大化 / 全屏 / 拖到任意显示器）
   win: ['openDetached', 'closeDetached', 'toggleFullscreen', 'detachState'],
   bank: ['stats', 'gaps', 'update', 'versions', 'rollback', 'reload', 'validate'],
@@ -773,6 +775,11 @@ export const API_METHODS: Record<string, string[]> = {
 
 /** 渲染进程可调用的全部能力；主进程实现必须 satisfies 这个形状 */
 export interface ForgeApi {
+  boot: {
+    /** 库是否可用；不可用时 reason 是「能照着做」的那句话，不是内部术语 */
+    health(): Promise<{ ok: boolean; reason: string; dataDir: string }>
+    retryDb(): Promise<{ ok: boolean; reason: string; tries: number }>
+  }
   app: {
     paths(): Promise<{ db: string; content: string; snapshots: string }>
     openExternal(url: string): Promise<void>
