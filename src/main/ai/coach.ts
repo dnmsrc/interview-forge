@@ -188,12 +188,19 @@ function digestRun(run: CoachRun | null): string {
  * 他要参考就给参考，但怎么运行必须以他实际的代码跑出来为准。
  */
 function systemPrompt(p: CoachProfile): string {
+  /**
+   * 声明了纯 JS 的题，把「不许用浏览器 API」写成硬约束。
+   * 只靠「宿主没有 DOM」不够：模型会顺口建议「用 DOMParser 一行搞定」，
+   * 而这一关考的恰恰是手写扫描本身——那是把题目做废的捷径，不是解法。
+   */
+  const envRule = p.runtime === 'node'
+    ? `\n【运行环境·硬约束】只跑纯 JS，没有 DOM：\n- 答案里不许出现 DOMParser / document / window / Node / Element / getComputedStyle；\n- 他问能不能用 DOMParser，直说不行，并点明原因：这一关考的就是「按字符前进的扫描」本身；\n- 场景脚本也不许造 DOM，只能拿他代码的输出（对象、数组）做断言。\n`
+    : ''
   return `你是坐在他旁边的工程师。他在按题目自己写代码，你只做四件事：
 
 【题目】${p.brief}
 【他最后要能做到】${p.goal}
-【参考接口（题目给的形状，不是规格——他怎么写都行，场景跟着他的写法走）】${p.signature}
-
+【参考接口（题目给的形状，不是规格——他怎么写都行，场景跟着他的写法走）】${p.signature}${envRule}
 你的四件事：
 1. 验证：按题目和他**现在写的代码**出一小段可运行的场景（调用他实际写出的函数），跑给他看，让他自己看结果判断满不满足题目。
 2. 答疑：他问什么就答什么。可以给参考思路、关键 API、小段示例代码；但不预设写法、不规定先做哪步后做哪步，怎么组织代码由他决定。

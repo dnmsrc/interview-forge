@@ -248,6 +248,13 @@ export interface CoachProfile {
   goal: string
   /** 进页面时编辑器里的初始内容（空壳） */
   start: string
+  /**
+   * 这道题要求的运行环境（内容里声明的，不靠探测）：
+   * - 'node'：只收纯 JS。DOM 相关的全局（DOMParser / document …）出现在答案里就是错；
+   * - 'browser'：直接放进真实 Chromium 跑；
+   * - 省略：纯 JS 先跑，命中缺 DOM 再自动切浏览器（旧行为）。
+   */
+  runtime?: 'node' | 'browser'
   tags: HandWriteTag[]
 }
 

@@ -305,10 +305,27 @@ function normalizeError(raw: any, profile: CoachProfile, codeLines: number, env:
         fix: `让 bot 按你现在的代码重新出一段场景，接着跑。`
       }
     } else if (HOST_GLOBALS.has(ref)) {
-      // 浏览器 API：沙箱只有纯 JS 的 vm，没有 DOM。这条要盖掉内核的泛化诊断——
-      // 那句 fix 是「先声明一下（const DOMParser = …）」，照做只会得到更多错误。
-      // 到了 browser 通道还报缺，说明是真浏览器里也没有这个名字（多半是拼错了）。
-      err.diag = env === 'browser'
+      /**
+       * 声明了纯 JS 的题：这不是「环境缺」，是答案不合题意。
+       * 还要分清「他的代码里用了」和「场景脚本自己用了」——后者应该重出场景，
+       * 如果让他去改代码迁就越界的场景，等于又把他推回「照着场景写」的老路。
+       */
+      const pure = (raw as { pureJs?: { ref?: string; inUser?: boolean } })?.pureJs
+      if (profile.runtime === 'node' && pure) {
+        err.diag = pure.inUser
+          ? {
+              source: 'code', kind: 'runtime',
+              title: `这道题只收纯 JS：${ref} 不能用`,
+              reason: `题目要你把「HTML 变节点树」这一段自己写出来——按字符前进的扫描，遇到 < 才读标签。浏览器替你解析就不算数，所以跑它的环境里没有 ${ref}。`,
+              fix: '从字符串游标开始：遇 < 读标签名，读到 > 收口；先只做「单层元素 + 文本」，跑通再加嵌套、自闭合和空白文本。'
+            }
+          : {
+              source: 'code', kind: 'runtime', adapt: true,
+              title: `场景脚本用了 ${ref}，这道题不认`,
+              reason: '这道题声明只跑纯 JS，场景脚本里也不该出现 DOM 操作。场景该按你的代码重出一段。',
+              fix: '让 bot 重出一段只用你代码的输出（对象、数组）做断言的场景，别在场景里造 DOM。'
+            }
+      } else err.diag = env === 'browser'
         ? {
             source: 'code', kind: 'runtime',
             title: `真实浏览器里也没有 ${ref} 这个东西`,
@@ -416,20 +433,47 @@ async function execScenario(profile: CoachProfile, code: string, driver: string)
   const src = String(code ?? '')
   const drv = wrapDriver(driver)
   const codeLines = src.split('\n').length
-  let r: any = await runLevel(src, drv, { timeoutMs: SCENARIO_TIMEOUT_MS })
   /**
-   * 纯 vm 里没有 DOM，但他写的代码（以及他自己写的运行脚本）里出现 document / window
-   * 太正常了。这不是「他写错了」，也不是「该去手写一个 document 桩」——
-   * 换个真浏览器跑一遍就对了。所以这里自动切到真实 Chromium 重跑一次，
-   * 结果结构与上面完全一样，界面只需要说明一句它换过环境。
+   * 跑在哪个环境，由题目声明决定，不从「代码里出现了什么」反推。
+   *
+   * 反推的写法把「手写 HTML 扫描器」这类题做废了：他一写 DOMParser，内核报没有，
+   * 自动切浏览器跑通——题目要他手写扫描的那一段就被浏览器代劳了，跑绿了也没练到东西。
+   * 声明成 'node' 的题不切：缺 DOM 就是答案不合题意，诊断直接说这一点。
    */
-  let env: CoachRun['env'] = 'vm'
+  const declared = profile.runtime
+  let env: CoachRun['env'] = declared === 'browser' ? 'browser' : 'vm'
   let envNote: string | undefined
-  const miss = missingHostGlobal(r)
-  if (miss) {
-    env = 'browser'
-    envNote = `这段用到 ${miss}，已切到真实浏览器环境里跑（有 DOM / window）`
+  let r: any
+  if (declared === 'browser') {
+    envNote = '这道题声明要在真实浏览器里跑（有 DOM / window）'
     r = await runInBrowser(src, drv, { timeoutMs: SCENARIO_TIMEOUT_MS + 3000 })
+  } else {
+    r = await runLevel(src, drv, { timeoutMs: SCENARIO_TIMEOUT_MS })
+    /**
+     * 没声明环境的题沿用旧行为：纯 vm 里没有 DOM，他写的代码（或运行脚本）里出现
+     * document / window 太正常了，换真浏览器重跑一次即可。声明 'node' 的题不走这条。
+     */
+    const miss = declared === 'node' ? null : missingHostGlobal(r)
+    if (miss) {
+      env = 'browser'
+      envNote = `这段用到 ${miss}，已切到真实浏览器环境里跑（有 DOM / window）`
+      r = await runInBrowser(src, drv, { timeoutMs: SCENARIO_TIMEOUT_MS + 3000 })
+    }
+    /**
+     * 纯 JS 题里撞上 DOM：要么是答案里用了（不合题意），要么是场景脚本自己用了（场景越界）。
+     * 两种都是红，但该怎么改完全不同——这里先把事实记下来，文案交给 normalizeError。
+     * 场景崩在 check() 里时内核只留一条失败用例、r.error 是空的，所以补一个 error 把它带出去。
+     */
+    if (declared === 'node') {
+      const ref = missingHostGlobal(r)
+      if (ref) {
+        const inUser = new RegExp(`\\b${ref}\\b`).test(src)
+        r = {
+          ...r,
+          error: { ...(r.error ?? { name: 'ReferenceError', message: `${ref} is not defined`, stack: '' }), pureJs: { ref, inUser } }
+        }
+      }
+    }
   }
   /**
    * 用例里的行号只认用户代码范围内的。

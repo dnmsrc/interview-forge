@@ -57,6 +57,14 @@ interface HandWriteFile {
   stacks?: string[]
   /** 主题，必须是知识图谱 topic 里的字面量：reactivity / scheduler … */
   topics?: string[]
+  /**
+   * 这道题要求的运行环境。环境由内容作者声明，不由「代码里出现了什么」去猜——
+   * 猜出来的那条路会把「手写 HTML 扫描器」这类题变成「调 DOMParser 一行搞定」。
+   * - 'node'：只跑纯 JS，没有 DOM。答案里出现 DOMParser / document 就是错，不是环境缺；
+   * - 'browser'：直接放进真实 Chromium 跑（代码本来就该操作 DOM 的题）；
+   * - 省略：沿用旧行为——纯 JS 先跑，命中缺 DOM 再自动切浏览器。
+   */
+  runtime?: 'node' | 'browser'
   /** 关卡清单：每关有自己的「写什么」和「考哪些点」 */
   levels?: HandWriteLevelFile[]
   /**
@@ -268,6 +276,7 @@ export function handwriteCoachProfile(id: string): CoachProfile | null {
     // start 不再进编辑器：工作台只给空白 + 题目描述，写法完全由用户自己定。
     // 保留字段只是为了 ensureSession 能把历史遗留的 start 存档识别出来清掉。
     start: String(c.start ?? ''),
+    runtime: f.runtime === 'node' || f.runtime === 'browser' ? f.runtime : undefined,
     tags: tagsOf(f)
   }
 }

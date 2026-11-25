@@ -35,12 +35,18 @@ function hiddenWindow(): BrowserWindow {
     skipTaskbar: true,
     width: 720,
     height: 520,
+    /**
+     * 隐藏窗口也必须出帧。offscreen + show:false 的组合在 --hidden 起的实例里会挂死：
+     * 渲染进程拿不到帧，about:blank 的 loadURL 迟迟不 resolve，运行面板稳定等到超时。
+     * 这里不需要离屏抓帧（结果全走 executeJavaScript），只要它别被节流。
+     * 注意它是 BrowserWindow 的选项，不是 webPreferences 的。
+     */
+    paintWhenInitiallyHidden: true,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      backgroundThrottling: false,
-      offscreen: true
+      backgroundThrottling: false
     }
   })
 }
