@@ -378,6 +378,8 @@ function render() {
   // 节点与关系给 QA 按数据定位用（不必靠猜屏幕坐标）
   ;(globalThis as unknown as Record<string, unknown>).__atlasNodes = MAP.nodes
   ;(globalThis as unknown as Record<string, unknown>).__atlasEdges = MAP.edges
+  ;(globalThis as unknown as Record<string, unknown>).__atlasFocus = focusNode
+  ;(globalThis as unknown as Record<string, unknown>).__atlasRender = render
   projected.clear()
 
   const maxLabelDepth = labelDepth()

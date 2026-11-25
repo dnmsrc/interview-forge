@@ -175,16 +175,19 @@ await cdp.shot('data/qa/r147-learn-lit.png')
 
 /* ---------------------------------- 详情卡 ---------------------------------- */
 
-// 点画面中心最近的节点
+// 聚焦一个有题库映射的知识点再点它：画面中心那个往往是无映射的根节点，
+// 点它只能验证「卡片能开」，验证不了「练这个考点」这条闭环
 const pt = await cdp.evaluate(`return (() => {
+  const n = __atlasNodes.find(x => x.name === 'Proxy 拦截')
+  if (!n) return JSON.stringify({ err: 'no-target' })
+  __atlasFocus(n.id)
+  // step 只动相机，render 才更新投影；不重绘就读坐标，点到的还是旧帧的位置
+  for (let i = 0; i < 100; i++) { __atlasStep(); __atlasRender() }
+  const at = __atlasPts.get(n.id)
   const r = document.querySelector('.ax-stage canvas').getBoundingClientRect()
-  let best = null, bestD = 1e9
-  for (const [id, at] of __atlasPts) {
-    const d = Math.hypot(at.x - r.width / 2, at.y - r.height / 2)
-    if (d < bestD) { bestD = d; best = { x: r.left + at.x, y: r.top + at.y } }
-  }
-  return JSON.stringify(best)
+  return JSON.stringify({ x: r.left + at.x, y: r.top + at.y })
 })()`).then(JSON.parse)
+assert(!pt.err, '找不到「Proxy 拦截」节点')
 
 await send('mouseMoved', pt.x, pt.y)
 await send('mousePressed', pt.x, pt.y)
@@ -205,7 +208,31 @@ assert(card.open, '单击节点应出详情卡')
 assert(!card.empty, '详情卡落到了「还没有正文」空态')
 assert(card.noteLen > 40, `详情卡正文过短，实际 ${card.noteLen} 字`)
 assert(card.practice.length > 0, '详情卡应有练习入口')
+assert(card.practice === '练这个考点', `有题库映射的节点应显示定向入口，实际「${card.practice}」`)
 await cdp.shot('data/qa/r147-card.png')
+
+/* ------------------------- 闭环：详情卡 → 定向练习 ------------------------- */
+
+const pracBtn = await cdp.evaluate(`return (() => {
+  const b = document.querySelector('.ax-cd-practice')
+  if (!b) return null
+  const q = b.getBoundingClientRect()
+  return JSON.stringify({ x: q.left + q.width / 2, y: q.top + q.height / 2 })
+})()`).then(JSON.parse)
+assert(pracBtn, '找不到练习按钮')
+
+await send('mousePressed', pracBtn.x, pracBtn.y)
+await sleep(30)
+await send('mouseReleased', pracBtn.x, pracBtn.y)
+await sleep(2200)
+
+const nav = await cdp.evaluate(`return JSON.stringify({
+  hash: location.hash,
+  scope: (document.querySelector('.scope-strip')?.textContent ?? '').trim().replace(/\\s+/g, ' ')
+})`).then(JSON.parse)
+assert(/\/practice\?node=fe\.vue\./.test(nav.hash), `没带上考点跳转: ${nav.hash}`)
+assert(/只在这个考点内/.test(nav.scope), `练习页没限定考点: ${nav.scope}`)
+await cdp.shot('data/qa/r147-practice-from-card.png')
 
 // 测试会把模式停在「学习」，清掉记忆，别让下次进入默认变成稀疏视图
 await cdp.evaluate(`localStorage.removeItem('atlas.manualLit.v1'); localStorage.removeItem('atlas.mode.v1'); return 1`)
