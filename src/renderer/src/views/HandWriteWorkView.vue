@@ -36,6 +36,27 @@ const route = useRoute()
 const router = useRouter()
 const id = computed(() => String(route.params.id ?? ''))
 
+/**
+ * 题面里的词不认识时，唯一有意义的动作是去看考点，不是在这里硬猜。
+ * 图谱已经支持 /graph?node=<id> 直接进关系聚焦模式（GraphView 读 route.query.node），
+ * 这里只负责跳转，不复制任何讲解内容——一份知识只有一个出处。
+ */
+function openNode(nodeId: string) {
+  if (!nodeId) return
+  void router.push({ path: '/graph', query: { node: nodeId } })
+}
+
+/**
+ * 节点标题很长（「Cookie、Web Storage 与 IndexedDB：容量、生命周期与并发」），
+ * 标签里只留冒号前的部分，超长再截；完整标题放在 title 上。
+ */
+function shortNode(t: string): string {
+  const head = String(t ?? '').split(/[：:]/)[0].trim()
+  // 32 字以内整句显示（「Cookie、Web Storage 与 IndexedDB」是 31 个字符，
+  // 截到 13 会变成「Cookie、Web S…」，比不显示还难认）；更长的才省略。
+  return head.length > 32 ? `${head.slice(0, 31)}…` : head
+}
+
 const loading = ref(true)
 const error = ref('')
 const session = ref<CoachSession | null>(null)
@@ -1115,6 +1136,16 @@ function onVisibility() {
       <div class="wtitle">
         <h1>{{ profile?.title ?? '手写代码' }}</h1>
         <p class="wbrief">{{ profile?.brief }}</p>
+        <!-- 看不懂题时去哪儿：直接进图谱那一节。不是提示、不是答案，是这题对应的考点 -->
+        <div v-if="profile?.nodes?.length" class="wkn" data-qa="work-knowledge">
+          <span class="wkn-h"><Icon name="graph" :size="12" /> 考点</span>
+          <button
+            v-for="n in profile.nodes" :key="n.id" type="button" class="wkn-c"
+            :title="`在图谱里看：${n.title}`" @click="openNode(n.id)"
+          >
+            {{ shortNode(n.title) }}
+          </button>
+        </div>
       </div>
       <span class="grow" />
       <!-- 没有关卡了，顶栏就交代两件事：坐了多久、写成过没有 -->
@@ -1678,6 +1709,18 @@ function onVisibility() {
 .wtitle { min-width: 0 }
 .wtitle h1 { margin: 0; font-size: var(--fs-md); font-weight: 650; letter-spacing: -.01em }
 .wbrief { margin: 2px 0 0; font-size: var(--fs-xs); color: var(--text-dim); line-height: 1.4 }
+/* 考点标签：题目描述下面一行，点一下进图谱那一节（GraphView 的 ?node= 深链）。
+   会换行，但不跟「从头再来」抢横向空间 */
+.wkn { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 4px; max-width: 42vw }
+.wkn-h { display: inline-flex; align-items: center; gap: 3px; font-size: var(--fs-xs); color: var(--text-dim); flex: 0 0 auto }
+.wkn-c {
+  font-size: var(--fs-xs); color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 9%, transparent);
+  border: 1px solid color-mix(in oklab, var(--accent) 26%, var(--border));
+  border-radius: var(--r-pill); padding: 1px 8px; cursor: pointer; white-space: nowrap;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.wkn-c:hover { background: color-mix(in oklab, var(--accent) 17%, transparent) }
 /* 「从头再来」四个字不能被挤成竖排：按钮不许换行不许压缩，空间不够时先让题目简介收窄 */
 .whead .btn { flex: 0 0 auto; white-space: nowrap }
 .wtitle { min-width: 120px }

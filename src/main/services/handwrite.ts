@@ -265,6 +265,20 @@ export function handwriteCoachProfile(id: string): CoachProfile | null {
   const c = f?.coach
   if (!f || !c?.entry) return null
   const entry = String(c.entry)
+  // 各关 nodes 的并集。工作台的题目描述下面要列「这题对着图谱里哪几节」，
+  // 点一下直接进那一节——130 道题里有 114 道挂着 2~6 个节点，只给第一个会漏。
+  // 标题在这里一次查完，前端不必再跑第二趟。
+  const nodeTitle = nodeTitles()
+  const seen = new Set<string>()
+  const nodes: HandWriteNodeRef[] = []
+  for (const l of f.levels ?? []) {
+    for (const raw of Array.isArray(l.nodes) ? l.nodes : []) {
+      const nid = String(raw ?? '').trim()
+      if (!nid || seen.has(nid)) continue
+      seen.add(nid)
+      nodes.push({ id: nid, title: nodeTitle.get(nid) ?? nid })
+    }
+  }
   return {
     id: f.id,
     title: f.title,
@@ -276,6 +290,7 @@ export function handwriteCoachProfile(id: string): CoachProfile | null {
     // start 不再进编辑器：工作台只给空白 + 题目描述，写法完全由用户自己定。
     // 保留字段只是为了 ensureSession 能把历史遗留的 start 存档识别出来清掉。
     start: String(c.start ?? ''),
+    nodes,
     runtime: f.runtime === 'node' || f.runtime === 'browser' ? f.runtime : undefined,
     tags: tagsOf(f)
   }

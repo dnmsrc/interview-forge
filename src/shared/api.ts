@@ -249,6 +249,12 @@ export interface CoachProfile {
   /** 进页面时编辑器里的初始内容（空壳） */
   start: string
   /**
+   * 这道题所有关卡对着的图谱节点（各关 nodes 的并集，已去重）。
+   * 工作台在题目描述下面把它们列出来，点一下直接进图谱那一节：
+   * 题面里的词不认识时，正确的动作是去看考点，而不是坐在这里猜。
+   */
+  nodes: HandWriteNodeRef[]
+  /**
    * 这道题要求的运行环境（内容里声明的，不靠探测）：
    * - 'node'：只收纯 JS。DOM 相关的全局（DOMParser / document …）出现在答案里就是错；
    * - 'browser'：直接放进真实 Chromium 跑；
