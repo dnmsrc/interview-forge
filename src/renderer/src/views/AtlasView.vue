@@ -57,6 +57,8 @@ const PITCH_LIMIT = 1.552
 
 /** 左键轨道灵敏度（弧度/像素）。0.006 在高精度鼠标上跟不住手，略降一档更稳 */
 const ORBIT_PER_PX = 0.0052
+/** 按下位置附近多大范围内找「这一片内容的中心」（CSS 像素） */
+const PIVOT_RADIUS = 240
 /** 小于这个位移不算拖拽：鼠标微抖不该把「点击选中」变成「拖了一下」 */
 const DRAG_DEAD = 4
 /** 松手惯性上限（弧度/帧，60fps 约 120°/s）。不夹紧时一次快速甩动会转好几圈 */
@@ -78,6 +80,20 @@ const goal = { ...cam }
 let vYaw = 0
 let vPitch = 0
 
+/**
+ * 旋转轴心（世界坐标）。
+ * 以前没有这个概念，所有旋转都绕世界原点——也就是树心，一个看不见的固定点。
+ * 于是不管你在看哪一片，拖动都是在绕画面中间那个点转：想转个角度看清角落里的节点，
+ * 它反而被甩到屏幕外，手感像「转的不是我看的东西」。
+ * 现在由按下的位置决定：按在节点上就绕那颗星转，按在空白就绕光标附近这批内容的
+ * 加权重心转。换轴心时补 pan/dist（见 setPivot），屏幕上不会跳。
+ */
+let pivot: Vec3 = { x: 0, y: 0, z: 0 }
+/** 轴心名字，空串表示「这一片内容的重心」，给提示文案用 */
+let pivotName = ''
+/** 轴心指示圈透明度：拖动时淡入，松手后淡出 */
+let pivotGlow = 0
+
 /* ---------------------------------- 状态 ---------------------------------- */
 
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -86,6 +102,8 @@ const selectedId = ref<string | null>(null)
 const showLabels = ref(true)
 const showEdges = ref(true)
 const hint = ref('')
+/** 拖动中显示的「本次绕谁转」，只在按下到松手之间出现 */
+const pivotTip = ref('')
 
 /* -------------------------------- 学习模式 -------------------------------- */
 
@@ -620,28 +638,95 @@ function focusNode(id: string) {
     ? spread * FOCAL / half * 1.35
     // 叶子：给一个固定的「看得清自己名字」的距离，不依赖深度
     : Math.max(520, placed.radius * FOCAL / 26)
-  // 居中对齐要按相机空间算：屏幕位置 = 中心 + (pan + x1)·FOCAL/深度，
-  // 想让它落在正中就得 pan = -x1，与 dist 无关。
-  // 之前用「当前屏幕偏移 / 当前 f」反推 pan，再改 dist——缩放一变，同一个 pan
-  // 对应的屏幕位置就变了，于是点会漂到画面偏下/偏侧，看起来像「复位到怪地方」。
-  const cs = camSpace(placed.pos)
-  goal.panX = -cs.x1
-  goal.panY = -cs.y1
-  goal.dist = Math.max(DIST_MIN, Math.min(DIST_MAX, dist))
+  // 轴心先搬到这个节点上，但不补 pan/dist——下一步本来就要把它拉到正中，
+  // 补偿只会让中途多绕一段。搬完之后它的相机空间坐标就是 (0,0)，
+  // 居中只剩「平移归零」这一步，与 dist 无关。
+  // 之前用「当前屏幕偏移 / 当前 f」反推 pan 再改 dist，缩放一变同一个 pan
+  // 对应的屏幕位置就变了，点会漂到画面偏下/偏侧，看起来像「复位到怪地方」。
+  setPivot(placed.pos, { name: BY_ID.get(id)?.name ?? '', compensate: false })
+  goal.panX = 0
+  goal.panY = 0
+  goal.dist = clamp(dist, DIST_MIN, DIST_MAX)
   selectedId.value = id
+}
+
+/**
+ * 换旋转轴心。相机空间的旋转是线性的，所以「绕 B 转」只比「绕 A 转」差一个常数：
+ *   R(p − B) = R(p − A) − R(B − A)
+ * 把 R(B−A) 加进 pan、把它的 z 分量加进 dist，屏幕上每个点的位置连一个像素都不动，
+ * 变的只是旋转的圆心。少补这一步，每次按下鼠标换轴心时整片星海都会「跳」一下。
+ */
+function setPivot(next: Vec3, opts: { name?: string; compensate?: boolean } = {}) {
+  const dx = next.x - pivot.x
+  const dy = next.y - pivot.y
+  const dz = next.z - pivot.z
+  pivot = { x: next.x, y: next.y, z: next.z }
+  if (opts.name !== undefined) pivotName = opts.name
+  if (opts.compensate === false) return
+  if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) < 1e-6) return
+  const r = rotVec(dx, dy, dz)
+  // pan 和 dist 必须一起补：只补 pan 会让整片内容瞬间缩放，只补 dist 会让它整体平移
+  goal.panX += r.x1
+  goal.panY += r.y1
+  cam.panX += r.x1
+  cam.panY += r.y1
+  goal.dist = clamp(goal.dist + r.z2, DIST_MIN, DIST_MAX)
+  cam.dist = clamp(cam.dist + r.z2, DIST_MIN, DIST_MAX)
+}
+
+/**
+ * 这一次按下该绕谁转：命中节点就用它；否则取光标附近这一片可见点的加权重心。
+ * 后者对应「移动到哪个部分，就以哪个部分的聚集中心为圆心」——没点到具体的星时，
+ * 也不该退回绕树心转。
+ */
+function pivotAt(x: number, y: number): { pos: Vec3; name: string } | null {
+  const hit = pick(x, y)
+  if (hit) {
+    const placed = POS.get(hit)
+    if (placed) return { pos: placed.pos, name: BY_ID.get(hit)?.name ?? '' }
+  }
+  let wx = 0
+  let wy = 0
+  let wz = 0
+  let ws = 0
+  for (const [id, at] of projected) {
+    const placed = POS.get(id)
+    if (!placed) continue
+    const d = Math.hypot(at.x - x, at.y - y)
+    if (d > PIVOT_RADIUS) continue
+    // 贴到镜头前的点不能当圆心：绕它转时别的点会以极快的角速度扫过整块屏幕
+    if (FOCAL / at.f < DIST_MIN * 1.3) continue
+    // 权重用 1/(d+48) 而不是 1/d：紧贴光标的那个点不至于把邻居的贡献全吃掉
+    const w = 1 / (d + 48)
+    wx += placed.pos.x * w
+    wy += placed.pos.y * w
+    wz += placed.pos.z * w
+    ws += w
+  }
+  if (ws > 0) return { pos: { x: wx / ws, y: wy / ws, z: wz / ws }, name: '' }
+  return null
 }
 
 /* -------------------------------- 投影与尺寸 ------------------------------- */
 
-/** 世界坐标 → 相机空间（只旋转，不含平移与透视缩放） */
-function camSpace(p: Vec3): { x1: number; y1: number; z2: number } {
+/** 纯旋转：世界方向 → 相机方向（不含平移、不含轴心） */
+function rotVec(x: number, y: number, z: number): { x1: number; y1: number; z2: number } {
   const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw)
   const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch)
-  const x1 = p.x * cy - p.z * sy
-  const z1 = p.x * sy + p.z * cy
-  const y1 = p.y * cp - z1 * sp
-  const z2 = p.y * sp + z1 * cp
+  const x1 = x * cy - z * sy
+  const z1 = x * sy + z * cy
+  const y1 = y * cp - z1 * sp
+  const z2 = y * sp + z1 * cp
   return { x1, y1, z2 }
+}
+
+/**
+ * 世界坐标 → 相机空间（只旋转，不含平移与透视缩放）。
+ * 关键在「减掉 pivot」：轴心自己永远落在相机空间原点，屏幕上就钉在一处，
+ * 其余点绕着它转——这就是「以这个节点为圆心」。
+ */
+function camSpace(p: Vec3): { x1: number; y1: number; z2: number } {
+  return rotVec(p.x - pivot.x, p.y - pivot.y, p.z - pivot.z)
 }
 
 /** 世界坐标 → 屏幕；返回 null 表示在相机背后 */
@@ -786,6 +871,10 @@ function render() {
   ;(globalThis as unknown as Record<string, unknown>).__atlasNodes = MAP.nodes
   ;(globalThis as unknown as Record<string, unknown>).__atlasEdges = MAP.edges
   ;(globalThis as unknown as Record<string, unknown>).__atlasFocus = focusNode
+  // 轴心三件套：QA 要断言「绕谁转」和「圆心在屏幕上没动」，不能靠看截图猜
+  ;(globalThis as unknown as Record<string, unknown>).__atlasPivot = () => ({ ...pivot, name: pivotName, glow: pivotGlow })
+  ;(globalThis as unknown as Record<string, unknown>).__atlasPick = pick
+  ;(globalThis as unknown as Record<string, unknown>).__atlasPivotScreen = () => project(pivot)
   ;(globalThis as unknown as Record<string, unknown>).__atlasRender = render
   ;(globalThis as unknown as Record<string, unknown>).__atlasTone = () => tone.value
   ;(globalThis as unknown as Record<string, unknown>).__atlasMem = () => memByNode.value
@@ -1028,6 +1117,43 @@ function render() {
     .filter((i) => i.node.depth <= maxLabelDepth && i.vis > 0.35)
     .sort((x, y) => (x.node.depth - y.node.depth) || (y.node.size - x.node.size))
   for (const it of labeled) drawLabel(it.node, it.at, Math.min(1, it.vis * it.dim))
+
+  // 轴心圈画在最后：它标的是「接下来绕哪转」，不该被任何星点或标签挡住
+  drawPivot()
+}
+
+/** 轴心指示：一圈虚线圈 + 十字，只在拖动时浮出来，松手后自己退场 */
+function drawPivot() {
+  if (!ctx || pivotGlow < 0.02) return
+  const at = project(pivot)
+  if (!at) return
+  const g = ctx
+  const a = Math.min(1, pivotGlow)
+  // 暗底用冷白、亮底用深灰：两种主题下都要看得见，又不能比星点本身还抢
+  const ink = tone.value.dark ? '232,240,255' : '52,64,86'
+  g.save()
+  // 1px/0.4 在深色底上几乎看不见（实测圆周采样只有背景亮度的 4 倍），
+  // 轴心圈是「接下来绕哪转」的唯一提示，得让人一眼找到
+  g.lineWidth = 1.4
+  g.setLineDash([3, 4])
+  g.strokeStyle = `rgba(${ink},${0.55 * a})`
+  g.beginPath()
+  g.arc(at.x, at.y, 17, 0, TAU)
+  g.stroke()
+  g.setLineDash([])
+  g.strokeStyle = `rgba(${ink},${0.78 * a})`
+  g.beginPath()
+  g.moveTo(at.x - 5, at.y)
+  g.lineTo(at.x + 5, at.y)
+  g.moveTo(at.x, at.y - 5)
+  g.lineTo(at.x, at.y + 5)
+  g.stroke()
+  // 实心点：十字交点上再落一个点，才不会被误读成「准星」而不是「圆心在哪里」
+  g.fillStyle = `rgba(${ink},${0.9 * a})`
+  g.beginPath()
+  g.arc(at.x, at.y, 1.7, 0, TAU)
+  g.fill()
+  g.restore()
 }
 
 /**
@@ -1036,6 +1162,10 @@ function render() {
  * 二是隐藏窗口里 rAF 会被节流，QA 必须能手推 N 帧才能测出真实手感。
  */
 function stepCamera() {
+  // 轴心指示圈：拖动时淡入，松手后慢慢退掉。留着它，才看得出下一次转的是哪
+  const wantGlow = drag && drag.mode === 'orbit' ? 1 : 0
+  pivotGlow += (wantGlow - pivotGlow) * (wantGlow ? 0.35 : 0.07)
+
   // 缩放始终走阻尼：滚轮是一格一格跳的，直接赋值会一顿一顿
   cam.dist += (goal.dist - cam.dist) * (drag ? 0.4 : 0.2)
 
@@ -1109,6 +1239,16 @@ function onPointerDown(e: PointerEvent) {
     drag = { x: e.clientX, y: e.clientY, mode: 'pan' }
   } else if (e.button === 0) {
     drag = { x: e.clientX, y: e.clientY, mode: 'orbit' }
+    // 圆心 = 按下时手底下的东西，整段拖动都绕它。
+    // 按下后再找圆心就晚了：前面几帧已经绕旧轴心转过，手感会是「先甩一下再换心」。
+    const at = toLocal(e)
+    const pv = pivotAt(at.x, at.y)
+    if (pv) setPivot(pv.pos, { name: pv.name })
+    pivotTip.value = pv
+      ? pv.name
+        ? `绕「${pv.name}」转`
+        : '绕这一片内容的重心转'
+      : ''
   } else {
     return
   }
@@ -1180,14 +1320,20 @@ function onPointerUp() {
     vPitch = 0
   }
   if (drag && !moved && drag.mode === 'orbit') {
-    selectedId.value = pick(downLocal.x, downLocal.y)
+    const id = pick(downLocal.x, downLocal.y)
+    selectedId.value = id
     hoverId.value = null
+    // 点中就把轴心交给它：接下来转动，绕的是这颗星，而不是树心。
+    // 这里补 pan（compensate 默认 true），所以「点一下」画面不会动，只是圆心换了。
+    const placed = id ? POS.get(id) : null
+    if (placed && id) setPivot(placed.pos, { name: BY_ID.get(id)?.name ?? '' })
   }
   // 只是点一下不该带出惯性：手没动，松手后画面却继续转，会被当成抽搐
   if (!moved) {
     vYaw = 0
     vPitch = 0
   }
+  pivotTip.value = ''
   drag = null
 }
 
@@ -1227,6 +1373,10 @@ function reset() {
   goal.dist = fitDist()
   goal.panX = 0
   goal.panY = 28
+  // 轴心也回树心：复位就是「从零看整棵树」，留着上次的圆心会让下一次拖动莫名其妙
+  pivot = { x: 0, y: 0, z: 0 }
+  pivotName = ''
+  pivotTip.value = ''
   vYaw = 0
   vPitch = 0
   selectedId.value = null
@@ -1323,6 +1473,7 @@ onBeforeUnmount(() => {
         @contextmenu.prevent
       />
       <div v-if="hint" class="ax-hint">{{ hint }}</div>
+      <div v-if="pivotTip" class="ax-pivot">{{ pivotTip }}</div>
 
       <div v-if="mode === 'learn'" class="ax-guide">
         <div class="ax-gd-head">
@@ -1472,6 +1623,15 @@ onBeforeUnmount(() => {
   background: color-mix(in oklab, var(--surface) 88%, transparent);
   border: 1px solid var(--border);
   padding: 6px 10px; border-radius: 8px; pointer-events: none;
+}
+
+/* 拖动中的轴心提示：放右下，避开左下角的 hover 说明和左上的图例 */
+.ax-pivot {
+  position: absolute; right: 14px; bottom: 12px;
+  font-size: 11px; letter-spacing: 0.02em; color: var(--text-dim);
+  background: color-mix(in oklab, var(--surface) 86%, transparent);
+  border: 1px solid var(--border);
+  padding: 4px 11px; border-radius: 999px; pointer-events: none; white-space: nowrap;
 }
 
 .ax-guide {
