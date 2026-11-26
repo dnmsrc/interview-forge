@@ -21,6 +21,8 @@ import { layoutTree, type Placed, type Vec3 } from '../atlas/layout'
 import { BANK_NODE_TO_TREE, BANK_TOPIC_TO_BRANCH, TREE_TO_BANK_NODE } from '../atlas/nodeMap'
 import { buildStages } from '../atlas/learnPath'
 import { FE_NOTES } from '../atlas/feNotes'
+import { richDocOf } from '../atlas/docs'
+import AtlasDocReader from '../components/AtlasDocReader.vue'
 import { ipc } from '../lib/ipc'
 import type { GraphNode } from '@shared/types'
 
@@ -229,19 +231,36 @@ const learnVisible = computed<Set<string> | null>(() => {
       cur = PARENT.get(cur.id)
     }
   }
-  if (keep.size === 0) {
+  // 是否是「全新上手」（一个都没点亮）。必须在兜底填充之前判断：
+  // 兜底会先塞进枝干，之后再用 keep.size 判断就永远是「已经点亮过了」。
+  const freshStart = keep.size === 0
+  if (freshStart) {
     // 一个都没点亮：给主干 + 主枝 + 主枝下第一层，让人有地方下手；
     // 只给主干和主枝的话是一棵不能展开的树，等于空屏
     for (const r of MAP.roots) keep.add(r.id)
     for (const n of MAP.nodes) if (n.depth <= 2) keep.add(n.id)
-    return keep
   }
   // 当前阶段的节点也画出来：左侧引导说「这一段该学」，画面就得能看到这一段。
   // 否则点亮的若是别的枝，当前阶段整枝不可见，推荐会退化成主干本身。
+  // 注意这一句必须在空集判断之外：0 个点亮时阶段 1 的枝同样要可见。
   for (const id of stageIds.value) keep.add(id)
+  // 选中节点的祖链与直接孩子，无条件可见。
+  // 详情卡里的「下级」点过去必须落在真的、画得出来的节点上；不补这条，
+  // 一个深度 3 的节点在「只画前两层」的集合里没有孩子，跳过去就是一片空白，
+  // 连复位都跟着偏——空白处没有参照物。
+  if (selectedId.value) {
+    let cur: KNode | undefined = BY_ID.get(selectedId.value)
+    while (cur) {
+      keep.add(cur.id)
+      cur = PARENT.get(cur.id)
+    }
+    for (const n of MAP.nodes) if (n.parentId === selectedId.value) keep.add(n.id)
+  }
   // 前沿只展开一层：先取快照，避免边遍历边往同一个 Set 里加
-  for (const id of [...keep]) {
-    for (const n of MAP.nodes) if (n.parentId === id) keep.add(n.id)
+  if (!freshStart) {
+    for (const id of [...keep]) {
+      for (const n of MAP.nodes) if (n.parentId === id) keep.add(n.id)
+    }
   }
   return keep
 })
@@ -251,6 +270,18 @@ const isLit = (id: string) => litIds.value.has(id)
 
 /** 选中节点的正文；题库没有的节点返回空串 */
 const selectedNote = computed(() => (selected.value ? FE_NOTES[selected.value.name] ?? '' : ''))
+/**
+ * 选中节点的富文档（带代码、图示、可运行示例）。没有的节点返回空串，
+ * 此时详情卡继续走原来的纯文本正文——试点期只有少数节点有，不能假设都有。
+ */
+const selectedDoc = computed(() => (selected.value ? richDocOf(selected.value.name) : ''))
+/** 阅读面板是否打开。切换节点时自动关掉，避免面板里的内容和选中的点对不上 */
+const docOpen = ref(false)
+watch(selectedId, () => {
+  docOpen.value = false
+})
+/** 面板顶部的一行路径，让人知道自己读的是哪一枝 */
+const docSubtitle = computed(() => selectedPath.value.join(' / '))
 /**
  * 正文按空行分段，段内的 `xxx` 认成代码片段。
  * 为什么不直接 v-html：内容是自动生成的，走 v-html 等于把整页安全押在生成脚本上；
@@ -383,24 +414,50 @@ function focusNode(id: string) {
   if (!placed) return
   const at = project(placed.pos)
   if (!at) return
-  const node = BY_ID.get(id)
-  goal.panX -= (at.x - cssW / 2) / at.f
-  goal.panY -= (at.y - cssH / 2) / at.f
-  const depth = node?.depth ?? 2
-  goal.dist = Math.max(DIST_MIN, 900 * Math.max(0.16, 0.5 - depth * 0.06))
+  // 取景距离按「这个节点和它的孩子铺开多大」算，而不是按深度写死。
+  // 写死距离（曾经是 900 * (0.5 - depth*0.06)，深度 3 → 288）会把镜头推到
+  // 父节点与孩子之间：孩子落在镜头后方，被投影裁掉，跳过去就只剩一个孤点，
+  // 用户看到的「空白 / 怪异位置」就是这么来的。
+  const kids = MAP.nodes.filter((n) => n.parentId === id)
+  let spread = 0
+  for (const k of kids) {
+    const p = POS.get(k.id)
+    if (!p) continue
+    spread = Math.max(spread, Math.hypot(p.pos.x - placed.pos.x, p.pos.y - placed.pos.y, p.pos.z - placed.pos.z))
+  }
+  const half = Math.max(180, Math.min(cssW, cssH) * 0.34)
+  const dist = kids.length
+    // 有孩子：让最远的那个孩子落在画面 34% 半径内，再留 35% 余量
+    ? spread * FOCAL / half * 1.35
+    // 叶子：给一个固定的「看得清自己名字」的距离，不依赖深度
+    : Math.max(520, placed.radius * FOCAL / 26)
+  // 居中对齐要按相机空间算：屏幕位置 = 中心 + (pan + x1)·FOCAL/深度，
+  // 想让它落在正中就得 pan = -x1，与 dist 无关。
+  // 之前用「当前屏幕偏移 / 当前 f」反推 pan，再改 dist——缩放一变，同一个 pan
+  // 对应的屏幕位置就变了，于是点会漂到画面偏下/偏侧，看起来像「复位到怪地方」。
+  const cs = camSpace(placed.pos)
+  goal.panX = -cs.x1
+  goal.panY = -cs.y1
+  goal.dist = Math.max(DIST_MIN, Math.min(DIST_MAX, dist))
   selectedId.value = id
 }
 
 /* -------------------------------- 投影与尺寸 ------------------------------- */
 
-/** 世界坐标 → 屏幕；返回 null 表示在相机背后 */
-function project(p: Vec3): Screen | null {
+/** 世界坐标 → 相机空间（只旋转，不含平移与透视缩放） */
+function camSpace(p: Vec3): { x1: number; y1: number; z2: number } {
   const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw)
   const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch)
   const x1 = p.x * cy - p.z * sy
   const z1 = p.x * sy + p.z * cy
   const y1 = p.y * cp - z1 * sp
   const z2 = p.y * sp + z1 * cp
+  return { x1, y1, z2 }
+}
+
+/** 世界坐标 → 屏幕；返回 null 表示在相机背后 */
+function project(p: Vec3): Screen | null {
+  const { x1, y1, z2 } = camSpace(p)
   const depth = cam.dist + z2
   if (depth < 14) return null
   const f = FOCAL / depth
@@ -796,9 +853,12 @@ function onPointerMove(e: PointerEvent) {
     vPitch = (-dy * 0.006) / dt * 3.2
     lastT = now
   } else {
+    // 平移要像「用手抓画布」：鼠标往右拖，画面跟着往右走。
+    // 投影是 x = 中心 + panX·f，所以 panX 必须与鼠标同向累加；
+    // 反着写会得到「拖左看右」的相对运动，方向感整个颠倒。
     const k = goal.dist / FOCAL
-    goal.panX = drag.panX - dx * k
-    goal.panY = drag.panY - dy * k
+    goal.panX = drag.panX + dx * k
+    goal.panY = drag.panY + dy * k
   }
 }
 
@@ -1016,6 +1076,7 @@ onBeforeUnmount(() => {
           </a>
         </div>
         <div class="ax-cd-actions">
+          <button v-if="selectedDoc" class="ax-cd-doc" @click="docOpen = true">打开讲解</button>
           <button class="ax-cd-practice" @click="practiceNode">
             {{ selectedBankId ? '练这个考点' : practiceBank ? '练这一支的题目' : '去练习' }}
           </button>
@@ -1024,6 +1085,17 @@ onBeforeUnmount(() => {
           <a v-for="c in childNames" :key="c.id" @click="focusNode(c.id)">{{ c.name }}</a>
         </div>
         <button class="ax-cd-close" @click="selectedId = null">×</button>
+      </div>
+
+      <!-- 富文档面板：比详情卡宽得多，正文按可读行宽排版；面板内还可再全屏 -->
+      <div v-if="docOpen && selectedDoc" class="ax-doc-wrap" @click.self="docOpen = false">
+        <div class="ax-doc-panel">
+          <AtlasDocReader
+            :title="selected?.name || ''"
+            :subtitle="docSubtitle"
+            :markdown="selectedDoc"
+          />
+        </div>
       </div>
     </div>
   </div>
@@ -1127,6 +1199,25 @@ onBeforeUnmount(() => {
 }
 .ax-cd-note--empty { color: #7d8ba6 }
 .ax-cd-actions { display: flex; gap: 6px; margin-top: 9px }
+.ax-cd-doc {
+  flex: 0 0 auto; padding: 5px 12px; border-radius: 7px; cursor: pointer;
+  border: 1px solid rgba(122, 162, 255, 0.4); background: rgba(122, 162, 255, 0.16);
+  color: #cfe0ff; font-size: 11.5px;
+}
+.ax-cd-doc:hover { background: rgba(122, 162, 255, 0.28); color: #eaf2ff }
+/* 面板：不用真全屏，遮罩 + 居中大卡片；点遮罩关闭，宽度按可读行宽给 */
+.ax-doc-wrap {
+  position: absolute; inset: 0; z-index: 40;
+  display: flex; align-items: center; justify-content: center;
+  padding: 26px; background: rgba(3, 5, 11, 0.72); backdrop-filter: blur(3px);
+}
+.ax-doc-panel {
+  display: flex; flex-direction: column; min-height: 0;
+  width: min(920px, 100%); height: 100%;
+  border: 1px solid rgba(122, 162, 255, 0.22); border-radius: 12px;
+  background: #070b16; box-shadow: 0 22px 60px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
 .ax-cd-practice {
   padding: 5px 11px; border-radius: 7px; cursor: pointer; font-size: 11px;
   color: #0b1020; background: #8fb8f5; border: 0; font-weight: 600;
