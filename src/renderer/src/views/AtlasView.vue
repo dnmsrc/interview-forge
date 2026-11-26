@@ -1734,6 +1734,19 @@ onBeforeUnmount(() => {
             :subtitle="docSubtitle"
             :markdown="docMarkdown"
           >
+            <!-- 讲解里也要能标已学：读到一半就确定看懂了，不该退出去再点详情卡 -->
+            <template #head>
+              <span v-if="fromBank" class="ax-doc-lit">已点亮（题库判定）</span>
+              <button
+                v-else-if="selected"
+                type="button"
+                class="ax-doc-mark"
+                :class="{ on: isLit(selected.id) }"
+                @click="toggleManual(selected.name)"
+              >
+                {{ manualLit.has(selected.name) ? '取消「已学」' : '标记已学' }}
+              </button>
+            </template>
             <!-- 读到不懂的地方就地提问：不用离开讲解、不用自己组织问题 -->
             <template #ask>
               <AtlasAskPanel
@@ -1915,6 +1928,24 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border); border-radius: 12px;
   background: var(--surface); box-shadow: 0 22px 60px rgba(0, 0, 0, 0.35);
   overflow: hidden;
+}
+/* 讲解标题栏里的已学状态：和面板按钮同高，但不抢「全屏阅读」的位置 */
+.ax-doc-lit {
+  display: inline-flex; align-items: center;
+  padding: 3px 9px; border-radius: 999px;
+  font-size: 11px; color: var(--text-faint); border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.ax-doc-mark {
+  padding: 4px 11px; border-radius: 6px; cursor: pointer; font-size: 11.5px;
+  border: 1px solid var(--border); background: transparent; color: var(--text-dim);
+  white-space: nowrap;
+}
+.ax-doc-mark:hover { color: var(--text); border-color: var(--accent) }
+.ax-doc-mark.on {
+  color: var(--accent);
+  border-color: color-mix(in oklab, var(--accent) 42%, var(--border));
+  background: color-mix(in oklab, var(--accent) 12%, transparent);
 }
 .ax-cd-practice {
   padding: 5px 11px; border-radius: 7px; cursor: pointer; font-size: 11px;

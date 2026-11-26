@@ -85,6 +85,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <span v-if="subtitle" class="doc-sub">{{ subtitle }}</span>
       </div>
       <div class="doc-head-acts">
+        <!-- 调用方可以往标题栏塞一个动作（星海用它放「标记已学」） -->
+        <slot name="head" />
         <button type="button" class="doc-btn" @click="full = !full">
           {{ full ? '退出全屏' : '全屏阅读' }}
         </button>
