@@ -18,6 +18,17 @@ const router = useRouter()
 const route = useRoute()
 
 /**
+ * 从知识星海点「去练习」进来的，给一条明确的回程。
+ * 星海在跳转前把「当时看到哪」存进了 sessionStorage（atlas:view），
+ * 回去时按它还原选中节点与相机，而不是把人丢回一个刚打开、什么也没选的星海。
+ * 只认 from=atlas：从老图谱（/graph）或其他入口进来的不带这条路。
+ */
+const fromAtlas = computed(() => route.query.from === 'atlas')
+function backToAtlas(): void {
+  void router.push({ path: '/atlas' })
+}
+
+/**
  * 练习模式（R9-④ 重构）：练习就是练习。
  * - 不再暴露难度/题量/混入比例/开关等一堆手动参数（已挪到「设置·学习算法参数」）；
  * - 进入时只选「练哪个模块」（板块 + 技术栈），题目在模块内纯随机、无先后顺序、无前置关联；
@@ -371,6 +382,14 @@ watch(() => route.fullPath, () => {
 
 <template>
   <div class="page">
+    <!-- 从知识星海进来的回程：显式按钮，不靠浏览器后退（后退会丢视角和选中） -->
+    <div v-if="fromAtlas" class="back-atlas">
+      <button type="button" @click="backToAtlas">
+        <Icon name="arrowLeft" :size="13" /> 返回知识星海
+      </button>
+      <span class="tiny faint">回到刚才那一颗，视角和选中都还在</span>
+    </div>
+
     <!-- ===== 简洁模块选择条（R9-④：不再有难度/题量/混入等手动参数） ===== -->
     <div class="toolbar picker-bar">
       <div class="tb-line">
@@ -624,6 +643,15 @@ watch(() => route.fullPath, () => {
 
 <style scoped>
 /* ---------- 工具条 / 模块选择 ---------- */
+/* 从星海来的回程条：不抢工具条的位置，单独一行放在最上面 */
+.back-atlas { display: flex; align-items: center; gap: 10px; padding: 2px 2px 0 }
+.back-atlas button {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 11px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  font-size: 12px;
+}
+.back-atlas button:hover { border-color: var(--accent); color: var(--accent) }
 .toolbar { flex-direction: column; align-items: stretch; gap: var(--sp-2); min-width: 0; max-width: 100% }
 .tb-line { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; min-width: 0 }
 .tb-line .grow { flex: 1; min-width: var(--sp-4) }

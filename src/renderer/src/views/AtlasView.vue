@@ -14,11 +14,11 @@
  *      标签做矩形避让，宁可少画也不叠。
  */
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { parseKnowledge, type KEdge, type KNode } from '../atlas/vueMap'
 import { FE_MAP_SRC } from '../atlas/feMap.data'
 import { layoutTree, type Placed, type Vec3 } from '../atlas/layout'
-import { BANK_NODE_TO_TREE, BANK_TOPIC_TO_BRANCH, TREE_TO_BANK_NODE, TREE_TO_BANK_NODE_STRICT } from '../atlas/nodeMap'
+import { BANK_NODE_TO_TREE, BANK_TOPIC_TO_BRANCH, TREE_TO_BANK_NODE_STRICT } from '../atlas/nodeMap'
 import { buildStages } from '../atlas/learnPath'
 import { axTone, mixRgb, type AxTone } from '../atlas/palette'
 import { MEM_SEVERITY, daysUntil, dueText, memoryState, type MemState } from '../atlas/memory'
@@ -27,7 +27,6 @@ import { FE_NOTES } from '../atlas/feNotes'
 import { richDocOf } from '../atlas/docs'
 import AtlasDocReader from '../components/AtlasDocReader.vue'
 import { ipc } from '../lib/ipc'
-import { toast } from '../lib/ui'
 import type { GraphNode } from '@shared/types'
 
 /* ---------------------------------- 数据 ---------------------------------- */
@@ -109,6 +108,7 @@ const pivotTip = ref('')
 /* -------------------------------- 学习模式 -------------------------------- */
 
 const router = useRouter()
+const route = useRoute()
 /** all = 全览（默认看整棵树）；learn = 只显示已点亮的，做题一点点长出来 */
 const mode = ref<'all' | 'learn'>('all')
 /** 记住上次停在哪个模式：学习是连续的事，不该每次重进都掉回全览 */
@@ -446,6 +446,51 @@ watch(selectedId, () => {
 })
 /** 面板顶部的一行路径，让人知道自己读的是哪一枝 */
 const docSubtitle = computed(() => selectedPath.value.join(' / '))
+
+/**
+ * 详情卡只显示这一句：它是这条知识点的结论（数据里的首行）。
+ * 以前卡片直接把整段说明铺在 336px 宽的侧栏里——四五百字，读起来是墙，
+ * 用户的原话是「根本就不会去看」，所以卡片退回去只做「定位」，阅读交给讲解面板。
+ */
+const headline = computed(() => {
+  const n = selected.value
+  if (!n) return ''
+  // 数据里的换行有两种：真实换行和字面 \n，两种都要认
+  const lines = (n.desc || '').replace(/\\n/g, '\n').split('\n').map((s) => s.trim()).filter(Boolean)
+  const first = lines[0] || NOTE_PARAS.value[0]?.map((s) => s.text).join('') || ''
+  return first.length > 58 ? `${first.slice(0, 58)}…` : first
+})
+
+/**
+ * 讲解正文。优先用富文档（带代码、图示、可运行示例）；没有就用「一句话结论 +
+ * 正文段落 + 说明」拼一份，保证每个知识点点进去都有东西可读。
+ * 这层兜底是刻意的：FE_NOTES 已经覆盖 1175 条，正文本身写着「你……为什么……
+ * 坑是……」，内容并不缺，缺的一直是「在哪儿读」。
+ */
+const docMarkdown = computed(() => {
+  if (!selected.value) return ''
+  if (selectedDoc.value) return selectedDoc.value
+  const parts: string[] = []
+  if (headline.value) parts.push(`**${headline.value}**`)
+  const paras = NOTE_PARAS.value
+    .map((para) => para.map((s) => (s.code ? `\`${s.text}\`` : s.text)).join('').trim())
+    .filter(Boolean)
+  if (paras.length) parts.push(paras.join('\n\n'))
+  // 卡片不再展示 desc 全文，所以它剩下的部分必须在这里接着，不能凭空消失
+  const desc = (selected.value.desc || '').replace(/\\n/g, '\n').trim()
+  const rest = desc.split('\n').slice(1).join('\n').trim()
+  if (rest) parts.push('---\n\n' + rest)
+  // 概括层（根、主枝）本身没有「坑」，正文会薄成一句话：补一段这一枝的导览，
+  // 不让它成为唯一一个「点开讲解是空的」节点。
+  const kids = MAP.nodes.filter((n) => n.parentId === selected.value!.id)
+  if (kids.length && parts.length < 2) {
+    parts.push(
+      `## 这一枝有什么\n\n下面有 ${kids.length} 条分支，共 ${selected.value.size} 个节点。` +
+        `想读哪一条，点卡片里的下级名字可以直接跳过去。`
+    )
+  }
+  return parts.join('\n\n')
+})
 /**
  * 正文按空行分段，段内的 `xxx` 认成代码片段。
  * 为什么不直接 v-html：内容是自动生成的，走 v-html 等于把整页安全押在生成脚本上；
@@ -475,82 +520,22 @@ const NOTE_PARAS = computed<NoteSeg[][]>(() => {
  * （用户点了 charset，抽到 Tree-shaking 的填空）。
  * 现在分五级，每一级都尽量留在同一支里；按钮会把真实落点写出来，不许「点 A 出 B」。
  */
-type PracticeKind = 'exact' | 'near' | 'subtree' | 'ancestor' | 'branch'
-interface PracticeTarget { bankId: string; kind: PracticeKind }
-
-/** 父子索引：兜底要反复找子孙，别每次都扫全表 */
-const KIDS = new Map<string, KNode[]>()
-for (const n of MAP.nodes) {
-  if (!n.parentId) continue
-  const arr = KIDS.get(n.parentId)
-  if (arr) arr.push(n)
-  else KIDS.set(n.parentId, [n])
-}
-
 /**
- * 在 startId 的子树里（不含自己）BFS 找最近的、有题库映射的节点。
- * 兜底用它而不是「这一枝第一个考点」：后者的第一个常常跟这个点毫无关系
- * （ARIA 落到表单题），而「最近的祖先子树」至少和它在同一条分叉上。
+ * 「去练习」的落点。
+ * ----------------------------------------------------------------------------
+ * 只认严格命中：题库考点与树节点本来就是同一个东西（BANK_NODE_TO_TREE 里人工
+ * 对齐过的 112 条）。曾经做过五级兜底（near / subtree / ancestor / branch），
+ * 想让「点了总有题可练」，代价是「按 charset 点进去、抽到 Tree-shaking」——
+ * 用户按名字点，拿到的是别的知识点，比没有入口更误导。
+ * 现在没有专属题就不出练习按钮；想学这个点，走「打开讲解」。
  */
-function nearestBankIn(startId: string): string {
-  const queue = (KIDS.get(startId) ?? []).map((n) => n.id)
-  const seen = new Set<string>()
-  while (queue.length) {
-    const id = queue.shift()!
-    if (seen.has(id)) continue
-    seen.add(id)
-    const node = BY_ID.get(id)
-    if (!node) continue
-    const bid = TREE_TO_BANK_NODE[node.name]
-    if (bid) return bid
-    for (const c of KIDS.get(id) ?? []) queue.push(c.id)
-  }
-  return ''
-}
+interface PracticeTarget { bankId: string }
 
 const practiceTarget = computed<PracticeTarget | null>(() => {
   const root = selected.value
   if (!root) return null
-  // 1) 严格命中：题库考点与这个节点本来就是同一个东西
   const strict = TREE_TO_BANK_NODE_STRICT[root.name]
-  if (strict) return { bankId: strict, kind: 'exact' }
-  // 2) 自身只有语义相近的补充映射：明说「同支」，不冒充「练这个考点」
-  const near = TREE_TO_BANK_NODE[root.name]
-  if (near) return { bankId: near, kind: 'near' }
-  // 3) 概括层（根、主枝）自己没有题：往下找最近一个能定向练习的子孙
-  const down = nearestBankIn(root.id)
-  if (down) return { bankId: down, kind: 'subtree' }
-  // 4) 再往上找严格命中的祖先
-  let up: KNode | null = root.parentId ? (BY_ID.get(root.parentId) ?? null) : null
-  while (up) {
-    const bid = TREE_TO_BANK_NODE_STRICT[up.name]
-    if (bid) return { bankId: bid, kind: 'ancestor' }
-    up = up.parentId ? (BY_ID.get(up.parentId) ?? null) : null
-  }
-  // 5) 整条枝都没题：从最近的祖先开始，取它子树里离得最近的有题节点
-  let anc: KNode | null = root.parentId ? (BY_ID.get(root.parentId) ?? null) : null
-  while (anc) {
-    const bid = nearestBankIn(anc.id)
-    if (bid) return { bankId: bid, kind: 'branch' }
-    anc = anc.parentId ? (BY_ID.get(anc.parentId) ?? null) : null
-  }
-  return null
-})
-
-/** 题库考点 id → 它在树里的代表节点名，用来说清「练的其实是哪一个」 */
-function bankTitleOf(bankId: string): string {
-  for (const [id, name] of Object.entries(BANK_NODE_TO_TREE)) if (id === bankId) return name
-  return bankId
-}
-
-const practiceLabel = computed(() => {
-  const t = practiceTarget.value
-  if (!t) return '题库暂无这道题'
-  if (t.kind === 'exact') return '练这个考点'
-  if (t.kind === 'near') return '练同支的题目'
-  if (t.kind === 'subtree') return '练这一支的题目'
-  if (t.kind === 'ancestor') return '练最近相关的考点'
-  return '练同枝的题目'
+  return strict ? { bankId: strict } : null
 })
 /** 选中节点的点亮是不是题库判的（题库判的不能手动取消，否则会跟后端打架） */
 const fromBank = computed(() => (selected.value ? litNames.value.has(selected.value.name) : false))
@@ -666,23 +651,41 @@ async function loadLit() {
   }
 }
 
+/**
+ * 去练习前把「现在看到哪」存下来：练习页返回时按它复原，而不是回到刚打开的
+ * 初始视角（重新装下整棵树、什么也没选中）。
+ * 用 sessionStorage 而不是路由 query：相机有 5 个浮点数，塞进 URL 又长又脏，
+ * 而这里只需要活过「练习页 → 星海」这一次跳转。
+ */
+const VIEW_KEY = 'atlas:view'
+
+function snapshotView(): void {
+  // 先把画面停稳再存。右键甩出去之后惯性还会带着转几帧，
+  // 存一个「还在漂」的中间帧没有意义：回来时应该停在用户按下按钮那一刻，
+  // 而不是继续把画面推出去一格。
+  vYaw = 0
+  vPitch = 0
+  goal.yaw = cam.yaw
+  goal.pitch = cam.pitch
+  goal.dist = cam.dist
+  goal.panX = cam.panX
+  goal.panY = cam.panY
+  try {
+    sessionStorage.setItem(VIEW_KEY, JSON.stringify({
+      nodeId: selectedId.value,
+      cam: { ...cam },
+      mode: mode.value
+    }))
+  } catch {
+    /* 存不下就算了，返回时退化成默认视角，不该阻断跳转 */
+  }
+}
+
 function practiceNode() {
   const t = practiceTarget.value
-  const name = selected.value?.name ?? '这个知识点'
-  if (!t) {
-    toast.warn(`「${name}」还没有收录题目：题库只铺到了其中一部分考点。可以先去「题库」页让 AI 补一轮，或先练它旁边的节点。`)
-    return
-  }
-  if (t.kind !== 'exact') {
-    const title = bankTitleOf(t.bankId)
-    const msg =
-      t.kind === 'near' ? `「${name}」还没有专属题，这组题来自同一考点的「${title}」`
-        : t.kind === 'subtree' ? `「${name}」是概括层、本身没有题，这组题来自下面的「${title}」`
-          : t.kind === 'ancestor' ? `「${name}」没有题，往上最近有题的是「${title}」`
-            : `「${name}」这一枝都还没收录题，先练同枝的「${title}」`
-    toast.info(msg)
-  }
-  router.push({ name: 'practice', query: { node: t.bankId } })
+  if (!t) return
+  snapshotView()
+  router.push({ name: 'practice', query: { node: t.bankId, from: 'atlas' } })
 }
 
 /** 八条主枝的名字，顺序与 BRANCH_RGB 一一对应 */
@@ -948,6 +951,21 @@ function render() {
   // 轴心三件套：QA 要断言「绕谁转」和「圆心在屏幕上没动」，不能靠看截图猜
   ;(globalThis as unknown as Record<string, unknown>).__atlasPivot = () => ({ ...pivot, name: pivotName, glow: pivotGlow })
   ;(globalThis as unknown as Record<string, unknown>).__atlasPick = pick
+  // QA：节点在屏幕上的位置（用来驱动真实点击）、选中、以及卡片当下到底显示了什么
+  ;(globalThis as unknown as Record<string, unknown>).__atlasNodeScreen = (id: string) => {
+    const p = POS.get(id)
+    return p ? project(p.pos) : null
+  }
+  ;(globalThis as unknown as Record<string, unknown>).__atlasSelect = (id: string | null) => {
+    selectedId.value = id
+  }
+  ;(globalThis as unknown as Record<string, unknown>).__atlasCard = () => ({
+    headline: headline.value,
+    practice: practiceTarget.value?.bankId ?? null,
+    docChars: docMarkdown.value.length,
+    docRich: !!selectedDoc.value,
+    docOpen: docOpen.value
+  })
   ;(globalThis as unknown as Record<string, unknown>).__atlasPivotScreen = () => project(pivot)
   ;(globalThis as unknown as Record<string, unknown>).__atlasRender = render
   ;(globalThis as unknown as Record<string, unknown>).__atlasTone = () => tone.value
@@ -1308,11 +1326,24 @@ function pick(x: number, y: number): string | null {
   return best
 }
 
+/** 一行结论：悬浮气泡只给这一句，整段说明留给讲解 */
+function headOf(text: string, max = 46): string {
+  const first = text.replace(/\\n/g, '\n').split('\n').map((s) => s.trim()).filter(Boolean)[0] ?? ''
+  return first.length > max ? `${first.slice(0, max)}…` : first
+}
+
 function onPointerDown(e: PointerEvent) {
-  if (e.button === 2 || e.shiftKey) {
-    drag = { x: e.clientX, y: e.clientY, mode: 'pan' }
-  } else if (e.button === 0) {
+  // 按用户习惯对调：左键拖 = 平移画布（抓着手底下的东西走），
+  // 右键拖 = 绕圆心旋转（想看侧面/背面时才换角度）。
+  // Shift+左键 保留成旋转的备选：右键拖动在少数环境里会被系统手势吃掉。
+  if (e.button === 0) {
+    drag = { x: e.clientX, y: e.clientY, mode: e.shiftKey ? 'orbit' : 'pan' }
+  } else if (e.button === 2) {
     drag = { x: e.clientX, y: e.clientY, mode: 'orbit' }
+  } else {
+    return
+  }
+  if (drag.mode === 'orbit') {
     // 圆心 = 按下时手底下的东西，整段拖动都绕它。
     // 按下后再找圆心就晚了：前面几帧已经绕旧轴心转过，手感会是「先甩一下再换心」。
     const at = toLocal(e)
@@ -1324,7 +1355,7 @@ function onPointerDown(e: PointerEvent) {
         : '绕这一片内容的重心转'
       : ''
   } else {
-    return
+    pivotTip.value = ''
   }
   downLocal = toLocal(e)
   downClient = { x: e.clientX, y: e.clientY }
@@ -1342,7 +1373,7 @@ function onPointerMove(e: PointerEvent) {
     if (now - lastPick > 45) {
       lastPick = now
       hoverId.value = pick(p.x, p.y)
-      hint.value = hoverId.value ? BY_ID.get(hoverId.value)?.desc || '' : ''
+      hint.value = hoverId.value ? headOf(BY_ID.get(hoverId.value)?.desc || '') : ''
     }
     return
   }
@@ -1393,7 +1424,7 @@ function onPointerUp() {
     vYaw = 0
     vPitch = 0
   }
-  if (drag && !moved && drag.mode === 'orbit') {
+  if (drag && !moved) {
     const id = pick(downLocal.x, downLocal.y)
     selectedId.value = id
     hoverId.value = null
@@ -1457,6 +1488,50 @@ function reset() {
   hoverId.value = null
 }
 
+type CamSnap = { yaw: number; pitch: number; dist: number; panX: number; panY: number }
+type ViewSnap = { nodeId: string | null; cam: CamSnap; mode?: string }
+
+/**
+ * 恢复「去练习之前」看到的画面。练习页返回时带着 atlas:view 快照，
+ * 直接还原相机与选中节点；从别处（比如答题反馈里的「查看考点」）跳进来时
+ * 只有 ?node=<题库考点 id>，那就只做聚焦。
+ * 前置条件：POS 布局在模块初始化时已算好，这里可以直接取坐标。
+ */
+function restoreView(): void {
+  let saved: ViewSnap | null = null
+  try {
+    const raw = sessionStorage.getItem(VIEW_KEY)
+    if (raw) saved = JSON.parse(raw) as ViewSnap
+    sessionStorage.removeItem(VIEW_KEY)
+  } catch {
+    saved = null
+  }
+  if (saved) {
+    if (saved.cam) {
+      cam.yaw = goal.yaw = saved.cam.yaw
+      cam.pitch = goal.pitch = saved.cam.pitch
+      cam.dist = goal.dist = saved.cam.dist
+      cam.panX = goal.panX = saved.cam.panX
+      cam.panY = goal.panY = saved.cam.panY
+    }
+    if (saved.mode) mode.value = saved.mode as typeof mode.value
+    if (saved.nodeId && BY_ID.has(saved.nodeId)) {
+      selectedId.value = saved.nodeId
+      const placed = POS.get(saved.nodeId)
+      if (placed) setPivot(placed.pos, { name: BY_ID.get(saved.nodeId)?.name ?? '' })
+    }
+    return
+  }
+  const q = route.query.node
+  if (typeof q !== 'string' || !q) return
+  const treeName = BANK_NODE_TO_TREE[q]
+  const node = treeName ? MAP.nodes.find((n) => n.name === treeName) : null
+  if (node) {
+    selectedId.value = node.id
+    focusNode(node.id)
+  }
+}
+
 /* ---------------------------------- 生命周期 ------------------------------ */
 
 let observer: ResizeObserver | null = null
@@ -1482,6 +1557,8 @@ onMounted(() => {
     cam.dist = d
     goal.dist = d
   }
+  // 若刚从练习页返回，用回来前那一帧覆盖掉「装下整棵树」的默认取景
+  restoreView()
   observer = new ResizeObserver(() => {
     resize()
   })
@@ -1615,16 +1692,7 @@ onBeforeUnmount(() => {
             {{ manualLit.has(selected.name) ? '取消标记' : '标记已学' }}
           </button>
         </div>
-        <p v-if="selected.desc" class="ax-cd-desc">{{ selected.desc }}</p>
-        <div v-if="selectedNote" class="ax-cd-note">
-          <p v-for="(para, i) in NOTE_PARAS" :key="i">
-            <template v-for="(seg, j) in para" :key="j">
-              <code v-if="seg.code">{{ seg.text }}</code>
-              <template v-else>{{ seg.text }}</template>
-            </template>
-          </p>
-        </div>
-        <div v-else class="ax-cd-note ax-cd-note--empty">这一条还没有正文：先看上面的说明，或者直接去练这一支。</div>
+        <p v-if="headline" class="ax-cd-desc">{{ headline }}</p>
         <div v-if="selectedMem" class="ax-cd-mem">
           <i class="ax-mem-bar"><b :class="selectedMem.bucket" :style="{ width: Math.round(selectedMem.retention * 100) + '%' }" /></i>
           <span class="ax-mem-txt">{{ selectedMem.label }}</span>
@@ -1647,10 +1715,9 @@ onBeforeUnmount(() => {
           </a>
         </div>
         <div class="ax-cd-actions">
-          <button v-if="selectedDoc" class="ax-cd-doc" @click="docOpen = true">打开讲解</button>
-          <button class="ax-cd-practice" :class="{ 'ax-cd-practice--none': !practiceTarget }" @click="practiceNode">
-            {{ practiceLabel }}
-          </button>
+          <button class="ax-cd-doc" @click="docOpen = true">打开讲解</button>
+          <!-- 没有专属题就不出练习按钮：点了只会抽到别的知识点，比没有入口更误导 -->
+          <button v-if="practiceTarget" class="ax-cd-practice" @click="practiceNode">练这个考点</button>
         </div>
         <div v-if="childNames.length" class="ax-cd-kids">
           <a v-for="c in childNames" :key="c.id" @click="focusNode(c.id)">{{ c.name }}</a>
@@ -1659,12 +1726,12 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 富文档面板：比详情卡宽得多，正文按可读行宽排版；面板内还可再全屏 -->
-      <div v-if="docOpen && selectedDoc" class="ax-doc-wrap" @click.self="docOpen = false">
+      <div v-if="docOpen && selected" class="ax-doc-wrap" @click.self="docOpen = false">
         <div class="ax-doc-panel">
           <AtlasDocReader
             :title="selected?.name || ''"
             :subtitle="docSubtitle"
-            :markdown="selectedDoc"
+            :markdown="docMarkdown"
           />
         </div>
       </div>
@@ -1816,19 +1883,6 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis; white-space: nowrap;
 }
 .ax-mem-due { flex: 0 0 auto; color: var(--text-faint) }
-.ax-cd-note {
-  margin-top: 8px; font-size: 11.5px; line-height: 1.68; color: var(--text);
-  max-height: 34vh; overflow-y: auto; padding-right: 2px;
-}
-.ax-cd-note p + p { margin-top: 7px }
-.ax-cd-note code {
-  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
-  font-size: 10.5px; padding: 1px 4px; border-radius: 4px;
-  background: var(--surface-3); color: var(--text);
-  /* 新正文里的示例常常是整行模板（<component :is='x'>），nowrap 会横向溢出卡片 */
-  white-space: normal; overflow-wrap: anywhere;
-}
-.ax-cd-note--empty { color: var(--text-faint) }
 .ax-cd-actions { display: flex; gap: 6px; margin-top: 9px }
 .ax-cd-doc {
   flex: 0 0 auto; padding: 5px 12px; border-radius: 7px; cursor: pointer;
@@ -1846,7 +1900,8 @@ onBeforeUnmount(() => {
 }
 .ax-doc-panel {
   display: flex; flex-direction: column; min-height: 0;
-  width: min(920px, 100%); height: 100%;
+  /* 高度跟内容走：正文只有两三百字时不该撑成整屏黑底，长文档再由内部滚动 */
+  width: min(920px, 100%); height: auto; max-height: 100%;
   border: 1px solid var(--border); border-radius: 12px;
   background: var(--surface); box-shadow: 0 22px 60px rgba(0, 0, 0, 0.35);
   overflow: hidden;
@@ -1856,12 +1911,6 @@ onBeforeUnmount(() => {
   color: #fff; background: var(--accent); border: 0; font-weight: 600;
 }
 .ax-cd-practice:hover { background: color-mix(in oklab, var(--accent) 84%, #fff) }
-/* 题库里这个点确实没题：别让它看起来还能跳，点下去只给解释 */
-.ax-cd-practice--none,
-.ax-cd-practice--none:hover {
-  background: color-mix(in oklab, var(--text-faint) 16%, transparent);
-  color: var(--text-dim); font-weight: 500; cursor: default;
-}
 
 .ax-legend {
   position: absolute; left: 14px; top: 12px; max-width: 40%;
@@ -1887,7 +1936,11 @@ onBeforeUnmount(() => {
   margin-top: 5px; font-size: 10.5px; color: var(--text-faint); line-height: 1.5;
   word-break: break-all;
 }
-.ax-cd-desc { margin: 7px 0 0; font-size: 11.5px; line-height: 1.6; color: var(--text-dim) }
+/* 一句话结论：最多两行；读不完就去讲解面板，不在卡片里堆段落 */
+.ax-cd-desc {
+  margin: 7px 0 0; font-size: 11.5px; line-height: 1.6; color: var(--text-dim);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
 .ax-cd-meta { display: flex; gap: 12px; margin-top: 8px; font-size: 10.5px; color: var(--text-faint) }
 
 .ax-cd-rel { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 9px }
