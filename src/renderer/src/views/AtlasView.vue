@@ -1010,8 +1010,8 @@ function render() {
       ? litIds.value.has(node.id)
         ? 1
         : stageIds.value.has(node.id)
-          ? 0.52
-          : 0.3
+          ? 0.58
+          : 0.22
       : 1
     const lit = litIds.value.has(node.id)
     // 记忆属于「练过」：只要有 FSRS 数据就呼吸，不要求已点亮。
@@ -1126,8 +1126,25 @@ function render() {
   for (const it of items) {
     const { node, at, vis, px, mem, lit } = it
     const placed = POS.get(node.id)!
+    // 学习模式下「已学 / 还没学」要一眼分得开：只压暗不够——
+    // 暗一点的蓝红黄仍然「有颜色」，扫过去还是一屏花点。
+    // 所以未学的同时去饱和（褪成分支色）+ 压更狠的透明度，已学的反而再提亮一档。
+    // 有 FSRS 记忆的除外：那些是「练过但还没达标」，暖色呼吸必须留着。
+    const inStage = !!visSet && !lit && stageIds.value.has(node.id)
+    const faded = !!visSet && !lit && !inStage && !mem
     let col = colorOf(node, placed)
-    let gain = 1
+    let gain = inStage ? 1.05 : 1
+    if (faded) {
+      // 0.72 的去饱和：保留一点分支色相（不然整片是灰雾），但不再抢眼
+      const gray = col[0] * 0.299 + col[1] * 0.587 + col[2] * 0.114
+      col = [
+        col[0] + (gray - col[0]) * 0.72,
+        col[1] + (gray - col[1]) * 0.72,
+        col[2] + (gray - col[2]) * 0.72
+      ]
+      gain *= 0.7
+    }
+    if (lit) gain *= 1.12
     let pulse = 0.5
     if (mem) {
       // 相位按 id 错开：否则整屏节点会像心跳监测仪一样整齐同步地闪，
@@ -1155,7 +1172,7 @@ function render() {
       : px * 2.6
     if (node.depth <= 1 || px > 1.6) {
       // 光晕跟着呼吸走，比核心亮度更明显——深色底上「明暗交替」主要靠这圈扩散
-      const haloA = 0.15 * vis * tn.haloGain * (0.5 + pulse) * (lit ? 1.3 : 1)
+      const haloA = 0.15 * vis * tn.haloGain * (0.5 + pulse) * (lit ? 1.55 : faded ? 0.5 : 1)
       const halo = g.createRadialGradient(at.x, at.y, px * 0.4, at.x, at.y, haloR)
       halo.addColorStop(0, rgb(col, 1, haloA))
       halo.addColorStop(1, rgb(col, 1, 0))
@@ -1172,9 +1189,9 @@ function render() {
     // 学习模式：已点亮节点加一圈亮边，和「能学的」暗点区分开
     if (visSet && lit) {
       g.beginPath()
-      g.arc(at.x, at.y, px + 2.2, 0, TAU)
-      g.strokeStyle = rgb(col, tn.dark ? 1.35 : 0.82, 0.3 + 0.35 * pulse)
-      g.lineWidth = 1
+      g.arc(at.x, at.y, px + 2.4, 0, TAU)
+      g.strokeStyle = rgb(col, tn.dark ? 1.45 : 0.88, 0.52 + 0.26 * pulse)
+      g.lineWidth = 1.25
       g.stroke()
     }
     // 快忘了的灯：一圈慢速外扩的暖色环。不做成「滴滴闪」是因为那是故障提示，
@@ -1209,7 +1226,8 @@ function render() {
   const labeled = items
     .filter((i) => i.node.depth <= maxLabelDepth && i.vis > 0.35)
     .sort((x, y) => (x.node.depth - y.node.depth) || (y.node.size - x.node.size))
-  for (const it of labeled) drawLabel(it.node, it.at, Math.min(1, it.vis * it.dim))
+  // 学习模式里未学的标签跟着淡，但要留个下限：全淡到看不见就失去了「下一步学什么」的指引
+  for (const it of labeled) drawLabel(it.node, it.at, Math.min(1, it.vis * Math.max(it.dim, 0.5)))
 
   // 轴心圈画在最后：它标的是「接下来绕哪转」，不该被任何星点或标签挡住
   drawPivot()
