@@ -859,8 +859,11 @@ function drawLabel(node: KNode, at: Screen, strength: number) {
   if (!placed) return
   const label = node.name
   const isBranch = node.depth <= 1
+  // 学习模式下标签是最有效的区分面：文字面积远大于圆点，字重与墨色的差
+  // 在密集区也能一眼分开，而只靠点上那圈环，缩远就没了。
+  const learned = isBranch || (!!learnVisible.value && litIds.value.has(node.id))
   const size = isBranch ? (node.depth === 0 ? 15 : 13) : 11.5
-  ctx.font = `${isBranch ? 600 : 400} ${size}px ui-sans-serif, "Segoe UI", system-ui, sans-serif`
+  ctx.font = `${learned ? 600 : 400} ${size}px ui-sans-serif, "Segoe UI", system-ui, sans-serif`
   const w = ctx.measureText(label).width
   const padX = 5
   const h = size + 5
@@ -886,7 +889,8 @@ function drawLabel(node: KNode, at: Screen, strength: number) {
     g.beginPath()
     g.roundRect(box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1, 4)
     g.fill()
-    g.fillStyle = rgb(col, (isBranch ? 1.06 : 0.86) * tn.labelGain, isBranch ? 0.98 : 0.8)
+    // 已学：墨色回到分支原色、几乎不透明；未学：压到 0.8 且再淡一档
+    g.fillStyle = rgb(col, (isBranch ? 1.06 : learned ? 1 : 0.86) * tn.labelGain, isBranch ? 0.98 : learned ? 0.95 : 0.72)
     g.textBaseline = 'top'
     g.fillText(label, c.x, c.y + 2)
     g.globalAlpha = 1
@@ -1126,25 +1130,31 @@ function render() {
   for (const it of items) {
     const { node, at, vis, px, mem, lit } = it
     const placed = POS.get(node.id)!
-    // 学习模式下「已学 / 还没学」要一眼分得开：只压暗不够——
-    // 暗一点的蓝红黄仍然「有颜色」，扫过去还是一屏花点。
-    // 所以未学的同时去饱和（褪成分支色）+ 压更狠的透明度，已学的反而再提亮一档。
+    // 学习模式下「已学 / 还没学」要一眼分得开。
+    // 只压暗不够：暗一点的蓝红黄仍然「有颜色」，扫过去还是一屏花点。
+    // 只靠亮度也不够：节点缩到 3~4px 时，那点亮度差会被抗锯齿抹平，
+    // 人眼在小面积上又最不擅长比亮度——所以真正的区分必须落到「形状」上：
+    // 未学 = 灰掉的小实心点；已学 = 更大的核 + 一圈留白 + 外环（靶心）。
     // 有 FSRS 记忆的除外：那些是「练过但还没达标」，暖色呼吸必须留着。
     const inStage = !!visSet && !lit && stageIds.value.has(node.id)
     const faded = !!visSet && !lit && !inStage && !mem
     let col = colorOf(node, placed)
     let gain = inStage ? 1.05 : 1
     if (faded) {
-      // 0.72 的去饱和：保留一点分支色相（不然整片是灰雾），但不再抢眼
+      // 0.84 的去饱和：几乎褪净，只留一丝分支色相（全灰会糊成一团雾）。
+      // 未学退成中性灰，已学的蓝红黄才在画面上「跳出来」。
       const gray = col[0] * 0.299 + col[1] * 0.587 + col[2] * 0.114
       col = [
-        col[0] + (gray - col[0]) * 0.72,
-        col[1] + (gray - col[1]) * 0.72,
-        col[2] + (gray - col[2]) * 0.72
+        col[0] + (gray - col[0]) * 0.84,
+        col[1] + (gray - col[1]) * 0.84,
+        col[2] + (gray - col[2]) * 0.84
       ]
-      gain *= 0.7
+      gain *= 0.62
     }
     if (lit) gain *= 1.12
+    // 已学的核放大一档：形状差异在缩略图级别仍然成立，亮度差异早就没了。
+    // 主枝（星团核）本来就有尺寸上限，不再放大，免得破坏 size 与体积的对应关系。
+    const coreR = visSet && lit && node.depth > 1 ? px * 1.18 : px
     let pulse = 0.5
     if (mem) {
       // 相位按 id 错开：否则整屏节点会像心跳监测仪一样整齐同步地闪，
@@ -1181,17 +1191,22 @@ function render() {
       g.arc(at.x, at.y, haloR, 0, TAU)
       g.fill()
     }
-    g.globalAlpha = it.alpha
+    // 已学的核不跟着 dim 走半透明——它本来就是「实心」的那一档，
+    // 半透明会让刚拉开的形状差异在密集区又糊回背景。
+    g.globalAlpha = visSet && lit ? Math.max(it.alpha, 0.96) : it.alpha
     g.fillStyle = rgb(col, (node.depth <= 1 ? 1.08 : 0.94) * gain * tn.nodeGain)
     g.beginPath()
-    g.arc(at.x, at.y, px, 0, TAU)
+    g.arc(at.x, at.y, coreR, 0, TAU)
     g.fill()
-    // 学习模式：已点亮节点加一圈亮边，和「能学的」暗点区分开
+    // 学习模式：已点亮节点 = 核 + 留白 + 外环。
+    // 内缘必须留出足够空白：原来环只离核 1.8px，整体只会读成「稍大一点的点」，
+    // 这正是「看不出区别」的根源——差异落在了看不见的地方。
     if (visSet && lit) {
+      const gap = Math.max(3.2, coreR * 0.55)
       g.beginPath()
-      g.arc(at.x, at.y, px + 2.4, 0, TAU)
-      g.strokeStyle = rgb(col, tn.dark ? 1.45 : 0.88, 0.52 + 0.26 * pulse)
-      g.lineWidth = 1.25
+      g.arc(at.x, at.y, coreR + gap, 0, TAU)
+      g.strokeStyle = rgb(col, tn.dark ? 1.5 : 0.8, 0.6 + 0.24 * pulse)
+      g.lineWidth = 1.3
       g.stroke()
     }
     // 快忘了的灯：一圈慢速外扩的暖色环。不做成「滴滴闪」是因为那是故障提示，
@@ -1227,7 +1242,7 @@ function render() {
     .filter((i) => i.node.depth <= maxLabelDepth && i.vis > 0.35)
     .sort((x, y) => (x.node.depth - y.node.depth) || (y.node.size - x.node.size))
   // 学习模式里未学的标签跟着淡，但要留个下限：全淡到看不见就失去了「下一步学什么」的指引
-  for (const it of labeled) drawLabel(it.node, it.at, Math.min(1, it.vis * Math.max(it.dim, 0.5)))
+  for (const it of labeled) drawLabel(it.node, it.at, Math.min(1, it.vis * Math.max(it.dim, 0.36)))
 
   // 轴心圈画在最后：它标的是「接下来绕哪转」，不该被任何星点或标签挡住
   drawPivot()
