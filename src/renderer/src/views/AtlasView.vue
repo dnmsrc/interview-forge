@@ -867,11 +867,18 @@ function drawLabel(node: KNode, at: Screen, strength: number) {
   const w = ctx.measureText(label).width
   const padX = 5
   const h = size + 5
-  // 先试右边，挤就换左边，还不行就放弃这条标签（宁缺勿叠）
+  // 先试右边，挤就换左边，再挤就上下错开一格。
+  // 只试「左右上」三个位置是不够的：密集区里同一水平带常被邻居的标签占满，
+  // 结果明明有空间却直接放弃——已学标签被这样丢过一次。
+  const rightX = at.x + placed.radius * at.f + 7
+  const leftX = at.x - placed.radius * at.f - 7 - w - padX * 2
   const candidates: { x: number; y: number }[] = [
-    { x: at.x + placed.radius * at.f + 7, y: at.y - h / 2 },
-    { x: at.x - placed.radius * at.f - 7 - w - padX * 2, y: at.y - h / 2 },
-    { x: at.x - (w + padX * 2) / 2, y: at.y - placed.radius * at.f - h - 4 }
+    { x: rightX, y: at.y - h / 2 },
+    { x: leftX, y: at.y - h / 2 },
+    { x: at.x - (w + padX * 2) / 2, y: at.y - placed.radius * at.f - h - 4 },
+    { x: rightX, y: at.y - h / 2 - h - 2 },
+    { x: rightX, y: at.y - h / 2 + h + 2 },
+    { x: leftX, y: at.y - h / 2 + h + 2 }
   ]
   for (const c of candidates) {
     const box = { x1: c.x - padX, y1: c.y, x2: c.x + w + padX, y2: c.y + h }
@@ -1004,22 +1011,19 @@ function render() {
     if (!at) continue
     projected.set(node.id, at)
     const rawPx = placed.radius * at.f
+    const isBranch = node.depth <= 1
+    const lit = litIds.value.has(node.id)
     // 主枝是「概括层」：缩到最远也要在，所以给最小尺寸并强制可见；
     // 其余节点按真实像素连续淡出，缩远时自然退场。
-    const isBranch = node.depth <= 1
-    const px = Math.min(isBranch ? 13 : 11, Math.max(isBranch ? 3.2 : 0.7, rawPx))
-    const vis = isBranch ? 1 : smooth(0.55, 1.9, rawPx)
+    // 已学不参加这套衰减——缩到全景时它们就是「已经被找到」的那几个，
+    // 跟着退场等于让用户永远找不到自己的进度。这才是「怎么调颜色都看不出来」
+    // 的真正原因：差异被画在了会被缩放抹掉的地方。
+    const px = Math.min(isBranch ? 13 : 11, Math.max(isBranch ? 3.2 : lit ? 2.7 : 0.7, rawPx))
+    const vis = isBranch ? 1 : lit ? Math.max(0.62, smooth(0.55, 1.9, rawPx)) : smooth(0.55, 1.9, rawPx)
     if (vis <= 0.01) continue
     // 学习模式里没点亮的就是「下一步能学的」前沿，压暗，跟已点亮的一眼分开；
     // 当前阶段内的点再亮一档，让「这段该学什么」在画面里也有层次，而不只是靠左侧说明
-    const dim = visSet
-      ? litIds.value.has(node.id)
-        ? 1
-        : stageIds.value.has(node.id)
-          ? 0.58
-          : 0.22
-      : 1
-    const lit = litIds.value.has(node.id)
+    const dim = visSet ? (lit ? 1 : stageIds.value.has(node.id) ? 0.58 : 0.14) : 1
     // 记忆属于「练过」：只要有 FSRS 数据就呼吸，不要求已点亮。
     // 否则最该提醒的那批（练过、到期、还没达标）恰好被滤掉，等于只给记性好的做动画。
     const mem = memByNode.value.get(node.name) ?? (lit ? MANUAL_MEM : null)
@@ -1244,12 +1248,27 @@ function render() {
     drawStartTag(start.at, start.px)
   }
 
-  // 标签：层级优先（主枝先占位），同级里子树大的优先
+  // 标签：层级优先（主枝先占位），同级里子树大的优先。
+  // 已学节点的名字不受「缩远只留主枝」的限制：全景时点只有 2~3px，名字是唯一
+  // 还读得出来的东西——6 个已学就是 6 个名字，比在 1176 个点里扫容易得多。
+  // 上限 40 个：学得多了画面本身就是大片亮色，不必再靠标签逐个指认。
+  const litLabelBudget = litIds.value.size <= 40
   const labeled = items
-    .filter((i) => i.node.depth <= maxLabelDepth && i.vis > 0.35)
-    .sort((x, y) => (x.node.depth - y.node.depth) || (y.node.size - x.node.size))
+    .filter((i) => {
+      if (!i.lit && i.vis <= 0.35) return false
+      if (visSet && litLabelBudget && i.lit) return true
+      return i.node.depth <= maxLabelDepth && i.vis > 0.35
+    })
+    .sort(
+      (x, y) =>
+        (y.lit ? 1 : 0) - (x.lit ? 1 : 0) ||
+        x.node.depth - y.node.depth ||
+        y.node.size - x.node.size
+    )
   // 学习模式里未学的标签跟着淡，但要留个下限：全淡到看不见就失去了「下一步学什么」的指引
-  for (const it of labeled) drawLabel(it.node, it.at, Math.min(1, it.vis * Math.max(it.dim, 0.36)))
+  for (const it of labeled) {
+    drawLabel(it.node, it.at, it.lit ? 1 : Math.min(1, it.vis * Math.max(it.dim, 0.36)))
+  }
 
   // 轴心圈画在最后：它标的是「接下来绕哪转」，不该被任何星点或标签挡住
   drawPivot()
