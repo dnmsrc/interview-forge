@@ -26,6 +26,7 @@ import { isDark } from '../lib/theme'
 import { FE_NOTES } from '../atlas/feNotes'
 import { richDocOf } from '../atlas/docs'
 import AtlasDocReader from '../components/AtlasDocReader.vue'
+import AtlasAskPanel from '../components/AtlasAskPanel.vue'
 import { ipc } from '../lib/ipc'
 import type { GraphNode } from '@shared/types'
 
@@ -1732,7 +1733,16 @@ onBeforeUnmount(() => {
             :title="selected?.name || ''"
             :subtitle="docSubtitle"
             :markdown="docMarkdown"
-          />
+          >
+            <!-- 读到不懂的地方就地提问：不用离开讲解、不用自己组织问题 -->
+            <template #ask>
+              <AtlasAskPanel
+                :title="selected?.name || ''"
+                :context="docMarkdown"
+                :bank-node-id="practiceTarget?.bankId ?? null"
+              />
+            </template>
+          </AtlasDocReader>
         </div>
       </div>
     </div>

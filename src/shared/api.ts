@@ -788,7 +788,7 @@ export const API_METHODS: Record<string, string[]> = {
   daily: ['plan', 'checkin', 'exportWeekly'],
   dashboard: ['summary', 'wrongNotes'],
   knowledge: ['get', 'search', 'status', 'sync', 'saveDraft', 'generate', 'generateBatch'],
-  explain: ['run', 'history', 'followups', 'tutor'],
+  explain: ['run', 'history', 'followups', 'tutor', 'askAbout'],
   ai: ['endpoints', 'saveEndpoints', 'test', 'usage', 'byTask', 'errors', 'tutorStatus', 'tutorStart', 'tutorStop', 'tutorLog', 'tutorSetMode', 'tutorSetModel', 'tutorCatalog'],
   settings: ['all', 'get', 'set'],
   game: ['overview', 'badges', 'events', 'drainEvents', 'bosses', 'chapters', 'reportExplorer'],
@@ -943,6 +943,15 @@ export interface ForgeApi {
       nodeId: string, question: string,
       history?: TutorTurn[],
       opts?: { questionId?: string | null; role?: 'tutor' | 'strong' }
+    ): Promise<TutorChatResult>
+    /**
+     * 星海答疑：题库里没有对应考点的树节点（1176 个节点里只有 112 个严格对齐）也能问。
+     * 材料只有「正在读的这一篇讲解」，服务端据此设护栏：讲解没写的必须承认没写。
+     */
+    askAbout(
+      title: string, contextMd: string, question: string,
+      history?: TutorTurn[],
+      opts?: { role?: 'tutor' | 'strong' }
     ): Promise<TutorChatResult>
   }
   ai: {

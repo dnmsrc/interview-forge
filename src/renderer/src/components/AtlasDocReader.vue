@@ -129,6 +129,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
     <div class="doc-body" @click="onClick">
       <div class="doc-md" v-html="html" />
+      <!-- 答疑区由调用方塞进来：全屏时跟着正文走，不另开一层浮层 -->
+      <slot name="ask" />
     </div>
   </div>
 </template>

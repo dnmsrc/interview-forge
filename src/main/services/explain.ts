@@ -147,6 +147,72 @@ export function explainHistory(nodeId: string, limit = 20) {
     `SELECT id,ask,style,created_at FROM ai_explain WHERE node_id=? ORDER BY id DESC LIMIT ?`, [nodeId, limit])
 }
 
+/**
+ * 星海答疑：题库里没有对应考点的树节点也要能问。
+ * ----------------------------------------------------------------------------
+ * 知识星海有 1176 个节点，其中只有 112 个与题库考点严格对齐，其余节点进不了
+ * tutorChat 的题库作用域。但它们都有讲解正文（1175 条 ≥198 字），材料是现成的。
+ *
+ * 与 tutorChat 的差别就在护栏：那边靠「题目材料 + 前置关系」兜底，这边只有
+ * 一篇讲解，所以规则改成「讲解没写的必须承认没写」，宁可少答也不许拿一个
+ * 很像的知识点来补——这恰恰是用户抱怨过的那种情况。
+ */
+export async function askAbout(input: {
+  title: string
+  contextMd: string
+  question: string
+  history?: TutorTurn[]
+  role?: 'tutor' | 'strong'
+}): Promise<TutorChatResult | { error: 'no-endpoint'; message: string }> {
+  const title = (input.title ?? '').trim()
+  const question = (input.question ?? '').trim().slice(0, MAX_USER_CHARS)
+  if (!title) throw new Error('缺少知识点标题')
+  if (!question) throw new Error('提问内容为空')
+  const context = (input.contextMd ?? '').trim().slice(0, 4000)
+
+  const system = `你是前端面试辅导老师，正在陪一个学习者读知识点「${title}」的讲解。
+下面这篇讲解是你唯一的事实材料：
+
+<讲解>
+${context || '（这篇讲解没有正文）'}
+</讲解>
+
+回答规则：
+1. 先用一两句话直接回答问题，再解释为什么，总长不超过 300 字。
+2. 只依据这篇讲解和业界公认的事实。讲解里没写、你也不确定的，先明说「这篇讲解没提到」，再给最接近的常识解释；绝不编造 API、参数或版本行为。
+3. 用简体中文口语，像同事在旁边讲。不要用 Markdown 标题，不要复述讲解原文。
+4. 问题如果偏离这个知识点，先答一句，再把它拉回这篇讲解的范围。
+5. 术语必须准确，这也是最容易出错的一条：Quirks mode 是「怪异模式」，Standards mode 是「标准模式」，两者不可互换；拿不准对应关系时只写英文或只写中文，不要硬配。`
+
+  const history = (input.history ?? []).filter((t) => t && t.content).slice(-6)
+  const user = history.length
+    ? `# 前面的对话\n${history.map((t) => `${t.role === 'user' ? '学习者' : '你'}：${t.content}`).join('\n')}\n\n# 这次的问题\n${question}`
+    : question
+
+  let res
+  try {
+    res = await chat({
+      task: 'atlas-ask',
+      role: input.role === 'strong' ? 'strong' : 'tutor',
+      system, user,
+      maxTokens: 700, timeoutMs: 120000, fallback: true,
+      refType: 'atlas-node'
+    })
+  } catch (e) {
+    if (e instanceof NoEndpoint) return { error: 'no-endpoint', message: e.message }
+    throw e
+  }
+
+  return {
+    answer_md: res.text.trim(),
+    model: res.model,
+    tokens: res.inTokens + res.outTokens,
+    ms: res.ms,
+    offTopic: false,
+    suggestPrereq: null
+  }
+}
+
 /* ===================================================================== *
  * R22 受限多轮辅导对话（tutorChat）
  * 定位：把一次性「简短讲一下」升级成「随身私教」——

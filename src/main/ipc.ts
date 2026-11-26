@@ -215,6 +215,18 @@ export const impl = {
       })
       if ('error' in r) return { error: 'no-endpoint', message: r.message ?? '尚未配置可用的 AI 端点' }
       return r
+    },
+    // 星海答疑：没有题库考点的树节点，就着它自己的讲解正文提问
+    async askAbout(title, contextMd, question, history, opts): Promise<TutorChatResult> {
+      const r = await explainSvc.askAbout({
+        title: String(title ?? ''),
+        contextMd: String(contextMd ?? ''),
+        question: String(question ?? ''),
+        history: Array.isArray(history) ? history : [],
+        role: opts?.role === 'strong' ? 'strong' : 'tutor'
+      })
+      if ('error' in r) return { error: 'no-endpoint', message: r.message ?? '尚未配置可用的 AI 端点' }
+      return r
     }
   },
 
