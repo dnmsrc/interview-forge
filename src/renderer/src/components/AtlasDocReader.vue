@@ -14,8 +14,9 @@
  * 可运行块用 sandbox="allow-scripts"（不给 allow-same-origin）：示例代码能跑，
  * 但拿不到宿主的 window / localStorage，改坏了也污染不到应用本身。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { outlineOf, render } from '../lib/atlas-md'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { renderWithPlays, outlineOf, type DocPlay } from '../lib/atlas-md'
+import CodeLab from './CodeLab.vue'
 import { isDark } from '../lib/theme'
 
 const props = defineProps<{
@@ -27,70 +28,38 @@ const props = defineProps<{
 const full = ref(false)
 const root = ref<HTMLElement | null>(null)
 
-const html = computed(() => {
+const doc = computed(() => {
   // 正文开头的 H1 与面板标题重复，去掉一层——否则全屏时顶上会连着出现两次同名标题
   const md = props.markdown.replace(/^\s*#\s+[^\n]*\n/, '')
-  return render(md)
+  return renderWithPlays(md)
 })
 const toc = computed(() => outlineOf(props.markdown))
 
+type Seg = { kind: 'html'; html: string } | { kind: 'play'; play: DocPlay }
+
+/**
+ * 把正文按「可运行块占位槽」切开：普通片段交给 v-html，可运行块交给 CodeLab。
+ * 讲解里的动手区由此与答疑例子共用同一个组件，编辑器也回到手写代码工作台那一套，
+ * 文档渲染器不再维护第二份 textarea + iframe。
+ */
+const segments = computed<Seg[]>(() => {
+  const { html, plays } = doc.value
+  const parts: Seg[] = []
+  const re = /<div class="doc-play-slot" data-play="(\d+)"><\/div>/g
+  let last = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(html))) {
+    if (m.index > last) parts.push({ kind: 'html', html: html.slice(last, m.index) })
+    const play = plays[Number(m[1])]
+    if (play) parts.push({ kind: 'play', play })
+    last = m.index + m[0].length
+  }
+  if (last < html.length) parts.push({ kind: 'html', html: html.slice(last) })
+  return parts
+})
+
+
 /** 片段代码补成完整文档：HTML/CSS/JS 三种片段都能直接跑，不用每段都写满骨架 */
-function toDocument(code: string): string {
-  if (/<html[\s>]/i.test(code)) return code
-  // 注意这里必须写 <\/script>：SFC 的 script 块按字面扫结束标签，
-  // 直接在字符串里写闭合标签会让整个组件从这里提前结束（表现为「没有默认导出」）
-  const tail = '</body></html>'
-  if (/^\s*<(!doctype|style|link|meta|div|p|h1|ul|section)/i.test(code)) {
-    return `<!doctype html><html><head><meta charset="utf-8"><style>body{font:14px/1.7 system-ui,"Microsoft YaHei";margin:16px;color:#111}</style></head><body>${code}${tail}`
-  }
-  return `<!doctype html><html><head><meta charset="utf-8"><style>body{font:14px/1.7 system-ui,"Microsoft YaHei";margin:16px;color:#111}</style></head><body><pre id="out"></pre><script>${code}<\/script>${tail}`
-}
-
-/** 点「运行」：代码块裂成「可编辑源码 + 预览」；再点「还原」回到只读 */
-function runPlay(host: HTMLElement): void {
-  const ta = host.querySelector<HTMLTextAreaElement>('.doc-play-edit')
-  const frame = host.querySelector<HTMLIFrameElement>('.doc-play-frame')
-  const pre = host.querySelector<HTMLElement>('.doc-code')
-  const reset = host.querySelector<HTMLElement>('.doc-play-reset')
-  const run = host.querySelector<HTMLElement>('.doc-play-run')
-  if (!ta || !frame) return
-  frame.srcdoc = toDocument(ta.value)
-  ta.hidden = false
-  frame.hidden = false
-  if (pre) pre.hidden = true
-  if (reset) reset.hidden = false
-  if (run) run.textContent = '重新运行'
-  host.classList.add('is-running')
-  // 输入框拿一下焦点：用户接下来多半就是要改代码
-  void nextTick(() => ta.focus())
-}
-
-function resetPlay(host: HTMLElement): void {
-  const ta = host.querySelector<HTMLTextAreaElement>('.doc-play-edit')
-  const frame = host.querySelector<HTMLIFrameElement>('.doc-play-frame')
-  const pre = host.querySelector<HTMLElement>('.doc-code')
-  const reset = host.querySelector<HTMLElement>('.doc-play-reset')
-  const run = host.querySelector<HTMLElement>('.doc-play-run')
-  const boot = host.querySelector<HTMLElement>('.doc-play-boot')
-  if (ta && frame) {
-    if (boot) ta.value = boot.textContent ?? ''
-    frame.srcdoc = ''
-    frame.hidden = true
-    ta.hidden = true
-  }
-  if (pre) pre.hidden = false
-  if (reset) reset.hidden = true
-  if (run) run.textContent = '运行'
-  host.classList.remove('is-running')
-}
-
-function onClick(ev: MouseEvent): void {
-  const el = ev.target as HTMLElement | null
-  if (!el) return
-  const host = el.closest('.doc-play') as HTMLElement | null
-  if (host && el.closest('.doc-play-run')) return runPlay(host)
-  if (host && el.closest('.doc-play-reset')) return resetPlay(host)
-}
 
 function jump(id: string): void {
   const el = root.value?.querySelector<HTMLElement>(`#${CSS.escape(id)}`)
@@ -127,8 +96,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       <a v-for="t in toc" :key="t.id" :class="`lv${t.level}`" @click="jump(t.id)">{{ t.text }}</a>
     </nav>
 
-    <div class="doc-body" @click="onClick">
-      <div class="doc-md" v-html="html" />
+    <div class="doc-body">
+      <template v-for="(seg, i) in segments" :key="i">
+        <div v-if="seg.kind === 'html'" class="doc-md" v-html="seg.html" />
+        <CodeLab v-else :code="seg.play.code" title="动手练" />
+      </template>
       <!-- 答疑区由调用方塞进来：全屏时跟着正文走，不另开一层浮层 -->
       <slot name="ask" />
     </div>
@@ -387,61 +359,4 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .doc-md :deep(.doc-callout p:first-child) { margin-top: 0 }
 .doc-md :deep(.doc-callout p:last-child) { margin-bottom: 0 }
 
-/* ------------------------------- 可运行代码块 ------------------------------ */
-.doc-md :deep(.doc-play) {
-  margin: 12px 0;
-  border: 1px solid rgba(122, 162, 255, 0.2);
-  border-radius: 9px;
-  overflow: hidden;
-  background: var(--d-slab);
-}
-.doc-md :deep(.doc-play-bar) {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid rgba(122, 162, 255, 0.14);
-  background: rgba(122, 162, 255, 0.07);
-}
-.doc-md :deep(.doc-play-tag) {
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: rgba(82, 214, 163, 0.16);
-  color: #6fe3b7;
-  font-size: 10.5px;
-}
-.doc-md :deep(.doc-play-hint) { flex: 1; color: var(--d-slab-dim); font-size: 11px }
-.doc-md :deep(.doc-play-run), .doc-md :deep(.doc-play-reset) {
-  padding: 3px 10px;
-  border-radius: 5px;
-  border: 1px solid rgba(82, 214, 163, 0.3);
-  background: rgba(82, 214, 163, 0.14);
-  color: #7ce9bd;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-.doc-md :deep(.doc-play-reset) {
-  border-color: rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--d-slab-dim);
-}
-.doc-md :deep(.doc-play-body) { display: grid }
-/* 跑起来之后裂成两栏；窗口窄时上下堆 */
-.doc-md :deep(.doc-play.is-running .doc-play-body) { grid-template-columns: 1fr 1fr; gap: 1px; background: rgba(122, 162, 255, 0.14) }
-.doc-md :deep(.doc-play-edit) {
-  display: block;
-  width: 100%;
-  min-height: 190px;
-  padding: 10px 12px;
-  border: 0;
-  background: var(--d-slab);
-  color: var(--d-slab-fg);
-  font-size: 12px;
-  line-height: 1.65;
-  font-family: 'Cascadia Code', Consolas, monospace;
-  resize: vertical;
-  outline: none;
-}
-.doc-md :deep(.doc-play-frame) { width: 100%; min-height: 190px; border: 0; background: #fff }
-.doc-md :deep(.doc-play-boot) { display: none }
 </style>

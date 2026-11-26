@@ -61,27 +61,6 @@ function renderCallout(
   )
 }
 
-/** 可运行块：代码在上，点「运行」后裂成「编辑 + 预览」两栏 */
-function renderPlayground(code: string, lang: string): string {
-  const src = escapeHtml(code)
-  return (
-    `<div class="doc-play" data-lang="${lang}">` +
-    `<div class="doc-play-bar">` +
-    `<span class="doc-play-tag">可运行</span>` +
-    `<span class="doc-play-hint">点「运行」看效果，可以直接改代码</span>` +
-    `<button type="button" class="doc-play-run">运行</button>` +
-    `<button type="button" class="doc-play-reset" hidden>还原</button>` +
-    `</div>` +
-    `<div class="doc-play-body">` +
-    `<pre class="doc-code"><code class="lang-${lang}">${paint(code, lang)}</code></pre>` +
-    `<textarea class="doc-play-edit" spellcheck="false" hidden>${src}</textarea>` +
-    `<iframe class="doc-play-frame" sandbox="allow-scripts" hidden title="运行结果"></iframe>` +
-    `</div>` +
-    `<div class="doc-play-boot" hidden>${src}</div>` +
-    `</div>`
-  )
-}
-
 const baseFence = atlasMd.renderer.rules.fence
 atlasMd.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const t = tokens[idx]
@@ -99,7 +78,17 @@ atlasMd.renderer.rules.fence = (tokens, idx, options, env, self) => {
     // 不像合法 svg（截断、写了别的标签）就按代码块原样展示，别把坏图塞给用户
   }
   if (CALL_OUTS.has(kind)) return renderCallout(kind, body, env as Record<string, unknown>)
-  if (RUN_FENCES.has(kind)) return renderPlayground(body, 'html')
+  if (RUN_FENCES.has(kind)) {
+    // 可运行块本身交给 Vue 组件渲染（复用「手写代码」那套编辑器），
+    // 这里只留一个占位槽，免得文档渲染器再维护第二套 textarea + iframe。
+    const plays = (env as Record<string, unknown>).__plays as DocPlay[] | undefined
+    if (plays) {
+      const at = plays.push({ lang: 'html', code: body }) - 1
+      return `<div class="doc-play-slot" data-play="${at}"></div>`
+    }
+    // 没有收集容器（老调用方）：退化成普通只读代码块，至少不丢内容
+    return `<pre class="doc-code"><code class="lang-html">${paint(body, 'html')}</code></pre>`
+  }
 
   if (kind) {
     return `<pre class="doc-code"><code class="lang-${kind}">${paint(body, kind)}</code></pre>`
@@ -122,6 +111,23 @@ atlasMd.renderer.rules.heading_open = (tokens, idx) => {
 
 export function render(s: string, env: Record<string, unknown> = {}): string {
   return atlasMd.render(s, env)
+}
+
+/** 一篇正文里的一个可运行块：代码原文 + 语言标记 */
+export interface DocPlay { lang: string; code: string }
+
+/**
+ * 渲染并收集可运行块。
+ * 返回的 html 里每个可运行块是 `<div class="doc-play-slot" data-play="N"></div>`，
+ * 由阅读器用 {@link DocPlay} 组件填进去——Vue 组件进不了 v-html，只能切段渲染。
+ */
+export function renderWithPlays(
+  s: string,
+  env: Record<string, unknown> = {}
+): { html: string; plays: DocPlay[] } {
+  const plays: DocPlay[] = []
+  const html = atlasMd.render(s, { ...env, __plays: plays })
+  return { html, plays }
 }
 
 /** 供阅读器提取目录：把标题行扫出来（渲染前，省得再解析 DOM） */

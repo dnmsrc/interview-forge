@@ -13,11 +13,11 @@
  * 认不出结构时按 JS 处理，并把 console 输出接到页面上，总比一片空白强。
  */
 import { computed, ref, watch } from 'vue'
+import CodeEditor from './CodeEditor.vue'
 
 const props = defineProps<{ code: string; title?: string }>()
 
 const src = ref(props.code)
-const editing = ref(false)
 const running = ref(false)
 /** 每次运行换一个 key，强制 iframe 重建：只改 srcdoc 时浏览器不一定重新执行脚本 */
 const runSeq = ref(0)
@@ -26,7 +26,6 @@ watch(
   () => props.code,
   (v) => {
     src.value = v
-    editing.value = false
     running.value = false
   }
 )
@@ -61,11 +60,6 @@ ${c}
 function run() {
   running.value = true
   runSeq.value++
-  editing.value = true
-}
-
-function toggleEdit() {
-  editing.value = !editing.value
 }
 
 function reset() {
@@ -78,20 +72,13 @@ function reset() {
   <div class="lab">
     <div class="lab-bar">
       <span class="lab-tag">{{ title || '可运行' }}</span>
-      <span class="lab-hint">可以改代码，再点「重新运行」看效果</span>
+      <span class="lab-hint">代码可以直接改，点「运行」看效果</span>
       <button type="button" class="lab-btn lab-run" @click="run">{{ running ? '重新运行' : '运行' }}</button>
-      <button type="button" class="lab-btn" @click="toggleEdit">{{ editing ? '锁定' : '改代码' }}</button>
       <button v-if="src !== code" type="button" class="lab-btn lab-reset" @click="reset">还原</button>
     </div>
     <div class="lab-body" :class="{ 'is-running': running }">
-      <textarea
-        v-if="editing"
-        v-model="src"
-        class="lab-edit"
-        spellcheck="false"
-        :style="{ minHeight: running ? '160px' : '120px' }"
-      />
-      <pre v-else class="lab-code">{{ src }}</pre>
+      <!-- 编辑器就是「手写代码」工作台那一个：高亮、行号、Tab 缩进、自动继承缩进全都一致 -->
+      <CodeEditor v-model="src" :min-height="running ? 180 : 150" />
       <iframe
         v-if="running"
         :key="runSeq"
@@ -105,32 +92,31 @@ function reset() {
 </template>
 
 <style scoped>
+/* 外观交给 CodeEditor（它有边框、行号槽、主题色），这里只负责「工具栏 + 双栏」 */
 .lab {
-  margin: 10px 0;
-  border: 1px solid rgba(122, 162, 255, 0.22);
-  border-radius: 9px;
+  margin: 12px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   overflow: hidden;
-  /* 代码区固定深底：与讲解里的代码块同一种观感，不随页面主题翻转 */
-  background: #0b1020;
+  background: var(--surface);
 }
 .lab-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid rgba(122, 162, 255, 0.16);
-  background: rgba(122, 162, 255, 0.08);
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
 }
 .lab-tag {
   padding: 1px 6px;
   border-radius: 4px;
-  background: rgba(82, 214, 163, 0.18);
-  color: #6fe3b7;
+  background: color-mix(in oklab, var(--accent) 16%, transparent);
+  color: var(--text);
   font-size: 10.5px;
 }
 .lab-hint {
   flex: 1;
-  color: #8b9bb8;
+  color: var(--text-faint);
   font-size: 11px;
   min-width: 0;
   overflow: hidden;
@@ -140,48 +126,23 @@ function reset() {
 .lab-btn {
   padding: 3px 10px;
   border-radius: 5px;
-  border: 1px solid rgba(122, 162, 255, 0.3);
-  background: rgba(122, 162, 255, 0.12);
-  color: #b9cdf5;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-dim);
   font-size: 11.5px;
   cursor: pointer;
 }
-.lab-btn:hover { background: rgba(122, 162, 255, 0.22); color: #e8eefb }
+.lab-btn:hover { color: var(--text); border-color: var(--accent) }
 .lab-run {
-  border-color: rgba(82, 214, 163, 0.34);
-  background: rgba(82, 214, 163, 0.16);
-  color: #7ce9bd;
+  border-color: color-mix(in oklab, var(--accent) 42%, var(--border));
+  background: color-mix(in oklab, var(--accent) 16%, transparent);
+  color: var(--text);
 }
-.lab-run:hover { background: rgba(82, 214, 163, 0.26); color: #a5f2d3 }
-.lab-reset { border-color: rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.06); color: #9fb0cc }
+.lab-run:hover { background: color-mix(in oklab, var(--accent) 26%, transparent) }
 
-.lab-body { display: grid }
-.lab-body.is-running { grid-template-columns: 1fr 1fr; gap: 1px; background: rgba(122, 162, 255, 0.16) }
-
-.lab-code,
-.lab-edit {
-  margin: 0;
-  padding: 10px 12px;
-  color: #cfe0ff;
-  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.65;
-  background: #0b1020;
-  overflow: auto;
-  max-height: 260px;
-}
-.lab-edit {
-  display: block;
-  width: 100%;
-  border: 0;
-  resize: vertical;
-  outline: none;
-}
-.lab-frame {
-  width: 100%;
-  min-height: 160px;
-  height: 100%;
-  border: 0;
-  background: #fff;
-}
+.lab-body { display: grid; min-width: 0 }
+.lab-body.is-running { grid-template-columns: 1fr 1fr; gap: 1px; background: var(--border) }
+/* 编辑器自身带边框：放进块里就压平，否则会套两层框 */
+.lab-body :deep(.ce) { border: 0; border-radius: 0; min-width: 0 }
+.lab-frame { width: 100%; min-height: 180px; height: 100%; border: 0; background: #fff; min-width: 0 }
 </style>
