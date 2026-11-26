@@ -18,7 +18,7 @@ import { useRouter } from 'vue-router'
 import { parseKnowledge, type KEdge, type KNode } from '../atlas/vueMap'
 import { FE_MAP_SRC } from '../atlas/feMap.data'
 import { layoutTree, type Placed, type Vec3 } from '../atlas/layout'
-import { BANK_NODE_TO_TREE, BANK_TOPIC_TO_BRANCH, TREE_TO_BANK_NODE } from '../atlas/nodeMap'
+import { BANK_NODE_TO_TREE, BANK_TOPIC_TO_BRANCH, TREE_TO_BANK_NODE, TREE_TO_BANK_NODE_STRICT } from '../atlas/nodeMap'
 import { buildStages } from '../atlas/learnPath'
 import { axTone, mixRgb, type AxTone } from '../atlas/palette'
 import { MEM_SEVERITY, daysUntil, dueText, memoryState, type MemState } from '../atlas/memory'
@@ -27,6 +27,7 @@ import { FE_NOTES } from '../atlas/feNotes'
 import { richDocOf } from '../atlas/docs'
 import AtlasDocReader from '../components/AtlasDocReader.vue'
 import { ipc } from '../lib/ipc'
+import { toast } from '../lib/ui'
 import type { GraphNode } from '@shared/types'
 
 /* ---------------------------------- 数据 ---------------------------------- */
@@ -468,17 +469,31 @@ const NOTE_PARAS = computed<NoteSeg[][]>(() => {
         )
     )
 })
-/** 选中节点对应的题库考点（没有就不能「练这个考点」） */
-const selectedBankId = computed(() => (selected.value ? TREE_TO_BANK_NODE[selected.value.name] ?? '' : ''))
 /**
- * 实际能练的考点。概括层（根、主枝）自己没有题，此时往下找最近一个能定向练习的子孙——
- * 别让 query 空掉：练习页没 node 参数就随机抽全库题，抽到最难的，对刚点进来的人等于劝退。
+ * 「去练习」的落点。原先只有两态：精确命中，或 query 空掉 → 练习页随机抽全库。
+ * 后果是 1176 个树节点里有 83% 点了会抽到跟这个知识点无关的题
+ * （用户点了 charset，抽到 Tree-shaking 的填空）。
+ * 现在分五级，每一级都尽量留在同一支里；按钮会把真实落点写出来，不许「点 A 出 B」。
  */
-const practiceBank = computed(() => {
-  if (selectedBankId.value) return selectedBankId.value
-  const root = selected.value
-  if (!root) return ''
-  const queue = [root.id]
+type PracticeKind = 'exact' | 'near' | 'subtree' | 'ancestor' | 'branch'
+interface PracticeTarget { bankId: string; kind: PracticeKind }
+
+/** 父子索引：兜底要反复找子孙，别每次都扫全表 */
+const KIDS = new Map<string, KNode[]>()
+for (const n of MAP.nodes) {
+  if (!n.parentId) continue
+  const arr = KIDS.get(n.parentId)
+  if (arr) arr.push(n)
+  else KIDS.set(n.parentId, [n])
+}
+
+/**
+ * 在 startId 的子树里（不含自己）BFS 找最近的、有题库映射的节点。
+ * 兜底用它而不是「这一枝第一个考点」：后者的第一个常常跟这个点毫无关系
+ * （ARIA 落到表单题），而「最近的祖先子树」至少和它在同一条分叉上。
+ */
+function nearestBankIn(startId: string): string {
+  const queue = (KIDS.get(startId) ?? []).map((n) => n.id)
   const seen = new Set<string>()
   while (queue.length) {
     const id = queue.shift()!
@@ -488,9 +503,54 @@ const practiceBank = computed(() => {
     if (!node) continue
     const bid = TREE_TO_BANK_NODE[node.name]
     if (bid) return bid
-    for (const c of MAP.nodes) if (c.parentId === id) queue.push(c.id)
+    for (const c of KIDS.get(id) ?? []) queue.push(c.id)
   }
   return ''
+}
+
+const practiceTarget = computed<PracticeTarget | null>(() => {
+  const root = selected.value
+  if (!root) return null
+  // 1) 严格命中：题库考点与这个节点本来就是同一个东西
+  const strict = TREE_TO_BANK_NODE_STRICT[root.name]
+  if (strict) return { bankId: strict, kind: 'exact' }
+  // 2) 自身只有语义相近的补充映射：明说「同支」，不冒充「练这个考点」
+  const near = TREE_TO_BANK_NODE[root.name]
+  if (near) return { bankId: near, kind: 'near' }
+  // 3) 概括层（根、主枝）自己没有题：往下找最近一个能定向练习的子孙
+  const down = nearestBankIn(root.id)
+  if (down) return { bankId: down, kind: 'subtree' }
+  // 4) 再往上找严格命中的祖先
+  let up: KNode | null = root.parentId ? (BY_ID.get(root.parentId) ?? null) : null
+  while (up) {
+    const bid = TREE_TO_BANK_NODE_STRICT[up.name]
+    if (bid) return { bankId: bid, kind: 'ancestor' }
+    up = up.parentId ? (BY_ID.get(up.parentId) ?? null) : null
+  }
+  // 5) 整条枝都没题：从最近的祖先开始，取它子树里离得最近的有题节点
+  let anc: KNode | null = root.parentId ? (BY_ID.get(root.parentId) ?? null) : null
+  while (anc) {
+    const bid = nearestBankIn(anc.id)
+    if (bid) return { bankId: bid, kind: 'branch' }
+    anc = anc.parentId ? (BY_ID.get(anc.parentId) ?? null) : null
+  }
+  return null
+})
+
+/** 题库考点 id → 它在树里的代表节点名，用来说清「练的其实是哪一个」 */
+function bankTitleOf(bankId: string): string {
+  for (const [id, name] of Object.entries(BANK_NODE_TO_TREE)) if (id === bankId) return name
+  return bankId
+}
+
+const practiceLabel = computed(() => {
+  const t = practiceTarget.value
+  if (!t) return '题库暂无这道题'
+  if (t.kind === 'exact') return '练这个考点'
+  if (t.kind === 'near') return '练同支的题目'
+  if (t.kind === 'subtree') return '练这一支的题目'
+  if (t.kind === 'ancestor') return '练最近相关的考点'
+  return '练同枝的题目'
 })
 /** 选中节点的点亮是不是题库判的（题库判的不能手动取消，否则会跟后端打架） */
 const fromBank = computed(() => (selected.value ? litNames.value.has(selected.value.name) : false))
@@ -607,8 +667,22 @@ async function loadLit() {
 }
 
 function practiceNode() {
-  const bank = practiceBank.value
-  router.push({ name: 'practice', query: bank ? { node: bank } : {} })
+  const t = practiceTarget.value
+  const name = selected.value?.name ?? '这个知识点'
+  if (!t) {
+    toast.warn(`「${name}」还没有收录题目：题库只铺到了其中一部分考点。可以先去「题库」页让 AI 补一轮，或先练它旁边的节点。`)
+    return
+  }
+  if (t.kind !== 'exact') {
+    const title = bankTitleOf(t.bankId)
+    const msg =
+      t.kind === 'near' ? `「${name}」还没有专属题，这组题来自同一考点的「${title}」`
+        : t.kind === 'subtree' ? `「${name}」是概括层、本身没有题，这组题来自下面的「${title}」`
+          : t.kind === 'ancestor' ? `「${name}」没有题，往上最近有题的是「${title}」`
+            : `「${name}」这一枝都还没收录题，先练同枝的「${title}」`
+    toast.info(msg)
+  }
+  router.push({ name: 'practice', query: { node: t.bankId } })
 }
 
 /** 八条主枝的名字，顺序与 BRANCH_RGB 一一对应 */
@@ -1574,8 +1648,8 @@ onBeforeUnmount(() => {
         </div>
         <div class="ax-cd-actions">
           <button v-if="selectedDoc" class="ax-cd-doc" @click="docOpen = true">打开讲解</button>
-          <button class="ax-cd-practice" @click="practiceNode">
-            {{ selectedBankId ? '练这个考点' : practiceBank ? '练这一支的题目' : '去练习' }}
+          <button class="ax-cd-practice" :class="{ 'ax-cd-practice--none': !practiceTarget }" @click="practiceNode">
+            {{ practiceLabel }}
           </button>
         </div>
         <div v-if="childNames.length" class="ax-cd-kids">
@@ -1782,6 +1856,12 @@ onBeforeUnmount(() => {
   color: #fff; background: var(--accent); border: 0; font-weight: 600;
 }
 .ax-cd-practice:hover { background: color-mix(in oklab, var(--accent) 84%, #fff) }
+/* 题库里这个点确实没题：别让它看起来还能跳，点下去只给解释 */
+.ax-cd-practice--none,
+.ax-cd-practice--none:hover {
+  background: color-mix(in oklab, var(--text-faint) 16%, transparent);
+  color: var(--text-dim); font-weight: 500; cursor: default;
+}
 
 .ax-legend {
   position: absolute; left: 14px; top: 12px; max-width: 40%;

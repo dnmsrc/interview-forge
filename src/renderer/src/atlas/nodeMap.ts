@@ -223,10 +223,47 @@ export const BANK_TOPIC_TO_BRANCH: Record<string, string> = {
   desktop: '跨端与桌面'
 }
 
-/** 「练这个考点」需要反查：树节点名 → 题库考点 id（一对一取第一个） */
-export const TREE_TO_BANK_NODE: Record<string, string> = Object.fromEntries(
+/**
+ * 补充映射：题库考点对树节点的覆盖只有 111 条，HTML 这一支更是只有 3 个叶子考点，
+ * 但树里 DOCTYPE / charset / viewport / enctype 这些节点都有讲解、也确实是考点内容。
+ * 这里把它接回语义最近的那个考点，而不是留给「无 node 参数 → 全库随机」。
+ *
+ * 只补语义确实被考纲覆盖的：semantic-tags 的 summary 明写「html/head/body 结构、
+ * meta charset/viewport」；form-basics 明写「input 常用 type、required/pattern 原生校验」。
+ * 补不准比不补更误导，所以不为了覆盖率硬塞。
+ */
+export const TREE_TO_BANK_EXTRA: Record<string, string> = {
+  // 文档骨架 → 语义化标签与文档骨架（DOCTYPE/meta/常用标签）
+  'DOCTYPE 与渲染模式': 'fe.html.foundation.semantic-tags',
+  '怪异模式与标准模式的差异': 'fe.html.foundation.semantic-tags',
+  'head 与 meta 的解析约定': 'fe.html.foundation.semantic-tags',
+  'charset 为什么必须早出现': 'fe.html.foundation.semantic-tags',
+  'viewport 与移动端视口': 'fe.html.foundation.semantic-tags',
+  'viewport-fit 与安全区': 'fe.html.foundation.semantic-tags',
+  'meta 与 SEO 基础': 'fe.html.foundation.semantic-tags',
+  // 表单 → 表单元素、label 关联与原生校验
+  'input 类型的选择': 'fe.html.form.form-basics',
+  'number 类型的坑': 'fe.html.form.form-basics',
+  '原生约束校验': 'fe.html.form.form-basics',
+  'checkValidity 与 reportValidity': 'fe.html.form.form-basics',
+  'setCustomValidity 与自定义提示': 'fe.html.form.form-basics',
+  '表单提交与 enctype': 'fe.html.form.form-basics',
+  'enctype 与 multipart 编码': 'fe.html.form.form-basics'
+}
+
+/**
+ * 严格命中：题库考点与树节点本来就是同一个东西（人工对齐过的 111 条）。
+ * 「练这个考点」这句话只允许在这种命中时说，否则就是「点 A 出 B」。
+ */
+export const TREE_TO_BANK_NODE_STRICT: Record<string, string> = Object.fromEntries(
   Object.entries(BANK_NODE_TO_TREE).map(([bankId, treeName]) => [treeName, bankId])
 )
+
+/** 「练这个考点」需要反查：树节点名 → 题库考点 id（严格命中 + 语义相近的补充映射） */
+export const TREE_TO_BANK_NODE: Record<string, string> = {
+  ...TREE_TO_BANK_NODE_STRICT,
+  ...TREE_TO_BANK_EXTRA
+}
 
 /** 关卡地图用：树节点名 → 主枝名（点亮时未命中具体节点也能归到枝上） */
 export const TREE_NODE_TO_BRANCH: Record<string, string> = (() => {
