@@ -20,6 +20,9 @@ import { FE_MAP_SRC } from '../atlas/feMap.data'
 import { layoutTree, type Placed, type Vec3 } from '../atlas/layout'
 import { BANK_NODE_TO_TREE, BANK_TOPIC_TO_BRANCH, TREE_TO_BANK_NODE } from '../atlas/nodeMap'
 import { buildStages } from '../atlas/learnPath'
+import { axTone, mixRgb, type AxTone } from '../atlas/palette'
+import { MEM_SEVERITY, daysUntil, dueText, memoryState, type MemState } from '../atlas/memory'
+import { isDark } from '../lib/theme'
 import { FE_NOTES } from '../atlas/feNotes'
 import { richDocOf } from '../atlas/docs'
 import AtlasDocReader from '../components/AtlasDocReader.vue'
@@ -51,6 +54,15 @@ const FOCAL = 1050
 const DIST_MIN = 200
 const DIST_MAX = 14000
 const PITCH_LIMIT = 1.552
+
+/** 左键轨道灵敏度（弧度/像素）。0.006 在高精度鼠标上跟不住手，略降一档更稳 */
+const ORBIT_PER_PX = 0.0052
+/** 小于这个位移不算拖拽：鼠标微抖不该把「点击选中」变成「拖了一下」 */
+const DRAG_DEAD = 4
+/** 松手惯性上限（弧度/帧，60fps 约 120°/s）。不夹紧时一次快速甩动会转好几圈 */
+const V_MAX = 0.035
+
+const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v))
 
 /** 整棵树的世界半径：初始相机要能一次装下，不能一进来就只看得到一角 */
 const TREE_RADIUS = (() => {
@@ -101,6 +113,43 @@ const manualLit = ref<Set<string>>(new Set())
 const litLoading = ref(true)
 const LIT_KEY = 'atlas.manualLit.v1'
 
+/**
+ * 专注：只留「已经学过的 + 眼下正在学的」，把同阶段里还没轮到的收掉。
+ * 为什么不直接改默认：整段可见是「有全局感」的代价，阶段一大就是几百个暗点，
+ * 真正要动手的那一个混在里面找不到。这是取舍，让用户自己选，别替他决定。
+ */
+const solo = ref(false)
+const SOLO_KEY = 'atlas.solo.v1'
+try {
+  solo.value = localStorage.getItem(SOLO_KEY) === '1'
+} catch {
+  /* ignore */
+}
+watch(solo, (v) => {
+  try {
+    localStorage.setItem(SOLO_KEY, v ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+})
+
+/** 节点名 → 记忆状态。数据来自 graph.tree 带回的 FSRS 聚合字段，不是本地猜的 */
+const memByNode = ref<Map<string, MemState>>(new Map())
+const memOf = (name: string): MemState | null => memByNode.value.get(name) ?? null
+
+/** 当前主题的画布配色（跟随 html[data-theme]，与窗口一致） */
+const tone = computed<AxTone>(() => axTone(isDark.value))
+
+/** 稳定的字符串哈希 → 0..1，用于给节点的呼吸/脉冲错开相位（否则整屏同步闪） */
+function idHash(s: string): number {
+  let h = 2166136261
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0) / 4294967296
+}
+
 /* -------------------------------- 学习路线 -------------------------------- */
 
 /**
@@ -144,17 +193,30 @@ const stagePct = computed(() =>
   stageTotal.value ? Math.round((stageDone.value / stageTotal.value) * 100) : 0
 )
 /**
- * 推荐的下一个节点：阶段内第一个没点亮的。
- * 优先挑「当前可见」的——学习模式只画可见集，推荐一个看不见的节点等于没推荐。
+ * 当前阶段里第一个还没点亮的「具体」节点。
+ * 刻意不按可见集过滤：专注模式要画的正是它，先按可见集过滤就永远取不到自己。
  */
-const nextNode = computed<KNode | null>(() => {
+const nextRaw = computed<KNode | null>(() => {
   const cand = currentStage.value.nodes.filter((n) => !litIds.value.has(n.id))
   if (!cand.length) return null
-  const vis = learnVisible.value
-  const visible = cand.filter((n) => !vis || vis.has(n.id))
   // 根和主枝是目录不是知识点：从枝下第一个具体节点起步，别让人从一句概括开始学
+  const concrete = cand.filter((n) => n.depth >= 2)
+  return concrete[0] ?? cand[0] ?? null
+})
+
+/**
+ * 推荐的下一个节点：预设在学的那一个。
+ * 全览式学习模式下优先挑「当前可见」的——只画可见集时，推荐一个看不见的节点等于没推荐。
+ */
+const nextNode = computed<KNode | null>(() => {
+  const raw = nextRaw.value
+  if (!raw || solo.value) return raw
+  const vis = learnVisible.value
+  if (!vis || vis.has(raw.id)) return raw
+  const cand = currentStage.value.nodes.filter((n) => !litIds.value.has(n.id))
+  const visible = cand.filter((n) => !vis || vis.has(n.id))
   const concrete = visible.filter((n) => n.depth >= 2)
-  return concrete[0] ?? visible[0] ?? cand[0]
+  return concrete[0] ?? visible[0] ?? raw
 })
 
 function startFromHere(): void {
@@ -216,12 +278,46 @@ const litIds = computed(() => {
 const litCount = computed(() => litIds.value.size)
 
 /**
+ * 专注可见集：只留「已学过的 + 眼下正在学的」。
+ * 收掉的正是「同阶段里还没轮到」的暗点——它们在整段视图里是进度感，
+ * 在专注视图里纯属噪声，几百个里面找那一个等于没有重点。
+ *
+ * 保留直接下级是关键：学到一半想知道「这一支下面还有什么」是常态，
+ * 只有孤零零一个点会让人以为学完就到头了。兄弟节点不保留：它们是并列的未学项，
+ * 不属于「正在学」。
+ */
+function soloVisibleSet(): Set<string> {
+  const keep = new Set<string>()
+  const chain = (id: string) => {
+    let cur: KNode | undefined = BY_ID.get(id)
+    while (cur) {
+      keep.add(cur.id)
+      cur = PARENT.get(cur.id)
+    }
+  }
+  for (const id of litIds.value) chain(id)
+  const focus = nextRaw.value
+  if (focus) {
+    chain(focus.id)
+    for (const n of MAP.nodes) if (n.parentId === focus.id) keep.add(n.id)
+  }
+  if (selectedId.value) {
+    chain(selectedId.value)
+    for (const n of MAP.nodes) if (n.parentId === selectedId.value) keep.add(n.id)
+  }
+  // 一个都没点亮：总得给个起点，否则是空屏
+  if (!litIds.value.size) for (const r of MAP.roots) keep.add(r.id)
+  return keep
+}
+
+/**
  * 学习模式可见集：已点亮 + 它们的祖先链（不然树断成孤岛，看不出自己在哪一枝）+
  * 前沿一层（父已亮、自己没亮，也就是「下一步能学的」）。
  * 一个都没点亮时退化成根 + 一级，给人一个起点，而不是空屏。
  */
 const learnVisible = computed<Set<string> | null>(() => {
   if (mode.value !== 'learn') return null
+  if (solo.value) return soloVisibleSet()
   const keep = new Set<string>()
   for (const id of litIds.value) {
     keep.add(id)
@@ -265,8 +361,57 @@ const learnVisible = computed<Set<string> | null>(() => {
   return keep
 })
 
+/** 专注模式收掉了多少个节点：必须显示，否则用户会以为树被删了 */
+const hiddenCount = computed(() => {
+  const v = learnVisible.value
+  return v ? Math.max(0, MAP.nodes.length - v.size) : 0
+})
+
+/**
+ * 待复习节点（按严重度+保留率排序）。
+ * 不限于「已点亮」：记忆属于「练过」，不属于「达标」。用户做过的题即使还没点亮，
+ * 到期同样会忘；只按 lit 过滤会把最该复习的那批全滤掉（实测 20 个过期考点里，
+ * 点亮只有 3 个，那两个数字差得离谱才是真问题）。
+ * 只收「忘了 / 在衰退」两档：全量列出来又变成一张清单，没人看。
+ */
+const memDue = computed<{ id: string; name: string; mem: MemState }[]>(() => {
+  const out: { id: string; name: string; mem: MemState }[] = []
+  for (const n of MAP.nodes) {
+    const m = memOf(n.name)
+    if (!m) continue
+    if (m.bucket === 'forgotten' || m.bucket === 'fading') out.push({ id: n.id, name: n.name, mem: m })
+  }
+  out.sort(
+    (a, b) => MEM_SEVERITY[a.mem.bucket] - MEM_SEVERITY[b.mem.bucket] || a.mem.retention - b.mem.retention
+  )
+  return out
+})
+
 /** 当前节点是否已点亮 */
 const isLit = (id: string) => litIds.value.has(id)
+
+/** 手动标记的节点没有 FSRS 数据：给最轻的一档呼吸，别让它像一张贴图 */
+const MANUAL_MEM: MemState = {
+  bucket: 'unknown',
+  retention: 0,
+  amp: 0.06,
+  freq: 0.12,
+  warn: 0,
+  dueIn: null,
+  label: '手动标记 · 没有复习排程'
+}
+
+/** 根 → 「正在学」的那条路径：电信号走这条通路，速度也更快 */
+const learnTrail = computed<Set<string>>(() => {
+  const s = new Set<string>()
+  if (mode.value !== 'learn') return s
+  let cur: KNode | null = nextRaw.value
+  while (cur) {
+    s.add(cur.id)
+    cur = PARENT.get(cur.id) ?? null
+  }
+  return s
+})
 
 /** 选中节点的正文；题库没有的节点返回空串 */
 const selectedNote = computed(() => (selected.value ? FE_NOTES[selected.value.name] ?? '' : ''))
@@ -332,6 +477,24 @@ const practiceBank = computed(() => {
 /** 选中节点的点亮是不是题库判的（题库判的不能手动取消，否则会跟后端打架） */
 const fromBank = computed(() => (selected.value ? litNames.value.has(selected.value.name) : false))
 
+/** 选中节点的记忆状态：没有任何做题记录的才不显示 */
+const selectedMem = computed<MemState | null>(() => {
+  const n = selected.value
+  if (!n) return null
+  const m = memOf(n.name)
+  if (m) return m
+  // 手动标记的节点没有 FSRS 数据，但「没有复习排程」本身就是要告诉用户的信息
+  return litIds.value.has(n.id) ? MANUAL_MEM : null
+})
+
+/** 待复习里最该先看的那一个：直接定位过去，比给一张清单有效 */
+function focusWeakest(): void {
+  const first = memDue.value[0]
+  if (!first) return
+  mode.value = 'learn'
+  focusNode(first.id)
+}
+
 /** 选中节点的关系（先修 / 衍生 / 易混 / 陷阱），点一下就跳过去 */
 const REL_LABEL: Record<KEdge['type'], string> = {
   prereq: '先修',
@@ -378,20 +541,46 @@ function toggleManual(name: string) {
   persistManual()
 }
 
-/** 读题库点亮状态：只认 fe.vue.* 叶子考点，其余节点没有自己的题，lit 恒为 0 */
+/** 读题库点亮状态 + 记忆状态（node_mastery 的 FSRS 聚合）；只认 fe.* 考点，其余节点没有自己的题 */
 async function loadLit() {
   try {
-    const rows = (await ipc.graph.tree('fe')) as GraphNode[]
+    const roots = (await ipc.graph.tree('fe')) as GraphNode[]
+    // graph.tree 返回的是嵌套树（roots + children）。不拍平只遍历顶层根，
+    // 叶子的 lit / retention 一个都读不到——之前就是这样，点亮集合恒为空，
+    // 学习模式永远停在「全新上手」，而且复习动画没有任何真实数据可驱动。
+    const flat: GraphNode[] = []
+    const walk = (list: GraphNode[]) => {
+      for (const n of list) {
+        flat.push(n)
+        if (Array.isArray(n.children) && n.children.length) walk(n.children)
+      }
+    }
+    walk(roots)
+
     const s = new Set<string>()
-    for (const r of rows) {
+    const mem = new Map<string, MemState>()
+    // unknown 排在最后：没有数据不该盖掉另一个考点已有的真实记忆状态
+    const rank = (m: MemState) => (m.bucket === 'unknown' ? 99 : MEM_SEVERITY[m.bucket])
+
+    for (const r of flat) {
       const id = String(r.id ?? '')
       // 现在树覆盖整个前端：所有 fe.* 考点都要参与点亮，不只 Vue
-      if (!id.startsWith('fe.') || !r.lit) continue
-      const target = BANK_NODE_TO_TREE[id]
-      if (target) s.add(target)
-      else if (r.topic && BANK_TOPIC_TO_BRANCH[r.topic]) s.add(BANK_TOPIC_TO_BRANCH[r.topic])
+      if (!id.startsWith('fe.')) continue
+      const target = BANK_NODE_TO_TREE[id] ?? (r.topic ? BANK_TOPIC_TO_BRANCH[r.topic] : undefined)
+      if (!target) continue
+      if (r.lit) s.add(target)
+      // 同一树节点可能对应多个考点（如「重排与重绘」对应 js.dom 与 browser.render 两条）：
+      // 谁忘得更厉害就听谁的，宁可提前提醒，也别把一条该复习的枝漏掉。
+      const ms = memoryState({
+        retention: r.retention ?? 0,
+        level: r.mastery_level ?? 0,
+        nextReview: r.next_review ?? null
+      })
+      const prev = mem.get(target)
+      if (!prev || rank(ms) < rank(prev)) mem.set(target, ms)
     }
     litNames.value = s
+    memByNode.value = mem
   } catch (e) {
     console.warn('[atlas] 读取点亮状态失败', e)
   } finally {
@@ -525,14 +714,16 @@ function drawLabel(node: KNode, at: Screen, strength: number) {
     if (boxes.some((b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2))) continue
     boxes.push(box)
     const col = colorOf(node, placed)
+    const tn = tone.value
     // 底板给所有标签都垫上，只是层级越深越淡：密一点的区域文字才不糊
-    const plate = node.depth <= 1 ? 0.72 : node.depth === 2 ? 0.5 : 0.34
+    const [pr, pg, pb, pa] = tn.plate
+    const plate = (node.depth <= 1 ? 1 : node.depth === 2 ? 0.72 : 0.5) * pa
     g.globalAlpha = strength
-    g.fillStyle = `rgba(7,11,22,${plate})`
+    g.fillStyle = `rgba(${pr},${pg},${pb},${plate})`
     g.beginPath()
     g.roundRect(box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1, 4)
     g.fill()
-    g.fillStyle = rgb(col, isBranch ? 1.06 : 0.86, isBranch ? 0.98 : 0.8)
+    g.fillStyle = rgb(col, (isBranch ? 1.06 : 0.86) * tn.labelGain, isBranch ? 0.98 : 0.8)
     g.textBaseline = 'top'
     g.fillText(label, c.x, c.y + 2)
     g.globalAlpha = 1
@@ -554,14 +745,15 @@ function drawStartTag(at: Screen, px: number): void {
   if (y + h > cssH - 2 || x < 2 || x + w + padX * 2 > cssW - 2) return
   const box = { x1: x, y1: y, x2: x + w + padX * 2, y2: y + h }
   boxes.push(box)
-  g.fillStyle = 'rgba(9, 14, 28, 0.92)'
-  g.strokeStyle = 'rgba(127, 214, 255, 0.62)'
+  const tn = tone.value
+  g.fillStyle = tn.startBg
+  g.strokeStyle = tn.startLine
   g.lineWidth = 1
   g.beginPath()
   g.roundRect(box.x1, box.y1, box.x2 - box.x1, h, 5)
   g.fill()
   g.stroke()
-  g.fillStyle = '#a8ddff'
+  g.fillStyle = tn.startText
   g.textBaseline = 'middle'
   g.fillText(label, box.x1 + padX, box.y1 + h / 2 + 0.5)
   g.textBaseline = 'top'
@@ -570,11 +762,14 @@ function drawStartTag(at: Screen, px: number): void {
 function render() {
   if (!ctx) return
   const g = ctx
+  const tn = tone.value
+  const nowS = performance.now() / 1000
 
-  // 背景：中心稍亮的深空
+  // 背景：深色是深空、浅色是冷灰底。同一套节点色在浅底上必须压深，
+  // 否则黄/青分支贴在白底上几乎看不见（配色差异集中在 palette.ts）。
   const bg = g.createRadialGradient(cssW * 0.5, cssH * 0.46, 40, cssW * 0.5, cssH * 0.5, Math.max(cssW, cssH) * 0.78)
-  bg.addColorStop(0, '#0b1020')
-  bg.addColorStop(1, '#05070f')
+  bg.addColorStop(0, tn.bg0)
+  bg.addColorStop(1, tn.bg1)
   g.fillStyle = bg
   g.fillRect(0, 0, cssW, cssH)
 
@@ -592,12 +787,25 @@ function render() {
   ;(globalThis as unknown as Record<string, unknown>).__atlasEdges = MAP.edges
   ;(globalThis as unknown as Record<string, unknown>).__atlasFocus = focusNode
   ;(globalThis as unknown as Record<string, unknown>).__atlasRender = render
+  ;(globalThis as unknown as Record<string, unknown>).__atlasTone = () => tone.value
+  ;(globalThis as unknown as Record<string, unknown>).__atlasMem = () => memByNode.value
+  ;(globalThis as unknown as Record<string, unknown>).__atlasDue = () => memDue.value
   projected.clear()
 
   const maxLabelDepth = labelDepth()
+  const trail = learnTrail.value
 
   // 投影所有节点，算出可见度
-  interface Item { node: KNode; at: Screen; vis: number; px: number; alpha: number; dim: number }
+  interface Item {
+    node: KNode
+    at: Screen
+    vis: number
+    px: number
+    alpha: number
+    dim: number
+    lit: boolean
+    mem: MemState | null
+  }
   const items: Item[] = []
   const visSet = learnVisible.value
   for (const node of MAP.nodes) {
@@ -623,12 +831,28 @@ function render() {
           ? 0.52
           : 0.3
       : 1
-    items.push({ node, at, vis, px, dim, alpha: Math.min(1, 0.42 + node.depth * -0.04 + vis * 0.6) * dim })
+    const lit = litIds.value.has(node.id)
+    // 记忆属于「练过」：只要有 FSRS 数据就呼吸，不要求已点亮。
+    // 否则最该提醒的那批（练过、到期、还没达标）恰好被滤掉，等于只给记性好的做动画。
+    const mem = memByNode.value.get(node.name) ?? (lit ? MANUAL_MEM : null)
+    items.push({
+      node,
+      at,
+      vis,
+      px,
+      dim,
+      lit,
+      mem,
+      alpha: Math.min(1, 0.42 + node.depth * -0.04 + vis * 0.6) * dim
+    })
   }
 
   // 结构线：父 → 子，先从根往外画，淡
   const visible = new Set(items.map((i) => i.node.id))
   g.lineWidth = 1
+  // items 先转成 Map：原来在结构线循环里 items.find(...)，1176 个节点就是 O(n²)，
+  // 每帧一百多万次比较——输入线程跟着抖，这也是「拖动发涩」的隐性来源之一。
+  const itemOf = new Map(items.map((i) => [i.node.id, i]))
   if (showEdges.value) {
     for (const node of MAP.nodes) {
       if (!node.parentId) continue
@@ -638,15 +862,43 @@ function render() {
       const pa = projected.get(node.id)
       const pb = projected.get(node.parentId)
       if (!pa || !pb || !visible.has(node.id)) continue
-      const childVis = items.find((i) => i.node.id === node.id)?.vis ?? 0
+      const childVis = itemOf.get(node.id)?.vis ?? 0
       if (childVis < 0.12) continue
       const placed = POS.get(node.id)!
       const col = colorOf(node, placed)
-      g.strokeStyle = rgb(col, 0.55, 0.1 + childVis * 0.16)
+      g.strokeStyle = rgb(col, 0.55, tn.edgeBase + childVis * 0.16)
       g.beginPath()
       g.moveTo(pb.x, pb.y)
       g.lineTo(pa.x, pa.y)
       g.stroke()
+
+      // 电信号：沿「已学过的通路」从父流向子（信号传导的方向）。
+      // 只画学习模式里已点亮的边与正在学的那条路径——否则整棵树会亮成霓虹灯，
+      // 而「正在学」这件事就没重点了。
+      const onTrail = trail.has(node.id)
+      const litEdge = visSet && (litIds.value.has(node.id) || onTrail)
+      if (litEdge) {
+        const phase = (nowS * (onTrail ? 0.9 : 0.45) + idHash(node.id)) % 1
+        // 浅底不能像深底那样往白色混——白点在白底上等于没画。
+        // 改成把分支色压深、不透明度加一档，才是「浅色纸上的深墨水」。
+        const flowCol = tn.dark ? mixRgb(col, [255, 255, 255], 0.3) : col
+        const flowGain = tn.dark ? 1.15 : 0.7
+        for (let k = 0; k < 3; k++) {
+          const u = phase - k * 0.06
+          if (u <= 0 || u >= 1) continue
+          const fx = pb.x + (pa.x - pb.x) * u
+          const fy = pb.y + (pa.y - pb.y) * u
+          const fr = (onTrail ? 2.5 : 1.9) * (1 - k * 0.26) * (tn.dark ? 1 : 1.12)
+          const fa = Math.min(
+            1,
+            (0.5 - k * 0.13) * (onTrail ? 1 : 0.78) * Math.min(1, childVis * 1.4) * (tn.dark ? 1 : 1.45)
+          )
+          g.fillStyle = rgb(flowCol, flowGain, fa)
+          g.beginPath()
+          g.arc(fx, fy, fr, 0, TAU)
+          g.fill()
+        }
+      }
     }
   }
 
@@ -690,14 +942,28 @@ function render() {
   // 节点：远的先画
   items.sort((x, y) => x.at.f - y.at.f)
   for (const it of items) {
-    const { node, at, vis, px } = it
+    const { node, at, vis, px, mem, lit } = it
     const placed = POS.get(node.id)!
-    const col = colorOf(node, placed)
+    let col = colorOf(node, placed)
+    let gain = 1
+    let pulse = 0.5
+    if (mem) {
+      // 相位按 id 错开：否则整屏节点会像心跳监测仪一样整齐同步地闪，
+      // 那是「警报」，不是「记忆」。
+      const ph = idHash(node.id) * TAU
+      const w = Math.sin(nowS * mem.freq * TAU + ph)
+      pulse = (w + 1) / 2
+      // 幅度 1.6 倍：amp 0.34（快忘了）能压到 0.46 再拉到 1.54，
+      // 肉眼是明显的明暗交替；amp 0.05（刚复习）几乎只剩呼吸感。
+      gain = 1 + mem.amp * w * 1.6
+      // 越接近遗忘越往暖橙偏：颜色比亮度更早被注意到，也比闪烁不刺眼
+      if (mem.warn > 0) col = mixRgb(col, tn.warnRgb, mem.warn * (0.35 + 0.55 * (1 - pulse)))
+    }
     const hot = node.id === selectedId.value || node.id === hoverId.value
     if (hot) {
       g.beginPath()
       g.arc(at.x, at.y, px + 4.5, 0, TAU)
-      g.strokeStyle = rgb(col, 1.15, 0.55)
+      g.strokeStyle = rgb(col, tn.dark ? 1.15 : 0.78, 0.55)
       g.lineWidth = 1.2
       g.stroke()
     }
@@ -706,8 +972,10 @@ function render() {
       ? px * (4.4 + Math.log2(1 + node.size) * 0.8)
       : px * 2.6
     if (node.depth <= 1 || px > 1.6) {
+      // 光晕跟着呼吸走，比核心亮度更明显——深色底上「明暗交替」主要靠这圈扩散
+      const haloA = 0.15 * vis * tn.haloGain * (0.5 + pulse) * (lit ? 1.3 : 1)
       const halo = g.createRadialGradient(at.x, at.y, px * 0.4, at.x, at.y, haloR)
-      halo.addColorStop(0, rgb(col, 1, 0.15 * vis))
+      halo.addColorStop(0, rgb(col, 1, haloA))
       halo.addColorStop(1, rgb(col, 1, 0))
       g.fillStyle = halo
       g.beginPath()
@@ -715,15 +983,24 @@ function render() {
       g.fill()
     }
     g.globalAlpha = it.alpha
-    g.fillStyle = rgb(col, node.depth <= 1 ? 1.08 : 0.94)
+    g.fillStyle = rgb(col, (node.depth <= 1 ? 1.08 : 0.94) * gain * tn.nodeGain)
     g.beginPath()
     g.arc(at.x, at.y, px, 0, TAU)
     g.fill()
     // 学习模式：已点亮节点加一圈亮边，和「能学的」暗点区分开
-    if (visSet && litIds.value.has(node.id)) {
+    if (visSet && lit) {
       g.beginPath()
       g.arc(at.x, at.y, px + 2.2, 0, TAU)
-      g.strokeStyle = rgb(col, 1.35, 0.5)
+      g.strokeStyle = rgb(col, tn.dark ? 1.35 : 0.82, 0.3 + 0.35 * pulse)
+      g.lineWidth = 1
+      g.stroke()
+    }
+    // 快忘了的灯：一圈慢速外扩的暖色环。不做成「滴滴闪」是因为那是故障提示，
+    // 而遗忘是渐进的——外扩的环更像「这一块正在被侵蚀」。
+    if (mem && mem.bucket === 'forgotten') {
+      g.beginPath()
+      g.arc(at.x, at.y, Math.max(px, 1.6) + 3 + pulse * 2.4, 0, TAU)
+      g.strokeStyle = rgb(tn.warnRgb, 1, 0.16 + 0.34 * (1 - pulse))
       g.lineWidth = 1
       g.stroke()
     }
@@ -737,9 +1014,10 @@ function render() {
     : null
   if (start) {
     const t = (performance.now() % 2600) / 2600
+    const startRgb: [number, number, number] = tn.dark ? [140, 205, 255] : [37, 99, 235]
     g.beginPath()
     g.arc(start.at.x, start.at.y, start.px + 3.5 + t * 8, 0, TAU)
-    g.strokeStyle = `rgba(140, 205, 255, ${0.5 * (1 - t)})`
+    g.strokeStyle = rgb(startRgb, 1, 0.5 * (1 - t))
     g.lineWidth = 1.3
     g.stroke()
     drawStartTag(start.at, start.px)
@@ -758,20 +1036,23 @@ function render() {
  * 二是隐藏窗口里 rAF 会被节流，QA 必须能手推 N 帧才能测出真实手感。
  */
 function stepCamera() {
-  // 拖拽中把跟随系数调大（贴身跟手），松手回落到较软的系数（惯性收得自然）。
-  const follow = drag ? 0.46 : 0.22
-  cam.yaw += (goal.yaw - cam.yaw) * follow
-  cam.pitch += (goal.pitch - cam.pitch) * follow
+  // 缩放始终走阻尼：滚轮是一格一格跳的，直接赋值会一顿一顿
   cam.dist += (goal.dist - cam.dist) * (drag ? 0.4 : 0.2)
-  cam.panX += (goal.panX - cam.panX) * follow
-  cam.panY += (goal.panY - cam.panY) * follow
 
-  // 惯性只在不拖拽时积分。拖拽期间 goal 由 pointermove 绝对写入，
-  // 这里再推同一个值就会互相覆盖：指针停住相机自己飘，再动一下又被拉回，
-  // 手感就是「拖的时候内容抽搐」。
-  if (!drag && (Math.abs(vYaw) > 1e-5 || Math.abs(vPitch) > 1e-5)) {
+  // 拖拽期间 yaw/pitch/pan 已由 pointermove 直接同步（跟手），这里再追一次只会
+  // 让目标永远慢一帧——那半帧的差就是「黏」的来源。松手后才交给阻尼与惯性。
+  if (drag) return
+
+  cam.yaw += (goal.yaw - cam.yaw) * 0.22
+  cam.pitch += (goal.pitch - cam.pitch) * 0.22
+  cam.panX += (goal.panX - cam.panX) * 0.24
+  cam.panY += (goal.panY - cam.panY) * 0.24
+
+  // 惯性只在松手后积分。速度单位已改成「每帧弧度」并夹过上限，
+  // 所以这里直接加就是正确量纲；再用 0.93 衰减，约 0.5s 收干净。
+  if (Math.abs(vYaw) > 1e-5 || Math.abs(vPitch) > 1e-5) {
     goal.yaw += vYaw
-    goal.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, goal.pitch + vPitch))
+    goal.pitch = clamp(goal.pitch + vPitch, -PITCH_LIMIT, PITCH_LIMIT)
     vYaw *= 0.93
     vPitch *= 0.93
   }
@@ -791,11 +1072,14 @@ function frame() {
 
 /* ---------------------------------- 交互 ---------------------------------- */
 
-interface DragState { x: number; y: number; yaw: number; pitch: number; panX: number; panY: number; mode: 'orbit' | 'pan' }
+interface DragState { x: number; y: number; mode: 'orbit' | 'pan' }
 let drag: DragState | null = null
 let moved = false
 let lastT = 0
 let downLocal = { x: 0, y: 0 }
+let downClient = { x: 0, y: 0 }
+/** hover 拾取节流时间戳：每次 pointermove 都遍历上千节点会让输入线程抖 */
+let lastPick = 0
 
 function toLocal(e: PointerEvent | WheelEvent): { x: number; y: number } {
   const el = canvas.value
@@ -822,11 +1106,14 @@ function pick(x: number, y: number): string | null {
 
 function onPointerDown(e: PointerEvent) {
   if (e.button === 2 || e.shiftKey) {
-    drag = { ...goal, x: e.clientX, y: e.clientY, mode: 'pan' }
+    drag = { x: e.clientX, y: e.clientY, mode: 'pan' }
   } else if (e.button === 0) {
-    drag = { ...goal, x: e.clientX, y: e.clientY, mode: 'orbit' }
+    drag = { x: e.clientX, y: e.clientY, mode: 'orbit' }
+  } else {
+    return
   }
   downLocal = toLocal(e)
+  downClient = { x: e.clientX, y: e.clientY }
   moved = false
   lastT = performance.now()
   vYaw = 0
@@ -837,32 +1124,61 @@ function onPointerDown(e: PointerEvent) {
 function onPointerMove(e: PointerEvent) {
   const p = toLocal(e)
   if (!drag) {
-    hoverId.value = pick(p.x, p.y)
-    hint.value = hoverId.value ? BY_ID.get(hoverId.value)?.desc || '' : ''
+    const now = performance.now()
+    if (now - lastPick > 45) {
+      lastPick = now
+      hoverId.value = pick(p.x, p.y)
+      hint.value = hoverId.value ? BY_ID.get(hoverId.value)?.desc || '' : ''
+    }
     return
   }
+  // 增量式：每次只取「相对上一次事件」的位移，并立刻把基准点前移。
+  // 之前用「相对按下点的绝对差」去覆盖目标，再让相机以 0.46 的阻尼去追，
+  // 鼠标每动一下屏幕只追一半，于是一帧内的多次事件互相叠加，看起来就是「黏 + 抖」。
   const dx = e.clientX - drag.x
   const dy = e.clientY - drag.y
-  if (Math.abs(dx) + Math.abs(dy) > 3) moved = true
+  drag.x = e.clientX
+  drag.y = e.clientY
+  if (Math.hypot(e.clientX - downClient.x, e.clientY - downClient.y) > DRAG_DEAD) moved = true
+
+  const now = performance.now()
+  const dt = clamp(now - lastT, 6, 48)
+  lastT = now
+
   if (drag.mode === 'orbit') {
-    goal.yaw = drag.yaw + dx * 0.006
-    goal.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, drag.pitch - dy * 0.006))
-    const now = performance.now()
-    const dt = Math.max(1, now - lastT)
-    vYaw = (dx * 0.006) / dt * 3.2
-    vPitch = (-dy * 0.006) / dt * 3.2
-    lastT = now
+    const dyaw = dx * ORBIT_PER_PX
+    const dpitch = -dy * ORBIT_PER_PX
+    goal.yaw += dyaw
+    goal.pitch = clamp(goal.pitch + dpitch, -PITCH_LIMIT, PITCH_LIMIT)
+    // 跟手：拖动期间不经过阻尼，指针到哪画面就到哪。
+    // 松手后的缓动只负责「甩出去之后自己停住」，不负责跟手，两者混在一起才是黏。
+    cam.yaw = goal.yaw
+    cam.pitch = goal.pitch
+    // 速度按 60fps 归一成「每帧增量」，再夹上限。直接用 dx/dt 在 dt=1ms 时会
+    // 算出几十倍的值，松手瞬间画面能转好几圈——这就是「抖/乱飞」的主因。
+    const perFrame = dyaw / (dt / 16.7)
+    const perFrameP = dpitch / (dt / 16.7)
+    vYaw = clamp(vYaw * 0.7 + perFrame * 0.3, -V_MAX, V_MAX)
+    vPitch = clamp(vPitch * 0.7 + perFrameP * 0.3, -V_MAX, V_MAX)
   } else {
     // 平移要像「用手抓画布」：鼠标往右拖，画面跟着往右走。
     // 投影是 x = 中心 + panX·f，所以 panX 必须与鼠标同向累加；
     // 反着写会得到「拖左看右」的相对运动，方向感整个颠倒。
     const k = goal.dist / FOCAL
-    goal.panX = drag.panX + dx * k
-    goal.panY = drag.panY + dy * k
+    goal.panX += dx * k
+    goal.panY += dy * k
+    cam.panX = goal.panX
+    cam.panY = goal.panY
   }
 }
 
 function onPointerUp() {
+  // 手停住 80ms 以上再松开，说明是「放稳」而不是「甩出」：这时还带惯性，
+  // 就成了「我明明停下来了，画面自己还在转」——这正是之前那种失控感。
+  if (performance.now() - lastT > 80) {
+    vYaw = 0
+    vPitch = 0
+  }
   if (drag && !moved && drag.mode === 'orbit') {
     selectedId.value = pick(downLocal.x, downLocal.y)
     hoverId.value = null
@@ -968,6 +1284,16 @@ onMounted(() => {
     total: stageTotal.value
   })
   hook.__atlasSel = () => selectedId.value
+  // 专注模式与可见集：QA 要断言「收掉了多少个」「正在学的是哪个」，
+  // 靠数画布像素不可靠（点会重叠、标签会避让）
+  hook.__atlasVisible = () => learnVisible.value
+  hook.__atlasSolo = () => solo.value
+  hook.__atlasSetSolo = (v: boolean) => {
+    solo.value = !!v
+  }
+  hook.__atlasMemCount = () => memByNode.value.size
+  hook.__atlasLitCount = () => litIds.value.size
+  hook.__atlasLitIds = () => [...litIds.value]
   // 隐藏窗口里 rAF 被节流，帧率测不出来；直接调一次 render 量真实开销
   hook.__atlasRenderCost = () => {
     const t0 = performance.now()
@@ -983,7 +1309,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="atlas">
+  <div class="atlas" :class="{ 'is-dark': isDark }">
     <div class="ax-stage">
       <canvas
         ref="canvas"
@@ -1013,6 +1339,9 @@ onBeforeUnmount(() => {
           <button class="ax-gd-go" :disabled="!nextNode" @click="startFromHere">从这里开始</button>
           <button class="ax-gd-skip" @click="skipStage">{{ nextNode ? '跳过本阶段' : '下一阶段' }}</button>
         </div>
+        <div v-if="memDue.length" class="ax-gd-due" @click="focusWeakest">
+          已有 {{ memDue.length }} 个学过的点在衰退 · 点这里看最该复习的
+        </div>
         <div class="ax-gd-foot">点亮靠做题判对，题库没覆盖的可以手动「标记已学」；这里只是建议顺序。</div>
       </div>
 
@@ -1024,7 +1353,19 @@ onBeforeUnmount(() => {
         <button class="ax-btn" @click="reset">复位</button>
         <button class="ax-btn" :class="{ on: showLabels }" @click="showLabels = !showLabels">标签</button>
         <button class="ax-btn" :class="{ on: showEdges }" @click="showEdges = !showEdges">连线</button>
-        <span v-if="mode === 'learn'" class="ax-scale">已点亮 {{ litCount }} / {{ MAP.nodes.length }}</span>
+        <button
+          v-if="mode === 'learn'"
+          class="ax-btn"
+          :class="{ on: solo }"
+          :title="solo ? `只显示已学的和正在学的，已收掉 ${hiddenCount} 个未学节点` : '只留已学与正在学的，隐藏同阶段还没轮到的'"
+          @click="solo = !solo"
+        >专注</button>
+        <button v-if="memDue.length" class="ax-btn ax-due" @click="focusWeakest">
+          待复习 {{ memDue.length }}
+        </button>
+        <span v-if="mode === 'learn'" class="ax-scale">
+          已点亮 {{ litCount }} / {{ MAP.nodes.length }}<template v-if="solo && hiddenCount"> · 已收 {{ hiddenCount }}</template>
+        </span>
         <span v-else class="ax-scale">{{ MAP.nodes.length }} 节点 · {{ MAP.edges.length }} 关系</span>
       </div>
 
@@ -1059,6 +1400,11 @@ onBeforeUnmount(() => {
           </p>
         </div>
         <div v-else class="ax-cd-note ax-cd-note--empty">这一条还没有正文：先看上面的说明，或者直接去练这一支。</div>
+        <div v-if="selectedMem" class="ax-cd-mem">
+          <i class="ax-mem-bar"><b :class="selectedMem.bucket" :style="{ width: Math.round(selectedMem.retention * 100) + '%' }" /></i>
+          <span class="ax-mem-txt">{{ selectedMem.label }}</span>
+          <span class="ax-mem-due">{{ dueText(selectedMem.dueIn) }}</span>
+        </div>
         <div class="ax-cd-meta">
           <span>{{ selectedKids }} 个下级</span>
           <span>{{ selected.size }} 个节点在此枝下</span>
@@ -1102,132 +1448,185 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* 颜色走全局语义 token（styles.css 的 --surface / --border / --text-*），
+   Atlas 原来整套写死深色，于是切到浅色主题时这一页像一块黑斑。
+   画布里的配色不在 CSS 里，在 palette.ts——canvas 拿不到 CSS 变量的自动继承。 */
 .atlas {
   flex: 1; min-height: 0; display: flex; flex-direction: column;
-  background: #05070f; overflow: hidden;
+  background: var(--bg); overflow: hidden;
+  /* 遗忘提示用暖色：亮底要深一点的琥珀，暗底要亮一点，否则一个太糊一个太炸 */
+  --ax-warn: #b45309;
+  --ax-warn-bg: 12%;
+  --ax-warn-bd: 38%;
 }
+/* 暗色皮肤用 class 而不是 :global(html[data-theme='dark'])：
+   实测后者不会被编译进 scoped 样式表，变量根本覆盖不上。 */
+.atlas.is-dark { --ax-warn: #fbbf24; --ax-warn-bg: 18%; --ax-warn-bd: 44% }
 .ax-stage { position: relative; flex: 1; min-height: 0 }
 .ax-stage canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none }
 .ax-stage canvas:active { cursor: grabbing }
 
 .ax-hint {
   position: absolute; left: 14px; bottom: 12px; max-width: 48%;
-  font-size: 11.5px; line-height: 1.55; color: #9fb0cc;
-  background: rgba(8, 12, 24, 0.74); border: 1px solid rgba(122, 162, 255, 0.14);
+  font-size: 11.5px; line-height: 1.55; color: var(--text-dim);
+  background: color-mix(in oklab, var(--surface) 88%, transparent);
+  border: 1px solid var(--border);
   padding: 6px 10px; border-radius: 8px; pointer-events: none;
 }
 
 .ax-guide {
   position: absolute; left: 14px; top: 52px; width: 292px;
-  background: rgba(11, 16, 30, 0.92); border: 1px solid rgba(122, 162, 255, 0.18);
+  background: color-mix(in oklab, var(--surface) 93%, transparent);
+  border: 1px solid var(--border);
   border-radius: 11px; padding: 10px 12px 9px; backdrop-filter: blur(8px);
-  font-size: 11px; color: #9fb0cc; line-height: 1.5;
+  font-size: 11px; color: var(--text-dim); line-height: 1.5;
 }
 .ax-gd-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px }
-.ax-gd-head b { font-size: 11.5px; color: #d8e4f8; font-weight: 600 }
-.ax-gd-count { font-size: 10px; color: #7fd6ff; font-variant-numeric: tabular-nums }
-.ax-gd-hint { margin-top: 5px; color: #8fa1bd; font-size: 10.5px; line-height: 1.55 }
+.ax-gd-head b { font-size: 11.5px; color: var(--text); font-weight: 600 }
+.ax-gd-count { font-size: 10px; color: var(--accent); font-variant-numeric: tabular-nums }
+.ax-gd-hint { margin-top: 5px; color: var(--text-faint); font-size: 10.5px; line-height: 1.55 }
 .ax-gd-bar {
   margin-top: 7px; height: 3px; border-radius: 2px;
-  background: rgba(122, 162, 255, 0.12); overflow: hidden;
+  background: var(--surface-3); overflow: hidden;
 }
 .ax-gd-bar i {
   display: block; height: 100%; border-radius: 2px;
-  background: linear-gradient(90deg, #6ea8ff, #7fd6ff); transition: width 0.25s;
+  background: linear-gradient(90deg, var(--accent), color-mix(in oklab, var(--accent) 52%, #fff));
+  transition: width 0.25s;
 }
-.ax-gd-next { margin-top: 7px; color: #b6c6de }
-.ax-gd-next b { color: #e6eeff; font-weight: 600 }
+.ax-gd-next { margin-top: 7px; color: var(--text-dim) }
+.ax-gd-next b { color: var(--text); font-weight: 600 }
 .ax-gd-row { display: flex; gap: 6px; margin-top: 9px; align-items: center }
 .ax-gd-go {
   padding: 5px 12px; border-radius: 7px; cursor: pointer; font-size: 11px; font-weight: 600;
-  color: #0b1020; background: #8fb8f5; border: 0;
+  color: #fff; background: var(--accent); border: 0;
 }
-.ax-gd-go:hover:not(:disabled) { background: #a6c9fb }
+.ax-gd-go:hover:not(:disabled) { background: color-mix(in oklab, var(--accent) 84%, #fff) }
 .ax-gd-go:disabled { opacity: 0.45; cursor: default }
 .ax-gd-skip {
   padding: 5px 10px; border-radius: 7px; cursor: pointer; font-size: 10.5px;
-  background: rgba(122, 162, 255, 0.1); border: 1px solid rgba(122, 162, 255, 0.18); color: #a9bcd9;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text-dim);
 }
-.ax-gd-skip:hover { background: rgba(122, 162, 255, 0.2); color: #d5e2f7 }
-.ax-gd-foot { margin-top: 8px; font-size: 9.5px; color: #6f8098; line-height: 1.5 }
+.ax-gd-skip:hover { background: var(--surface-3); color: var(--text) }
+/* 记忆衰退提示：做成可点的入口，而不是一行说明文字 */
+.ax-gd-due {
+  margin-top: 8px; padding: 6px 8px; border-radius: 7px; cursor: pointer;
+  font-size: 10.5px; line-height: 1.5; color: var(--ax-warn);
+  background: color-mix(in oklab, #f59e0b var(--ax-warn-bg), var(--surface));
+  border: 1px solid color-mix(in oklab, #f59e0b var(--ax-warn-bd), var(--border));
+}
+.ax-gd-due:hover { background: color-mix(in oklab, #f59e0b 22%, var(--surface)) }
+.ax-gd-foot { margin-top: 8px; font-size: 9.5px; color: var(--text-faint); line-height: 1.5 }
 
 .ax-tools {
   position: absolute; right: 12px; top: 10px; display: flex; align-items: center; gap: 6px;
-  font-size: 11px; color: #8ea0bd;
+  font-size: 11px; color: var(--text-faint);
 }
 .ax-btn {
   padding: 4px 10px; border-radius: 7px; cursor: pointer;
-  background: rgba(16, 22, 38, 0.86); border: 1px solid rgba(122, 162, 255, 0.16);
-  color: #c2cee4; font-size: 11px;
+  background: color-mix(in oklab, var(--surface) 88%, transparent);
+  border: 1px solid var(--border);
+  color: var(--text-dim); font-size: 11px;
 }
-.ax-btn:hover { border-color: rgba(122, 162, 255, 0.36) }
-.ax-btn.on { color: #dfe8f7; border-color: rgba(122, 162, 255, 0.42) }
-.ax-scale { opacity: 0.55; margin-left: 4px }
+.ax-btn:hover { border-color: var(--border-2) }
+.ax-btn.on {
+  color: var(--text);
+  border-color: color-mix(in oklab, var(--accent) 46%, var(--border));
+  background: color-mix(in oklab, var(--accent) 12%, var(--surface));
+}
+/* 待复习入口：和普通按钮要一眼分开，否则没人会去点 */
+.ax-due {
+  color: var(--ax-warn);
+  border-color: color-mix(in oklab, #f59e0b var(--ax-warn-bd), var(--border));
+  background: color-mix(in oklab, #f59e0b var(--ax-warn-bg), var(--surface));
+}
+.ax-due:hover { background: color-mix(in oklab, #f59e0b 22%, var(--surface)) }
+.ax-scale { opacity: 0.62; margin-left: 4px }
 
 .ax-seg {
   display: inline-flex; border-radius: 7px; overflow: hidden;
-  border: 1px solid rgba(122, 162, 255, 0.16);
+  border: 1px solid var(--border);
 }
 .ax-seg button {
-  padding: 4px 10px; background: rgba(16, 22, 38, 0.86); border: 0;
-  color: #9fb0cc; font-size: 11px; cursor: pointer;
+  padding: 4px 10px; background: color-mix(in oklab, var(--surface) 88%, transparent); border: 0;
+  color: var(--text-dim); font-size: 11px; cursor: pointer;
 }
-.ax-seg button.on { background: rgba(122, 162, 255, 0.24); color: #e2ecfb }
+.ax-seg button.on { background: color-mix(in oklab, var(--accent) 22%, transparent); color: var(--text) }
 
 .ax-cd-lit {
   display: flex; align-items: center; gap: 5px; margin-top: 6px;
-  font-size: 10.5px; color: #8fa0bd;
+  font-size: 10.5px; color: var(--text-dim);
 }
-.ax-dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(140, 160, 190, 0.3); display: block }
-.ax-dot.on { background: #7fd6ff; box-shadow: 0 0 6px rgba(127, 214, 255, 0.7) }
+.ax-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--surface-3); display: block }
+.ax-dot.on { background: var(--accent); box-shadow: 0 0 6px color-mix(in oklab, var(--accent) 60%, transparent) }
 .ax-cd-mini {
   margin-left: auto; font-size: 10px; padding: 1px 7px; border-radius: 5px; cursor: pointer;
-  background: rgba(122, 162, 255, 0.1); border: 1px solid rgba(122, 162, 255, 0.18); color: #a9bcd9;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text-dim);
 }
-.ax-cd-mini:hover { background: rgba(122, 162, 255, 0.2); color: #d5e2f7 }
+.ax-cd-mini:hover { background: var(--surface-3); color: var(--text) }
+/* 记忆条：保留率越低条越短、色越暖，和画布上的呼吸是同一套判定 */
+.ax-cd-mem {
+  display: flex; align-items: center; gap: 6px; margin-top: 8px;
+  font-size: 10.5px; color: var(--text-dim);
+}
+.ax-mem-bar {
+  flex: 0 0 50px; height: 4px; border-radius: 2px;
+  background: var(--surface-3); overflow: hidden;
+}
+.ax-mem-bar b { display: block; height: 100%; border-radius: 2px; background: var(--accent) }
+.ax-mem-bar b.fading { background: #f59e0b }
+.ax-mem-bar b.forgotten { background: #ef4444 }
+.ax-mem-bar b.unknown { background: var(--border-2) }
+.ax-mem-txt {
+  flex: 1 1 auto; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.ax-mem-due { flex: 0 0 auto; color: var(--text-faint) }
 .ax-cd-note {
-  margin-top: 8px; font-size: 11.5px; line-height: 1.68; color: #c3d0e4;
+  margin-top: 8px; font-size: 11.5px; line-height: 1.68; color: var(--text);
   max-height: 34vh; overflow-y: auto; padding-right: 2px;
 }
 .ax-cd-note p + p { margin-top: 7px }
 .ax-cd-note code {
   font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
   font-size: 10.5px; padding: 1px 4px; border-radius: 4px;
-  background: rgba(122, 162, 255, 0.13); color: #bcd8ff;
+  background: var(--surface-3); color: var(--text);
   /* 新正文里的示例常常是整行模板（<component :is='x'>），nowrap 会横向溢出卡片 */
   white-space: normal; overflow-wrap: anywhere;
 }
-.ax-cd-note--empty { color: #7d8ba6 }
+.ax-cd-note--empty { color: var(--text-faint) }
 .ax-cd-actions { display: flex; gap: 6px; margin-top: 9px }
 .ax-cd-doc {
   flex: 0 0 auto; padding: 5px 12px; border-radius: 7px; cursor: pointer;
-  border: 1px solid rgba(122, 162, 255, 0.4); background: rgba(122, 162, 255, 0.16);
-  color: #cfe0ff; font-size: 11.5px;
+  border: 1px solid color-mix(in oklab, var(--accent) 42%, var(--border));
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  color: var(--text); font-size: 11.5px;
 }
-.ax-cd-doc:hover { background: rgba(122, 162, 255, 0.28); color: #eaf2ff }
+.ax-cd-doc:hover { background: color-mix(in oklab, var(--accent) 26%, transparent) }
 /* 面板：不用真全屏，遮罩 + 居中大卡片；点遮罩关闭，宽度按可读行宽给 */
 .ax-doc-wrap {
   position: absolute; inset: 0; z-index: 40;
   display: flex; align-items: center; justify-content: center;
-  padding: 26px; background: rgba(3, 5, 11, 0.72); backdrop-filter: blur(3px);
+  padding: 26px; background: color-mix(in oklab, #000 45%, transparent);
+  backdrop-filter: blur(3px);
 }
 .ax-doc-panel {
   display: flex; flex-direction: column; min-height: 0;
   width: min(920px, 100%); height: 100%;
-  border: 1px solid rgba(122, 162, 255, 0.22); border-radius: 12px;
-  background: #070b16; box-shadow: 0 22px 60px rgba(0, 0, 0, 0.6);
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface); box-shadow: 0 22px 60px rgba(0, 0, 0, 0.35);
   overflow: hidden;
 }
 .ax-cd-practice {
   padding: 5px 11px; border-radius: 7px; cursor: pointer; font-size: 11px;
-  color: #0b1020; background: #8fb8f5; border: 0; font-weight: 600;
+  color: #fff; background: var(--accent); border: 0; font-weight: 600;
 }
-.ax-cd-practice:hover { background: #a6c9fb }
+.ax-cd-practice:hover { background: color-mix(in oklab, var(--accent) 84%, #fff) }
 
 .ax-legend {
   position: absolute; left: 14px; top: 12px; max-width: 40%;
   display: flex; flex-wrap: wrap; gap: 4px 10px;
-  font-size: 10.5px; color: #93a3bf; pointer-events: none;
+  font-size: 10.5px; color: var(--text-faint); pointer-events: none;
 }
 .ax-br { display: inline-flex; align-items: center; gap: 4px }
 .ax-br i { width: 6px; height: 6px; border-radius: 50%; display: block }
@@ -1235,43 +1634,44 @@ onBeforeUnmount(() => {
 .ax-card {
   position: absolute; right: 12px; top: 44px; width: 336px;
   max-height: calc(100% - 58px); overflow-y: auto;
-  background: rgba(11, 16, 30, 0.94); border: 1px solid rgba(122, 162, 255, 0.18);
+  background: color-mix(in oklab, var(--surface) 95%, transparent);
+  border: 1px solid var(--border);
   border-radius: 11px; padding: 11px 12px 10px; backdrop-filter: blur(8px);
 }
 .ax-cd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px }
-.ax-cd-head b { font-size: 13px; color: #e4ecfb; line-height: 1.35 }
+.ax-cd-head b { font-size: 13px; color: var(--text); line-height: 1.35 }
 .ax-cd-diff { display: inline-flex; gap: 2px; padding-top: 3px }
-.ax-cd-diff i { width: 5px; height: 5px; border-radius: 50%; background: rgba(140, 160, 190, 0.28) }
-.ax-cd-diff i.lit { background: #7fa8e0 }
+.ax-cd-diff i { width: 5px; height: 5px; border-radius: 50%; background: var(--surface-3) }
+.ax-cd-diff i.lit { background: var(--accent) }
 .ax-cd-path {
-  margin-top: 5px; font-size: 10.5px; color: #7f8da8; line-height: 1.5;
+  margin-top: 5px; font-size: 10.5px; color: var(--text-faint); line-height: 1.5;
   word-break: break-all;
 }
-.ax-cd-desc { margin: 7px 0 0; font-size: 11.5px; line-height: 1.6; color: #b8c6dd }
-.ax-cd-meta { display: flex; gap: 12px; margin-top: 8px; font-size: 10.5px; color: #7f8da8 }
+.ax-cd-desc { margin: 7px 0 0; font-size: 11.5px; line-height: 1.6; color: var(--text-dim) }
+.ax-cd-meta { display: flex; gap: 12px; margin-top: 8px; font-size: 10.5px; color: var(--text-faint) }
 
 .ax-cd-rel { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 9px }
 .ax-rel {
   display: inline-flex; align-items: center; gap: 4px;
   font-size: 10px; padding: 2px 7px 2px 5px; border-radius: 6px; cursor: pointer;
-  color: #a9bcd9; background: rgba(122, 162, 255, 0.08);
-  border: 1px solid rgba(122, 162, 255, 0.14);
+  color: var(--text-dim); background: var(--surface-2);
+  border: 1px solid var(--border);
 }
-.ax-rel i { font-style: normal; color: #7d90ae; font-size: 9.5px }
-.ax-rel.is-prereq { border-color: rgba(126, 200, 255, 0.3) }
-.ax-rel.is-contrast { border-color: rgba(255, 176, 120, 0.3) }
-.ax-rel.is-pitfall { border-color: rgba(255, 120, 130, 0.32) }
-.ax-rel.inbound::before { content: '←'; color: #66799a }
-.ax-rel:hover { background: rgba(122, 162, 255, 0.2); color: #dbe6f8 }
+.ax-rel i { font-style: normal; color: var(--text-faint); font-size: 9.5px }
+.ax-rel.is-prereq { border-color: color-mix(in oklab, #7ec8ff 42%, var(--border)) }
+.ax-rel.is-contrast { border-color: color-mix(in oklab, #ffb078 42%, var(--border)) }
+.ax-rel.is-pitfall { border-color: color-mix(in oklab, #ff7882 44%, var(--border)) }
+.ax-rel.inbound::before { content: '←'; color: var(--text-faint) }
+.ax-rel:hover { background: var(--surface-3); color: var(--text) }
 .ax-cd-kids { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px }
 .ax-cd-kids a {
   font-size: 10.5px; padding: 2px 7px; border-radius: 6px; cursor: pointer;
-  color: #9db4d6; background: rgba(122, 162, 255, 0.1);
-  border: 1px solid rgba(122, 162, 255, 0.14);
+  color: var(--text-dim); background: var(--surface-2);
+  border: 1px solid var(--border);
 }
-.ax-cd-kids a:hover { background: rgba(122, 162, 255, 0.2); color: #d5e2f7 }
+.ax-cd-kids a:hover { background: var(--surface-3); color: var(--text) }
 .ax-cd-close {
   position: absolute; right: 7px; bottom: 6px; background: transparent; border: 0;
-  color: #6d7b96; font-size: 15px; cursor: pointer; line-height: 1;
+  color: var(--text-faint); font-size: 15px; cursor: pointer; line-height: 1;
 }
 </style>

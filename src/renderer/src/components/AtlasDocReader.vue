@@ -16,6 +16,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { outlineOf, render } from '../lib/atlas-md'
+import { isDark } from '../lib/theme'
 
 const props = defineProps<{
   title: string
@@ -108,7 +109,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <template>
-  <div ref="root" class="doc" :class="{ 'is-full': full }">
+  <div ref="root" class="doc" :class="{ 'is-full': full, 'is-dark': isDark }">
     <div class="doc-head">
       <div class="doc-head-main">
         <b>{{ title }}</b>
@@ -133,13 +134,84 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </template>
 
 <style scoped>
+/* 皮肤变量：默认浅色（应用默认主题），html[data-theme='dark'] 下覆盖。
+   为什么用局部变量而不是全局 --text-*：这个组件会被放进全屏覆盖层（position:fixed），
+   需要自己的一套可切换皮肤；直接套全局变量会让「代码块固定深底」和「正文跟着主题」
+   这两件事纠缠在一起。
+   例外：代码块与示意图底板固定深色（--d-slab），因为语法高亮色是为深底挑的，
+   硬翻成浅底会把七种 token 全毁掉——文档里出现一块深色码头反而是常见观感。 */
 .doc {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  color: #c9d4e6;
   font-size: 13px;
   line-height: 1.75;
+  color: var(--d-fg);
+
+  --d-fg: #24292f;
+  --d-fg-strong: #0f1419;
+  --d-fg-dim: #6e7781;
+  --d-line: #e3e8ef;
+  --d-panel: #ffffff;
+  --d-toc-hover: rgba(37, 99, 235, 0.08);
+  --d-accent: #2563eb;
+  --d-btn-bd: rgba(37, 99, 235, 0.26);
+  --d-btn-bg: rgba(37, 99, 235, 0.08);
+  --d-btn-fg: #1d4ed8;
+  --d-btn-hover: rgba(37, 99, 235, 0.16);
+  --d-head-bg: linear-gradient(180deg, rgba(37, 99, 235, 0.05), transparent);
+  --d-inline-bg: #eef2f8;
+  --d-inline-fg: #24292f;
+  --d-th-bg: #f5f7fb;
+  --d-tbl-line: #e6ebf2;
+  --d-shadow: rgba(15, 23, 42, 0.18);
+  --d-pit: #c2410c;
+  --d-pit-bg: rgba(194, 65, 12, 0.07);
+  --d-warn: #a16207;
+  --d-warn-bg: rgba(161, 98, 7, 0.08);
+  --d-tip: #0f766e;
+  --d-tip-bg: rgba(15, 118, 110, 0.07);
+  --d-key: #6d28d9;
+  --d-key-bg: rgba(109, 40, 217, 0.07);
+  /* 固定深底：代码 / 示意图 */
+  --d-slab: #0b1020;
+  --d-slab-line: rgba(122, 162, 255, 0.18);
+  --d-slab-fg: #cfe0ff;
+  --d-slab-dim: #8b9bb8;
+}
+/* 暗色皮肤：用组件内的 isDark 绑 class，而不是 :global(html[data-theme='dark'])。
+   实测后者的规则不会被编译进 scoped 样式表（dev 下查 styleSheets 只剩 .doc[data-v]，
+   于是暗色主题里正文仍是浅色的深灰字，落在深底上几乎看不见）。 */
+.doc.is-dark {
+  --d-fg: #c9d4e6;
+  --d-fg-strong: #eef3ff;
+  --d-fg-dim: #7f8ea9;
+  --d-line: rgba(122, 162, 255, 0.14);
+  --d-panel: #070b16;
+  --d-toc-hover: rgba(122, 162, 255, 0.12);
+  --d-accent: #8fb6ff;
+  --d-btn-bd: rgba(122, 162, 255, 0.26);
+  --d-btn-bg: rgba(122, 162, 255, 0.1);
+  --d-btn-fg: #b9cdf5;
+  --d-btn-hover: rgba(122, 162, 255, 0.2);
+  --d-head-bg: linear-gradient(180deg, rgba(122, 162, 255, 0.07), transparent);
+  --d-inline-bg: rgba(122, 162, 255, 0.12);
+  --d-inline-fg: #cfe0ff;
+  --d-th-bg: rgba(122, 162, 255, 0.06);
+  --d-tbl-line: rgba(122, 162, 255, 0.12);
+  --d-shadow: rgba(0, 0, 0, 0.7);
+  --d-pit: #ff8f6b;
+  --d-pit-bg: rgba(255, 143, 107, 0.08);
+  --d-warn: #f3c15f;
+  --d-warn-bg: rgba(243, 193, 95, 0.08);
+  --d-tip: #52d6a3;
+  --d-tip-bg: rgba(82, 214, 163, 0.07);
+  --d-key: #b58cff;
+  --d-key-bg: rgba(181, 140, 255, 0.08);
+  --d-slab: #060a13;
+  --d-slab-line: rgba(122, 162, 255, 0.16);
+  --d-slab-fg: #cfe0ff;
+  --d-slab-dim: #8b9bb8;
 }
 
 /* 全屏：覆盖层而不是真全屏，Esc / 关按钮都能退 */
@@ -151,10 +223,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   grid-template-columns: 246px minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas: 'head head' 'toc body';
-  border: 1px solid rgba(122, 162, 255, 0.22);
+  border: 1px solid var(--d-line);
   border-radius: 12px;
-  background: #070b16;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.7);
+  background: var(--d-panel);
+  box-shadow: 0 24px 70px var(--d-shadow);
   overflow: hidden;
 }
 .doc.is-full .doc-head { grid-area: head }
@@ -166,24 +238,24 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   align-items: flex-start;
   gap: 10px;
   padding: 10px 12px;
-  border-bottom: 1px solid rgba(122, 162, 255, 0.14);
-  background: linear-gradient(180deg, rgba(122, 162, 255, 0.07), transparent);
+  border-bottom: 1px solid var(--d-line);
+  background: var(--d-head-bg);
 }
 .doc-head-main { flex: 1; min-width: 0 }
-.doc-head-main b { font-size: 14px; color: #e8eefb }
-.doc-sub { display: block; font-size: 11.5px; color: #7f8ea9; margin-top: 2px }
+.doc-head-main b { font-size: 14px; color: var(--d-fg-strong) }
+.doc-sub { display: block; font-size: 11.5px; color: var(--d-fg-dim); margin-top: 2px }
 .doc-head-acts { display: flex; gap: 6px; flex: 0 0 auto }
 
 .doc-btn {
   padding: 4px 10px;
   border-radius: 6px;
-  border: 1px solid rgba(122, 162, 255, 0.26);
-  background: rgba(122, 162, 255, 0.1);
-  color: #b9cdf5;
+  border: 1px solid var(--d-btn-bd);
+  background: var(--d-btn-bg);
+  color: var(--d-btn-fg);
   font-size: 11.5px;
   cursor: pointer;
 }
-.doc-btn:hover { background: rgba(122, 162, 255, 0.2); color: #e8eefb }
+.doc-btn:hover { background: var(--d-btn-hover); color: var(--d-fg-strong) }
 .doc-btn-x { border-color: rgba(255, 122, 122, 0.3); background: rgba(255, 122, 122, 0.1); color: #ffb4b4 }
 
 .doc-toc {
@@ -191,14 +263,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   flex-direction: column;
   gap: 2px;
   padding: 12px 10px;
-  border-right: 1px solid rgba(122, 162, 255, 0.12);
+  border-right: 1px solid var(--d-line);
   overflow: auto;
 }
 .doc-toc a {
   display: block;
   padding: 4px 8px;
   border-radius: 5px;
-  color: #93a4c2;
+  color: var(--d-fg-dim);
   font-size: 12px;
   cursor: pointer;
   line-height: 1.45;
@@ -208,9 +280,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.doc-toc a:hover { background: rgba(122, 162, 255, 0.12); color: #dce8ff }
-.doc-toc a.lv1 { color: #cfdcf5; font-weight: 600 }
-.doc-toc a.lv3, .doc-toc a.lv4 { padding-left: 18px; font-size: 11.5px; color: #7f8ea9 }
+.doc-toc a:hover { background: var(--d-toc-hover); color: var(--d-fg-strong) }
+.doc-toc a.lv1 { color: var(--d-fg); font-weight: 600 }
+.doc-toc a.lv3, .doc-toc a.lv4 { padding-left: 18px; font-size: 11.5px; color: var(--d-fg-dim) }
 
 .doc-body {
   flex: 1;
@@ -222,8 +294,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .doc.is-full .doc-body { padding: 22px 30px 60px }
 
 /* ------------------------------- markdown 正文 ----------------------------- */
-/* token 配色写死在这里，不用全局 --text-faint / --ok 那套变量：
-   面板是固定深色底，而全局变量会跟着应用主题（浅色主题下深色的 token 落在深色底上就看不见了） */
+/* 语法 token 固定在深色代码块里，配色仍按深底挑：浅色主题下不翻转代码块，
+   七种 token 反转成浅底会把可读性全毁掉（GitHub 那种双主题高亮需要两整套色板）。 */
 .doc-md :deep(.tk-kw) { color: #c792ea }
 .doc-md :deep(.tk-str) { color: #7ee787 }
 .doc-md :deep(.tk-com) { color: #6b7c93; font-style: italic }
@@ -235,42 +307,45 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .doc-md { max-width: 860px }
 .doc.is-full .doc-md { max-width: 820px; margin: 0 auto }
 
-.doc-md :deep(.doc-h1) { font-size: 18px; color: #eef3ff; margin: 4px 0 10px }
+.doc-md :deep(.doc-h1) { font-size: 18px; color: var(--d-fg-strong); margin: 4px 0 10px }
 .doc-md :deep(.doc-h2) {
   font-size: 15.5px;
-  color: #eef3ff;
+  color: var(--d-fg-strong);
   margin: 26px 0 8px;
   padding-bottom: 6px;
-  border-bottom: 1px solid rgba(122, 162, 255, 0.16);
+  border-bottom: 1px solid var(--d-line);
   scroll-margin-top: 12px;
 }
-.doc-md :deep(.doc-h3) { font-size: 13.5px; color: #d8e4fb; margin: 18px 0 6px; scroll-margin-top: 12px }
+.doc-md :deep(.doc-h3) { font-size: 13.5px; color: var(--d-fg); margin: 18px 0 6px; scroll-margin-top: 12px }
 .doc-md :deep(p) { margin: 8px 0 }
-.doc-md :deep(strong) { color: #f0f5ff; font-weight: 600 }
-.doc-md :deep(em) { color: #a9c0e8; font-style: normal; border-bottom: 1px dashed rgba(169, 192, 232, 0.4) }
-.doc-md :deep(a) { color: #8fb6ff; text-decoration: none; border-bottom: 1px solid rgba(143, 182, 255, 0.35) }
+.doc-md :deep(strong) { color: var(--d-fg-strong); font-weight: 600 }
+.doc-md :deep(em) { color: var(--d-fg); font-style: normal; border-bottom: 1px dashed var(--d-line) }
+.doc-md :deep(a) { color: var(--d-accent); text-decoration: none; border-bottom: 1px solid var(--d-btn-bd) }
 .doc-md :deep(ul), .doc-md :deep(ol) { margin: 8px 0; padding-left: 20px }
 .doc-md :deep(li) { margin: 4px 0 }
-.doc-md :deep(li::marker) { color: #6d82a6 }
+.doc-md :deep(li::marker) { color: var(--d-fg-dim) }
 .doc-md :deep(code) {
   padding: 1px 5px;
   border-radius: 4px;
-  background: rgba(122, 162, 255, 0.12);
-  color: #cfe0ff;
+  background: var(--d-inline-bg);
+  color: var(--d-inline-fg);
   font-size: 12px;
   font-family: 'Cascadia Code', Consolas, monospace;
 }
+/* 块级代码固定深底：语法色是为深底调的，浅色主题下它不是「黑斑」而是「代码卡片」 */
 .doc-md :deep(pre.doc-code) {
   margin: 10px 0;
   padding: 11px 13px;
   border-radius: 8px;
-  border: 1px solid rgba(122, 162, 255, 0.16);
-  background: #060a13;
+  border: 1px solid var(--d-slab-line);
+  background: var(--d-slab);
+  color: var(--d-slab-fg);
   overflow: auto;
 }
 .doc-md :deep(pre.doc-code code) {
   padding: 0;
   background: none;
+  color: var(--d-slab-fg);
   font-size: 12px;
   line-height: 1.65;
   white-space: pre;
@@ -278,19 +353,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .doc-md :deep(table) { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 12px }
 .doc-md :deep(th), .doc-md :deep(td) {
   padding: 6px 10px;
-  border-bottom: 1px solid rgba(122, 162, 255, 0.12);
+  border-bottom: 1px solid var(--d-tbl-line);
   text-align: left;
   vertical-align: top;
 }
-.doc-md :deep(th) { color: #9fb0cc; font-weight: 600; background: rgba(122, 162, 255, 0.06) }
+.doc-md :deep(th) { color: var(--d-fg); font-weight: 600; background: var(--d-th-bg) }
 
-/* 示意图：深色背景下给一点底板，免得图里有浅色块时糊成一团 */
+/* 示意图：图是手绘 SVG、按浅色线条绘制，所以底板固定深色。
+   浅色主题下它是一块「深色插图」，不是漏适配——反过来把图翻成白底会看不清图里的浅色笔触。 */
 .doc-md :deep(.doc-fig) {
   margin: 12px 0;
   padding: 10px;
   border-radius: 8px;
-  border: 1px solid rgba(122, 162, 255, 0.14);
-  background: #080d18;
+  border: 1px solid var(--d-slab-line);
+  background: var(--d-slab);
 }
 .doc-md :deep(.doc-fig img) { display: block; width: 100%; height: auto }
 
@@ -299,13 +375,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   margin: 10px 0;
   padding: 9px 12px;
   border-radius: 8px;
-  border-left: 3px solid #7aa2ff;
-  background: rgba(122, 162, 255, 0.07);
+  border-left: 3px solid var(--d-accent);
+  background: var(--d-btn-bg);
 }
-.doc-md :deep(.doc-callout.is-pit) { border-left-color: #ff8f6b; background: rgba(255, 143, 107, 0.08) }
-.doc-md :deep(.doc-callout.is-warn) { border-left-color: #f3c15f; background: rgba(243, 193, 95, 0.08) }
-.doc-md :deep(.doc-callout.is-tip) { border-left-color: #52d6a3; background: rgba(82, 214, 163, 0.07) }
-.doc-md :deep(.doc-callout.is-key) { border-left-color: #b58cff; background: rgba(181, 140, 255, 0.08) }
+.doc-md :deep(.doc-callout.is-pit) { border-left-color: var(--d-pit); background: var(--d-pit-bg) }
+.doc-md :deep(.doc-callout.is-warn) { border-left-color: var(--d-warn); background: var(--d-warn-bg) }
+.doc-md :deep(.doc-callout.is-tip) { border-left-color: var(--d-tip); background: var(--d-tip-bg) }
+.doc-md :deep(.doc-callout.is-key) { border-left-color: var(--d-key); background: var(--d-key-bg) }
 .doc-md :deep(.doc-callout p:first-child) { margin-top: 0 }
 .doc-md :deep(.doc-callout p:last-child) { margin-bottom: 0 }
 
@@ -315,7 +391,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   border: 1px solid rgba(122, 162, 255, 0.2);
   border-radius: 9px;
   overflow: hidden;
-  background: #060a13;
+  background: var(--d-slab);
 }
 .doc-md :deep(.doc-play-bar) {
   display: flex;
@@ -332,7 +408,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   color: #6fe3b7;
   font-size: 10.5px;
 }
-.doc-md :deep(.doc-play-hint) { flex: 1; color: #7f8ea9; font-size: 11px }
+.doc-md :deep(.doc-play-hint) { flex: 1; color: var(--d-slab-dim); font-size: 11px }
 .doc-md :deep(.doc-play-run), .doc-md :deep(.doc-play-reset) {
   padding: 3px 10px;
   border-radius: 5px;
@@ -345,7 +421,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .doc-md :deep(.doc-play-reset) {
   border-color: rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.06);
-  color: #9fb0cc;
+  color: var(--d-slab-dim);
 }
 .doc-md :deep(.doc-play-body) { display: grid }
 /* 跑起来之后裂成两栏；窗口窄时上下堆 */
@@ -356,8 +432,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   min-height: 190px;
   padding: 10px 12px;
   border: 0;
-  background: #060a13;
-  color: #cfe0ff;
+  background: var(--d-slab);
+  color: var(--d-slab-fg);
   font-size: 12px;
   line-height: 1.65;
   font-family: 'Cascadia Code', Consolas, monospace;
