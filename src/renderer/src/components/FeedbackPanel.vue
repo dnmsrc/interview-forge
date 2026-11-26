@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import type { Question, GradeResult } from '@shared/types'
 import { renderMd, SCALE_LABEL, scale4Color, softOf, lineOf, TYPE_ICON, message } from '../lib/ui'
 import { ipc } from '../lib/ipc'
+import CodeLab from './CodeLab.vue'
 
 const props = defineProps<{ q: Question; grade: GradeResult | null; nodeTitle?: string; nodeId?: string; myAnswer?: string }>()
 const emit = defineEmits<{ (e: 'openNode', id: string): void; (e: 'reported'): void }>()
@@ -10,13 +11,57 @@ const openUrl = (u?: string) => { if (u) void ipc.app.openExternal(u) }
 
 const busy = ref<'teach' | 'probe' | 'qa' | ''>('')
 const teach = ref<any>(null)
-const qaMsgs = ref<{ role: string; content: string }[]>([])
+/** 答疑消息：content 是正文，example 是单独渲染成可运行块的示例（不要混进 markdown） */
+type QaMsg = { role: 'me' | 'ai'; content: string; example?: string; model?: string; failed?: boolean }
+const qaMsgs = ref<QaMsg[]>([])
 const qaInput = ref('')
+/** 最近一次提问：换模型后要能原样重发 */
+const qaLastQuestion = ref('')
 const probeHistory = ref<{ me: string; probe: string }[]>([])
 const probeCurrent = ref('')
 const probeLast = ref('')
 const probeDone = ref(false)
 const showQa = ref(false)
+
+/* 答疑用哪个模型：空 = 跟设置里的路由走；选了具体端点就按端点用。
+   单独给一个选择器而不是让用户去设置页改全局路由，是因为「这一问答不出来」
+   往往只是这一个端点不可用，没必要动全应用的模型配置。 */
+const qaEndpoint = ref('')
+const QA_EP_KEY = 'forge.qa.endpoint.v1'
+try {
+  qaEndpoint.value = localStorage.getItem(QA_EP_KEY) || ''
+} catch {
+  /* ignore */
+}
+watch(qaEndpoint, (v) => {
+  try {
+    localStorage.setItem(QA_EP_KEY, v)
+  } catch {
+    /* ignore */
+  }
+})
+const qaEndpoints = ref<{ id: string; label: string; model?: string; local?: boolean }[]>([])
+const qaEndpointOptions = computed(() => [
+  { label: '自动（跟设置里的路由）', value: '' },
+  ...qaEndpoints.value.map((e) => ({ label: `${e.label}${e.local ? ' · 本地' : ''}`, value: e.id }))
+])
+const qaLastModel = computed(() => {
+  for (let i = qaMsgs.value.length - 1; i >= 0; i--) {
+    const m = qaMsgs.value[i]
+    if (m.role === 'ai' && m.model) return m.model
+  }
+  return ''
+})
+
+onMounted(async () => {
+  try {
+    const list = (await ipc.ai.endpoints()) as { id: string; label: string; model?: string; enabled?: boolean; local?: boolean }[]
+    qaEndpoints.value = list.filter((e) => e.enabled !== false)
+  } catch {
+    /* 读不到端点列表就只留「自动」，不影响提问 */
+  }
+})
+
 watch(() => props.q?.id, () => { teach.value = null; qaMsgs.value = []; probeHistory.value = []; probeCurrent.value = ''; probeLast.value = ''; probeDone.value = false; showQa.value = false })
 
 const myAnswerText = computed(() => String(props.myAnswer ?? ''))
@@ -38,16 +83,71 @@ function sendProbeAnswer() {
   probeLast.value = ''
   void runProbe(false)
 }
-async function sendQa() {
-  const text = qaInput.value.trim()
-  if (!text) return
-  qaMsgs.value.push({ role: 'me', content: text })
-  qaInput.value = ''
+/** 「示例」够不够像代码：至少要有标签、花括号或一句可执行语句，否则不放进运行块 */
+function looksLikeCode(s: string): boolean {
+  const t = s.trim()
+  if (t.length < 12) return false
+  if (/<[a-z!/]/i.test(t)) return true
+  return /[{}]\s*$|;\s*$/m.test(t) || /\b(function|const|let|var|return|document\.|console\.)\b/.test(t)
+}
+
+async function ask(text: string, echo = true) {
+  const q = text.trim()
+  if (!q || busy.value) return
+  qaLastQuestion.value = q
+  if (echo) qaMsgs.value.push({ role: 'me', content: q })
   busy.value = 'qa'
   try {
-    const r = await ipc.practice.qa(props.q.id, text, qaMsgs.value.filter((m) => m.role === 'ai').map((m, i) => ({ role: 'assistant', content: m.content })).slice(-6))
-    qaMsgs.value.push({ role: 'ai', content: r.answer + (r.miniExample ? `\n\n\`\`\`\n${r.miniExample}\n\`\`\`` : '') })
-  } catch (e: any) { qaMsgs.value.push({ role: 'ai', content: `⚠️ ${String(e?.message ?? e)}` }) } finally { busy.value = '' }
+    // 失败的回答不再作为上下文喂回去：把报错当历史会让模型以为「上一轮说了这些」
+    const prior = qaMsgs.value
+      .filter((m) => m.role === 'ai' && !m.failed && m.content)
+      .map((m) => ({ role: 'assistant', content: m.content }))
+      .slice(-6)
+    const r = await ipc.practice.qa(props.q.id, q, prior, qaEndpoint.value ? { endpointId: qaEndpoint.value } : undefined)
+    // 上一次的模型错误是常驻 toast（设计如此，错误不该被忽略）。一旦这次答成功，
+    // 那条旧报错就该撤掉，否则屏幕上一直挂着红字，看起来像「现在还在失败」。
+    message.destroyAll()
+    qaMsgs.value.push({
+      role: 'ai',
+      content: String(r.answer ?? ''),
+      // 示例单独交给 CodeLab：拼进 markdown 就只能看，改不了也跑不了。
+      // 但不是所有 miniExample 都是代码——模型有时只给一句说明，硬当 JS 跑会是一片空白。
+      example: looksLikeCode(String(r.miniExample ?? '')) ? String(r.miniExample) : '',
+      model: r.model
+    })
+  } catch (e: any) {
+    const msg = String(e?.message ?? e)
+    qaMsgs.value.push({ role: 'ai', content: `⚠️ ${msg}`, failed: true })
+  } finally {
+    busy.value = ''
+  }
+}
+
+function sendQa() {
+  const t = qaInput.value
+  if (!t.trim()) return
+  qaInput.value = ''
+  void ask(t)
+}
+
+/**
+ * 换模型后重试刚才那一问。
+ * 先去掉失败的那条回答：越重试越长，用户会被一串红字淹没；问题本身不再重复回声，
+ * 因为上一条「我：」还在，重复显示像是问了两次。
+ */
+function retryLast() {
+  const q = qaLastQuestion.value
+  if (!q) return
+  const last = qaMsgs.value[qaMsgs.value.length - 1]
+  if (last?.role === 'ai' && last.failed) qaMsgs.value.pop()
+  void ask(q, false)
+}
+
+/** 「出个能跑的实验」：要一段完整 HTML，用户能自己改着验证——比读一段解释有用 */
+async function askLab() {
+  await ask(
+    '请针对这道题的核心机制，给我一个能直接在浏览器里跑的最小实验。要求：miniExample 必须是完整可运行的 HTML（内联 CSS 与 JS，不引用任何外部资源），并在 answer 里用两三句话说明「运行后应该看到什么现象、可以试着改哪个地方来观察差异」。'
+  )
 }
 
 async function report(kind: 'wrong' | 'outdated' | 'ambiguous') {
@@ -158,10 +258,30 @@ const awardedPct = computed(() => {
 
       <!-- 就地答疑 -->
       <div v-if="showQa">
-        <div class="section-title">带着这道题问 AI</div>
-        <div v-for="(m, i) in qaMsgs" :key="i" style="margin-bottom:8px">
+        <div class="row" style="align-items:center;gap:8px;margin-bottom:8px">
+          <div class="section-title" style="margin:0">带着这道题问 AI</div>
+          <n-select
+            v-model:value="qaEndpoint"
+            size="tiny"
+            :options="qaEndpointOptions"
+            style="width:212px;margin-left:auto"
+          />
+          <span v-if="qaLastModel" class="pill lock" :title="`上一次回答由 ${qaLastModel} 生成`">{{ qaLastModel }}</span>
+        </div>
+        <div v-for="(m, i) in qaMsgs" :key="i" style="margin-bottom:10px">
           <div class="tiny" :style="{ color: m.role === 'me' ? 'var(--text-dim)' : 'var(--ok)' }">{{ m.role === 'me' ? '我：' : 'AI：' }}</div>
           <div class="md tiny" v-html="renderMd(m.content)" />
+          <CodeLab v-if="m.example" :code="m.example" title="动手验证" />
+          <div v-if="m.failed" class="row" style="margin-top:6px;gap:8px;align-items:center">
+            <n-button size="tiny" :loading="busy === 'qa'" @click="retryLast">重试</n-button>
+            <span class="tiny muted">换模型：用上面的下拉选一个能用的端点，再点重试。本地端点要先起服务（LM Studio / 内置模型）。</span>
+          </div>
+        </div>
+        <div class="row" style="gap:6px;margin-bottom:6px">
+          <n-button size="tiny" :loading="busy === 'qa'" :disabled="!!busy" @click="askLab">
+            出一道我能动手验证的实验
+          </n-button>
+          <span class="tiny muted">AI 会给一段能直接运行的 HTML，你可以改着看效果</span>
         </div>
         <div class="row">
           <n-input v-model:value="qaInput" size="small" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }"

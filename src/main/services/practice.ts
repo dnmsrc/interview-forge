@@ -184,8 +184,13 @@ export async function submitPractice(qid: string, answer: unknown, opts: { endpo
   try {
     grade = opts.selfScale4 != null ? selfGrade(q, opts.selfScale4) : await gradeAnswer(q, { qid, answer, mode: 'practice', endpointId: opts.endpointId })
   } catch (e: any) {
-    if (e instanceof NoEndpoint || /端点|超时|HTTP|模型返回/.test(String(e?.message))) {
-      grade = { qid, scale4: 0, pct: 0, gradingKind: 'self', error: String(e?.message ?? e), verdict: 'AI 不可用，已降级为自评/看答案' }
+    // AI 判分不可用时降级为「看答案 / 自评」，不把整次提交打成异常：
+    // 原来只认「端点|超时|HTTP|模型返回」这几个词，而本地端点最常见的一种失败
+    // （服务没起：`本地模型服务未启动…`）不在其中，于是被原样抛出，前端弹红字，
+    // 用户以为「做题都做不了」。配置问题仍然写进 grade.error 里显示，不隐藏。
+    const msg = String(e?.message ?? e)
+    if (e instanceof NoEndpoint || /端点|超时|HTTP|模型返回|本地模型|未启动|不可用|ECONNREFUSED|fetch failed|ENOTFOUND/i.test(msg)) {
+      grade = { qid, scale4: 0, pct: 0, gradingKind: 'self', error: msg, verdict: 'AI 不可用，已降级为自评/看答案' }
     } else throw e
   }
   let game: AnswerSettlement | undefined

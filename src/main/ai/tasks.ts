@@ -98,8 +98,8 @@ ${question}
 
 请针对我的疑问直接解答（不要复述整题解析），必要时给最小可运行示例或一段代码。输出 JSON：
 {"answer":"解答正文，≤300字","confidence":0-1,"miniExample":"可选：最小例子或代码，没有就空字符串","relatedNodes":["这个疑问还牵涉哪些概念（中文名）"]}`
-  const { data } = await chatJson<any>({ task: 'qa_explain', role: 'strong', endpointId: opts.endpointId, refType: 'question', refId: q.id, maxTokens: 900, user, system: `你是随身的技术教练，回答要准确、直给、不绕。不确定就说不确定。${JSON_ONLY}` })
-  return { answer: String(data.answer ?? ''), confidence: data.confidence, miniExample: data.miniExample, relatedNodes: Array.isArray(data.relatedNodes) ? data.relatedNodes : [] }
+  const { data, model } = await chatJson<any>({ task: 'qa_explain', role: opts.role ?? 'tutor', endpointId: opts.endpointId, refType: 'question', refId: q.id, maxTokens: 900, user, system: `你是随身的技术教练，回答要准确、直给、不绕。不确定就说不确定。${JSON_ONLY}` })
+  return { answer: String(data.answer ?? ''), confidence: data.confidence, miniExample: data.miniExample, relatedNodes: Array.isArray(data.relatedNodes) ? data.relatedNodes : [], model }
 }
 
 // ---------- 5. 变体生成 ----------

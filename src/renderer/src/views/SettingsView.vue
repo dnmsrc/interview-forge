@@ -347,17 +347,17 @@ onUnmounted(() => { if (tutorTimer) { clearInterval(tutorTimer); tutorTimer = nu
 
       <div class="grid g2 rt-grid">
         <label class="fld">
-          <span class="fld-l">讲评 / 追问 / 答疑 用哪个端点</span>
+          <span class="fld-l">轻量任务（填空语义修正 / 摸底 / 翻译）用哪个端点</span>
           <n-select v-model:value="routing.fastEndpointId" size="small" clearable placeholder="自动按 role 选" :options="endpointOptions" />
           <span class="micro faint rt-resolved">实际会走：<b>{{ fastResolvedName }}</b><span v-if="!fastForced">（自动挑选）</span><span v-else>（已指定）</span></span>
         </label>
         <label class="fld">
-          <span class="fld-l">判分 / 组卷 / 题库更新 用哪个端点</span>
+          <span class="fld-l">判分 / 讲评 / 追问 / 变体 / 题库更新 用哪个端点</span>
           <n-select v-model:value="routing.strongEndpointId" size="small" clearable placeholder="自动按 role 选" :options="endpointOptions" />
           <span class="micro faint rt-resolved">实际会走：<b>{{ strongResolvedName }}</b><span v-if="!strongForced">（自动挑选）</span><span v-else>（已指定）</span></span>
         </label>
         <label class="fld">
-          <span class="fld-l">答疑 / 追问 / 私教（默认本地小模型）</span>
+          <span class="fld-l">题目答疑 / 讲义生成 用哪个端点（默认内置本地小模型）</span>
           <n-select v-model:value="routing.tutorEndpointId" size="small" clearable placeholder="自动：优先内置本地模型" :options="endpointOptions" data-testid="route-tutor" />
           <span class="micro faint rt-resolved">实际会走：<b>{{ tutorResolvedName }}</b><span v-if="!tutorForced">（自动挑选）</span><span v-else>（已指定）</span></span>
         </label>

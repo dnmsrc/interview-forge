@@ -143,7 +143,14 @@ export interface TeachingResult {
 }
 
 export interface ProbeTurn { question: string; intent?: string; difficulty?: number }
-export interface QaResult { answer: string; confidence?: number; relatedNodes?: string[]; miniExample?: string }
+export interface QaResult {
+  answer: string
+  confidence?: number
+  relatedNodes?: string[]
+  miniExample?: string
+  /** 实际作答的模型名：答疑面板要显示「这一问是谁答的」，否则用户没法判断该换哪个 */
+  model?: string
+}
 
 /** 一条关系邻居（抽屉叙事分组与透镜共用） */
 export interface NodeRelation {
