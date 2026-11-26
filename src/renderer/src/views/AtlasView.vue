@@ -889,8 +889,10 @@ function drawLabel(node: KNode, at: Screen, strength: number) {
     g.beginPath()
     g.roundRect(box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1, 4)
     g.fill()
-    // 已学：墨色回到分支原色、几乎不透明；未学：压到 0.8 且再淡一档
-    g.fillStyle = rgb(col, (isBranch ? 1.06 : learned ? 1 : 0.86) * tn.labelGain, isBranch ? 0.98 : learned ? 0.95 : 0.72)
+    // 已学：墨色更深更实；未学：更浅更淡。主枝 (isBranch) 不参与区分，它是锚点。
+    const ink = isBranch ? tn.labelGain * 1.06 : learned ? tn.litLabelGain : tn.unlitLabelGain
+    const inkA = isBranch ? 0.98 : learned ? 0.98 : tn.unlitLabelA
+    g.fillStyle = rgb(col, ink, inkA)
     g.textBaseline = 'top'
     g.fillText(label, c.x, c.y + 2)
     g.globalAlpha = 1
@@ -1141,20 +1143,22 @@ function render() {
     let col = colorOf(node, placed)
     let gain = inStage ? 1.05 : 1
     if (faded) {
-      // 0.84 的去饱和：几乎褪净，只留一丝分支色相（全灰会糊成一团雾）。
-      // 未学退成中性灰，已学的蓝红黄才在画面上「跳出来」。
+      // 去饱和只抹掉色相，亮度留给 globalAlpha 去压——
+      // 浅底上压暗等于「变深变醒目」，跟「淡出」正好相反。
       const gray = col[0] * 0.299 + col[1] * 0.587 + col[2] * 0.114
+      const k = tn.unlitDesat
       col = [
-        col[0] + (gray - col[0]) * 0.84,
-        col[1] + (gray - col[1]) * 0.84,
-        col[2] + (gray - col[2]) * 0.84
+        col[0] + (gray - col[0]) * k,
+        col[1] + (gray - col[1]) * k,
+        col[2] + (gray - col[2]) * k
       ]
-      gain *= 0.62
+      gain *= tn.unlitGain
     }
-    if (lit) gain *= 1.12
+    // 已学补回亮度：主题统一压深会把已学也拖到中灰，跟未学挤在一起
+    if (lit) gain *= tn.litGain
     // 已学的核放大一档：形状差异在缩略图级别仍然成立，亮度差异早就没了。
     // 主枝（星团核）本来就有尺寸上限，不再放大，免得破坏 size 与体积的对应关系。
-    const coreR = visSet && lit && node.depth > 1 ? px * 1.18 : px
+    const coreR = visSet && lit && node.depth > 1 ? px * tn.litCoreScale : px
     let pulse = 0.5
     if (mem) {
       // 相位按 id 错开：否则整屏节点会像心跳监测仪一样整齐同步地闪，
@@ -1182,7 +1186,7 @@ function render() {
       : px * 2.6
     if (node.depth <= 1 || px > 1.6) {
       // 光晕跟着呼吸走，比核心亮度更明显——深色底上「明暗交替」主要靠这圈扩散
-      const haloA = 0.15 * vis * tn.haloGain * (0.5 + pulse) * (lit ? 1.55 : faded ? 0.5 : 1)
+      const haloA = 0.15 * vis * tn.haloGain * (0.5 + pulse) * (lit ? 1.7 : faded ? 0.26 : 1)
       const halo = g.createRadialGradient(at.x, at.y, px * 0.4, at.x, at.y, haloR)
       halo.addColorStop(0, rgb(col, 1, haloA))
       halo.addColorStop(1, rgb(col, 1, 0))
@@ -1201,12 +1205,15 @@ function render() {
     // 学习模式：已点亮节点 = 核 + 留白 + 外环。
     // 内缘必须留出足够空白：原来环只离核 1.8px，整体只会读成「稍大一点的点」，
     // 这正是「看不出区别」的根源——差异落在了看不见的地方。
-    if (visSet && lit) {
+    // 只对二级以下画环：主枝是半径十几像素的星团核，套一圈 = 凭空多出个「选中态」
+    if (visSet && lit && node.depth > 1) {
       const gap = Math.max(3.2, coreR * 0.55)
       g.beginPath()
       g.arc(at.x, at.y, coreR + gap, 0, TAU)
-      g.strokeStyle = rgb(col, tn.dark ? 1.5 : 0.8, 0.6 + 0.24 * pulse)
-      g.lineWidth = 1.3
+      // 轮廓用「与背景反相」的墨色，而不是分支色：3px 的点上色相几乎读不出来，
+      // 一圈深墨（浅底）/ 亮白（深底）却能把点的视觉重量直接翻倍。
+      g.strokeStyle = rgb(tn.rimRgb, 1, tn.rimA * (0.86 + 0.14 * pulse))
+      g.lineWidth = 1.55
       g.stroke()
     }
     // 快忘了的灯：一圈慢速外扩的暖色环。不做成「滴滴闪」是因为那是故障提示，

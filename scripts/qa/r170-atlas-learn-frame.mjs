@@ -16,6 +16,10 @@
 import { Cdp, sleep } from './cdp.mjs'
 import fs from 'node:fs'
 
+// 反相轮廓（浅底深墨 / 深底近白）是这一版的核心改动，两个主题都得看，
+// 所以走参数而不是再写一份脚本。
+const THEME = process.env.QA_THEME === 'dark' ? 'dark' : 'light'
+
 const cdp = await Cdp.connect()
 await cdp.metrics(1444, 881)
 
@@ -29,7 +33,7 @@ const boot = await cdp.evaluate(`
   const kids = nodes.filter((n) => n.parentId === root.id)
   const pick = kids.slice(0, 4).map((n) => n.name)
   localStorage.setItem('atlas.manualLit.v1', JSON.stringify(pick))
-  localStorage.setItem('forge.ui.theme', 'light')
+  localStorage.setItem('forge.ui.theme', '${THEME}')
   return { picked: pick }
 `)
 if (boot.error) {
@@ -167,23 +171,25 @@ const ok = (name, cond, detail = '') => {
   console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`)
   if (!cond) fail.push(name)
 }
-ok('主题是浅色', res.theme === 'light', res.theme)
+ok(`主题是 ${THEME}`, res.theme === THEME, res.theme)
 ok('两组都有样本', res.litN > 0 && res.unN > 0, `lit=${res.litN} un=${res.unN}`)
-ok('已学环带能量明显更高（≥1.4 倍）', eRatio >= 1.4, eRatio.toFixed(2))
-ok('已学核心对比更强（≥1.2 倍）', cRatio >= 1.2, cRatio.toFixed(2))
+// 浅底实测 6.9 倍。门槛压到 4 倍：低于这个数说明「靠环/轮廓」的方案又失效了，
+// 那就不是调参能救的，得回头换维度。
+ok('已学环带能量明显更高（≥4 倍）', eRatio >= 4, eRatio.toFixed(2))
+ok('已学核心对比更强（≥2 倍）', cRatio >= 2, cRatio.toFixed(2))
 
 // 落地：画布帧 + 坐标，两者同一帧
 const b64 = res.img.replace(/^data:image\/png;base64,/, '')
 fs.mkdirSync('data/qa', { recursive: true })
-fs.writeFileSync('data/qa/r170-canvas.png', Buffer.from(b64, 'base64'))
-fs.writeFileSync('data/qa/r170-points.json', JSON.stringify({
-  shot: 'data/qa/r170-canvas.png',
+fs.writeFileSync(`data/qa/r170-canvas-${THEME}.png`, Buffer.from(b64, 'base64'))
+fs.writeFileSync(`data/qa/r170-points-${THEME}.json`, JSON.stringify({
+  shot: `data/qa/r170-canvas-${THEME}.png`,
   dpr: res.dpr,
   samples: res.samples.map((s) => ({ name: s.name, lit: s.lit, x: s.x, y: s.y }))
 }, null, 2))
 
 // 额外一张整窗口截图，用于确认「用户实际看到的样子」
-await cdp.shot('data/qa/r170-1-screen.png')
+await cdp.shot(`data/qa/r170-1-screen-${THEME}.png`)
 
 console.log(fail.length ? `\n${fail.length} 项未通过：${fail.join(' / ')}` : '\n全部通过')
 await cdp.close()

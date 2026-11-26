@@ -35,6 +35,24 @@ export interface AxTone {
   startText: string
   /** 遗忘警报色（暖橙），弱记忆节点的染色目标 */
   warnRgb: [number, number, number]
+  /**
+   * 已学节点的轮廓色：浅底用深墨、深底用近白，跟背景反相。
+   * 3~4px 的点上「填充色相」几乎读不出来，但一圈反相轮廓能把点的视觉重量
+   * 直接翻倍——这是缩略图级别唯一还站得住的差异。
+   */
+  rimRgb: [number, number, number]
+  rimA: number
+  /** 已学节点亮度补正：浅底统一压深会把已学也拖进中灰，这里把它拉回来 */
+  litGain: number
+  /** 未学节点：亮度乘子与去饱和度。两个一起压，才不会「只是暗一点的彩色」 */
+  unlitGain: number
+  unlitDesat: number
+  /** 已学/未学标签的墨色乘子与透明度 */
+  litLabelGain: number
+  unlitLabelGain: number
+  unlitLabelA: number
+  /** 已学核相对半径（衬在形状上，跟色相解耦） */
+  litCoreScale: number
 }
 
 const DARK: AxTone = {
@@ -50,7 +68,16 @@ const DARK: AxTone = {
   startBg: 'rgba(9, 14, 28, 0.92)',
   startLine: 'rgba(127, 214, 255, 0.62)',
   startText: '#a8ddff',
-  warnRgb: [255, 158, 107]
+  warnRgb: [255, 158, 107],
+  rimRgb: [238, 246, 255],
+  rimA: 0.82,
+  litGain: 1.24,
+  unlitGain: 0.9,
+  unlitDesat: 0.9,
+  litLabelGain: 1.16,
+  unlitLabelGain: 0.66,
+  unlitLabelA: 0.5,
+  litCoreScale: 1.32
 }
 
 const LIGHT: AxTone = {
@@ -66,7 +93,19 @@ const LIGHT: AxTone = {
   startBg: 'rgba(255, 255, 255, 0.96)',
   startLine: 'rgba(37, 99, 235, 0.55)',
   startText: '#1d4ed8',
-  warnRgb: [214, 96, 32]
+  warnRgb: [214, 96, 32],
+  rimRgb: [22, 30, 46],
+  rimA: 0.88,
+  litGain: 1.46,
+  // 浅底上「压暗」= 更醒目，所以未学不能靠压暗变淡：只去饱和、亮度维持，
+  // 真正把它变淡的是 globalAlpha。否则未学的灰点比已学的彩点还抢眼。
+  unlitGain: 1,
+  unlitDesat: 0.92,
+  litLabelGain: 0.5,
+  unlitLabelGain: 0.72,
+  // 0.46 时未学名字在 1× 下已经读不出来；未学的字还要用来找下一步，留到 0.55
+  unlitLabelA: 0.55,
+  litCoreScale: 1.32
 }
 
 export function axTone(dark: boolean): AxTone {
