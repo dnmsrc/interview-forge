@@ -8,7 +8,7 @@
     "summary": "要能讲 ReAct  Thought→Action→Observation 到现代 tool-use loop 的演化、循环的四种终止路径（任务完成/预算耗尽/护栏熔断/人工升级）、停滞检测（重复动作、震荡、noop 计数）、max turns 与 token/时间/成本三类预算的实现点、危险动作的确认门，以及为什么『给模型更多自由』需要更强护栏配对" },
 
   { "id": "ai.harness.agent-loop.context-budget", "title": "上下文预算：组装、截断策略与性能衰减", "level": 4, "domain": "ai", "stack": "harness", "topic": "agent-loop",
-    "prerequisites": ["ai.harness.agent-loop", "ai.context"],
+    "prerequisites": ["ai.harness.agent-loop"],
     "related": ["ai.rag.retrieval-pipeline.rerank-compress", "ai.memory.memory-skill.session-state"],
     "mustMaster": true, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 35,
     "summary": "要能算一笔上下文账（system+工具 schema+历史+检索块+输出预留各占多少）、讲 lost in the middle 位置效应与 context rot 长上下文退化、just-in-time 按需加载 vs 预载全量、子代理隔离脏上下文的动机、工具结果落盘只留引用、缓存命中友好的前缀稳定性设计，以及何时该用摘要/结构化笔记代替原始历史" },

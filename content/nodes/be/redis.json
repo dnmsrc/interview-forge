@@ -23,7 +23,7 @@
     "masteryThreshold": 2,
     "unlockOverrideAllowed": true,
     "estMinutes": 30,
-    "summary": "要能讲 String（SDS/int/embstr/raw）、Hash（ziplist/listpack 与 hashtable 编码转换）、List（quicklist）、Set（intset/hashtable）、ZSet（listpack/skiplist+dict）的底层与编码阈值，并对应缓存对象、计数器、消息队列、去重/共同关注、排行榜/延迟队列等选型，能说出为什么排行榜用 ZSet 而不是排序 List"
+    "summary": "要能讲 String 的对象编码（int/embstr/raw，底层是 SDS 而非 C 字符串）、Hash（ziplist/listpack 与 hashtable 编码转换）、List（quicklist）、Set（intset/hashtable）、ZSet（listpack/skiplist+dict）的底层与编码阈值，并对应缓存对象、计数器、消息队列、去重/共同关注、排行榜/延迟队列等选型，能说出为什么排行榜用 ZSet 而不是排序 List"
   },
   {
     "id": "be.redis.data.advanced-types",

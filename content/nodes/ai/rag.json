@@ -3,7 +3,7 @@
 
   { "id": "ai.rag.retrieval-pipeline.chunking-strategies", "title": "切块与嵌入：粒度、元数据与语义完整性", "level": 4, "domain": "ai", "stack": "rag", "topic": "retrieval-pipeline",
     "prerequisites": ["ai.rag.retrieval-pipeline", "ai.llm"],
-    "related": ["ai.rag.retrieval-pipeline.hybrid-retrieval", "ai.context"],
+    "related": ["ai.rag.retrieval-pipeline.hybrid-retrieval", "ai.harness.agent-loop.context-budget"],
     "mustMaster": true, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 35,
     "summary": "要能讲固定长度/重叠窗口的取舍、按结构切（标题/段落/代码函数）与语义切块的差异、parent-child（small-to-big）与 contextual retrieval 的思路、元数据过滤设计、嵌入模型选型维度（MTEB、维度、上下文长度、领域微调），以及切块粒度如何同时影响召回率与生成上下文质量" },
 

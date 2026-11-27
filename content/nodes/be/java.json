@@ -51,7 +51,7 @@
   { "id": "be.java.jvm.classloader", "title": "类加载机制与双亲委派模型", "level": 4, "domain": "be", "stack": "java", "topic": "jvm",
     "prerequisites": ["be.java.jvm.memory-gc"],
     "mustMaster": false, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 30,
-    "summary": "要能讲类加载的加载-验证-准备-解析-初始化五个阶段、类加载器层次（启动/扩展/应用）、双亲委派模型的过程与意义（避免重复加载、防止核心类被篡改）、什么场景需要打破双亲委派（SPI/Tomcat）" },
+    "summary": "要能讲类加载的加载-验证-准备-解析-初始化五个阶段、类加载器层次（JDK8 为启动/扩展/应用，JDK9+ 改为启动/平台/应用）、双亲委派模型的过程与意义（避免重复加载、防止核心类被篡改）、什么场景需要打破双亲委派（SPI/Tomcat）" },
   { "id": "be.java.jvm.tuning", "title": "GC 选型与线上调优：G1/ZGC、停顿目标与内存泄漏排查", "level": 4, "domain": "be", "stack": "java", "topic": "jvm",
     "prerequisites": ["be.java.jvm.memory-gc"],
     "related": ["eng.warstory.be.threadpool-sizing","be.java.jvm.classloader"],

@@ -23,7 +23,7 @@
     "masteryThreshold": 2,
     "unlockOverrideAllowed": true,
     "estMinutes": 35,
-    "summary": "要能讲 Node 事件循环的 timers/pending/poll/check/close 五个阶段、与浏览器事件循环的差异（无宏任务统一队列、分阶段）、process.nextTick 与 Promise 微任务在每阶段末的清空顺序、setTimeout(0) 与 setImmediate 在主模块和 I/O 回调里的执行先后、libuv 线程池处理文件/DNS 阻塞调用的边界"
+    "summary": "要能讲 Node 事件循环的 timers/pending callbacks/idle-prepare/poll/check/close 六个阶段、与浏览器事件循环的差异（无宏任务统一队列、分阶段）、process.nextTick 与 Promise 微任务在每阶段末的清空顺序、setTimeout(0) 与 setImmediate 在主模块和 I/O 回调里的执行先后、libuv 线程池处理文件/DNS 阻塞调用的边界"
   },
   {
     "id": "be.node.core.async-stream",

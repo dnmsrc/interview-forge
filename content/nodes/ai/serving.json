@@ -5,7 +5,7 @@
     "prerequisites": ["ai.serving.infer-serving", "ai.llm"],
     "related": ["ai.serving.infer-serving.quantize-accel", "ai.serving.infer-serving.cost-latency"],
     "mustMaster": true, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 35,
-    "summary": "要能讲自回归解码为什么每步只算一个 token 却要读写全部历史 K/V、KV Cache 显存公式（2×层数×KV头数×头维×精度×并发）、Prefill 算力受限与 Decode 带宽受限的两阶段画像、PagedAttention 块表如何解决碎片与预留浪费、continuous batching 为何比静态 batch 吞吐高一个量级、prefix caching 的命中条件与计费折扣、chunked prefill 缓解 decode 被饿死" },
+    "summary": "要能讲自回归解码为什么每步只算一个 token 却要读写全部历史 K/V、KV Cache 显存公式（2×层数×KV头数×头维×序列长度×并发×每元素字节；漏掉序列长度会把 32k 上下文的显存低估几个数量级）、Prefill 算力受限与 Decode 带宽受限的两阶段画像、PagedAttention 块表如何解决碎片与预留浪费、continuous batching 为何比静态 batch 吞吐高一个量级、prefix caching 的命中条件与计费折扣、chunked prefill 缓解 decode 被饿死" },
 
   { "id": "ai.serving.infer-serving.quantize-accel", "title": "量化、蒸馏与推测解码", "level": 4, "domain": "ai", "stack": "serving", "topic": "infer-serving",
     "prerequisites": ["ai.serving.infer-serving", "ai.train.finetune-vs-rag"],

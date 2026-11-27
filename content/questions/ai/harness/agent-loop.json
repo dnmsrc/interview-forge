@@ -548,7 +548,7 @@
       ],
       "related": [
         "ai.multi.agent-orchestration.shared-state",
-        "ai.reliability",
+        "ai.harness.agent-loop.compaction-recovery",
         "cs.design"
       ],
       "followUps": [

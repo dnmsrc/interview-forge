@@ -5,7 +5,7 @@
     "prerequisites": ["ai.train.finetune-vs-rag", "ai.llm"],
     "related": ["ai.train.finetune-vs-rag.finetune-decision", "ai.serving.infer-serving.quantize-accel"],
     "mustMaster": false, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 30,
-    "summary": "要能讲 LoRA 低秩增量 ΔW=BA 的假设来源、rank/alpha/target modules/dropout 各调什么、QLoRA 用 4bit NF4+paged optimizer 省显存的三件套、LoRA 合并与多适配器热切换、过拟合小数据的信号（loss 降但生成退化）、灾难性遗忘的观测方法与混入通用数据的对策" },
+    "summary": "要能讲 LoRA 低秩增量 ΔW=BA 的假设来源、rank/alpha/target modules/dropout 各调什么、QLoRA 的三件套（4bit NF4 量化 + double quantization 双重量化 + paged optimizer 分页优化器）省显存、LoRA 合并与多适配器热切换、过拟合小数据的信号（loss 降但生成退化）、灾难性遗忘的观测方法与混入通用数据的对策" },
 
   { "id": "ai.train.finetune-vs-rag.alignment-preference", "title": "偏好对齐：RLHF 与 DPO 的选型", "level": 4, "domain": "ai", "stack": "train", "topic": "finetune-vs-rag",
     "prerequisites": ["ai.train.finetune-vs-rag.lora-peft"],

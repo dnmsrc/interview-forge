@@ -26,28 +26,22 @@
   { "id": "be.micro", "title": "微服务与分布式", "level": 2, "domain": "be", "stack": "micro", "mustMaster": false, "estMinutes": 180, "summary": "注册发现、熔断限流、分布式事务、CAP" },
 
   { "id": "cs.os", "title": "操作系统", "level": 2, "domain": "cs", "stack": "os", "mustMaster": true, "estMinutes": 180, "summary": "进程线程、调度、内存、IO 模型" },
-  { "id": "cs.net", "title": "计算机网络", "level": 2, "domain": "cs", "stack": "net", "mustMaster": true, "estMinutes": 180, "summary": "TCP/IP、HTTP/1.2.3、TLS、DNS" },
+  { "id": "cs.net", "title": "计算机网络", "level": 2, "domain": "cs", "stack": "net", "mustMaster": true, "estMinutes": 180, "summary": "TCP/IP、HTTP/1.0-1.1-2-3、TLS、DNS" },
   { "id": "cs.algo", "title": "算法与数据结构", "level": 2, "domain": "cs", "stack": "algo", "mustMaster": true, "estMinutes": 300, "summary": "LeetCode 高频题型与复杂度分析" },
   { "id": "cs.design", "title": "系统设计与高并发", "level": 2, "domain": "cs", "stack": "design", "mustMaster": true, "estMinutes": 240, "summary": "容量估算、缓存、分库分表、削峰、一致性" },
   { "id": "cs.devops", "title": "容器化与 DevOps", "level": 2, "domain": "cs", "stack": "devops", "mustMaster": false, "estMinutes": 140, "summary": "Docker/K8s/CI-CD/Git 工作流/监控告警" },
   { "id": "cs.seceq", "title": "安全常识", "level": 2, "domain": "cs", "stack": "seceq", "mustMaster": false, "estMinutes": 90, "summary": "XSS/CSRF/SQL 注入、鉴权、加密实践" },
 
   { "id": "ai.llm", "title": "大模型原理", "level": 2, "domain": "ai", "stack": "llm", "mustMaster": true, "estMinutes": 240, "summary": "分词、注意力、采样、Prefill/Decode、KV Cache" },
-  { "id": "ai.context", "title": "上下文工程", "level": 2, "domain": "ai", "stack": "context", "mustMaster": true, "estMinutes": 180, "summary": "预算分配、截断、摘要失真、证据组织" },
+  
   { "id": "ai.harness", "title": "Harness 与执行循环", "level": 2, "domain": "ai", "stack": "harness", "mustMaster": true, "estMinutes": 200, "summary": "Agent 循环、结构化输出、持久执行、恢复" },
   { "id": "ai.tools", "title": "工具与 MCP", "level": 2, "domain": "ai", "stack": "tools", "mustMaster": true, "estMinutes": 180, "summary": "函数调用、工具合同、MCP 协议、工具路由" },
   { "id": "ai.rag", "title": "RAG 与检索", "level": 2, "domain": "ai", "stack": "rag", "mustMaster": true, "estMinutes": 200, "summary": "切块、嵌入、重排、Agentic RAG、引用核验" },
   { "id": "ai.memory", "title": "记忆与技能", "level": 2, "domain": "ai", "stack": "memory", "mustMaster": false, "estMinutes": 140, "summary": "短期长期记忆、压缩、技能库、状态版本" },
   { "id": "ai.multi", "title": "多智能体协作", "level": 2, "domain": "ai", "stack": "multi", "mustMaster": false, "estMinutes": 140, "summary": "分工、编排、共享状态、失败恢复边界" },
   { "id": "ai.eval", "title": "评测与反馈", "level": 2, "domain": "ai", "stack": "eval", "mustMaster": true, "estMinutes": 160, "summary": "指标定义、回归集、轨迹评估、线上反馈" },
-  { "id": "ai.reliability", "title": "可靠性与安全", "level": 2, "domain": "ai", "stack": "reliability", "mustMaster": true, "estMinutes": 160, "summary": "超时重试幂等、越权、注入、终态设计" },
   { "id": "ai.serving", "title": "推理与部署", "level": 2, "domain": "ai", "stack": "serving", "mustMaster": false, "estMinutes": 140, "summary": "vLLM、量化、并发调度、成本与延迟" },
   { "id": "ai.train", "title": "微调与训练", "level": 2, "domain": "ai", "stack": "train", "mustMaster": false, "estMinutes": 120, "summary": "SFT、LoRA、RLHF/DPO、数据构造" },
-  { "id": "ai.framework", "title": "应用框架与 Prompt", "level": 2, "domain": "ai", "stack": "framework", "mustMaster": false, "estMinutes": 140, "summary": "LangChain/LangGraph/CrewAI、Prompt 工程、向量库选型" },
 
-  { "id": "eng.incident", "title": "线上故障排查", "level": 2, "domain": "eng", "stack": "incident", "mustMaster": false, "estMinutes": 180, "summary": "定位思路、监控日志、雪崩与回滚" },
-  { "id": "eng.perf", "title": "性能调优实战", "level": 2, "domain": "eng", "stack": "perf", "mustMaster": false, "estMinutes": 160, "summary": "慢查询、火焰图、瓶颈定位、全链路优化" },
-  { "id": "eng.consist", "title": "一致性与幂等", "level": 2, "domain": "eng", "stack": "consist", "mustMaster": true, "estMinutes": 160, "summary": "重复提交、对账、去重、最终一致" },
-  { "id": "eng.release", "title": "发布与灰度", "level": 2, "domain": "eng", "stack": "release", "mustMaster": false, "estMinutes": 120, "summary": "灰度策略、配置开关、兼容与回滚" },
   { "id": "eng.data", "title": "数据治理与脏数据", "level": 2, "domain": "eng", "stack": "data", "mustMaster": false, "estMinutes": 120, "summary": "历史包袱、迁移、校验与修复策略" }
 ]

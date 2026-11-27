@@ -23,7 +23,7 @@
     "masteryThreshold": 2,
     "unlockOverrideAllowed": true,
     "estMinutes": 35,
-    "summary": "要能讲服务注册与发现的心跳/健康检查/服务列表推送、AP 型 Eureka 与 CP 型 Nacos(CAP 可切)/Consul(Zab+Raft) 的取舍、客户端负载均衡 Ribbon/LoadBalancer 与服务端负载均衡 Nginx 的区别、API 网关（Spring Cloud Gateway）做路由/鉴权/限流/灰度的统一入口职责，以及注册中心宕机时本地缓存为何能让调用短期不中断"
+    "summary": "要能讲服务注册与发现的心跳/健康检查/服务列表推送、AP 型 Eureka 与 CP 型 Nacos(CAP 可切)/Consul(Raft+Serf gossip) 的取舍、客户端负载均衡 Ribbon/LoadBalancer 与服务端负载均衡 Nginx 的区别、API 网关（Spring Cloud Gateway）做路由/鉴权/限流/灰度的统一入口职责，以及注册中心宕机时本地缓存为何能让调用短期不中断"
   },
   {
     "id": "be.micro.governance.resilience",

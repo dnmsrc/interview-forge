@@ -47,7 +47,7 @@
       ],
       "related": [
         "ai.rag.retrieval-pipeline.hybrid-retrieval",
-        "ai.context"
+        "ai.harness.agent-loop.context-budget"
       ],
       "followUps": [
         "结构感知切分具体怎么实现？Markdown 按标题切断了表格怎么办？",
@@ -292,7 +292,7 @@
       ],
       "related": [
         "ai.train.finetune-vs-rag.finetune-decision",
-        "ai.context"
+        "ai.harness.agent-loop.context-budget"
       ],
       "followUps": [
         "如果微调了，旧知识在权重里、新知识在检索里，模型什么时候信哪个？",
@@ -569,7 +569,7 @@
       ],
       "related": [
         "ai.rag.retrieval-pipeline.hybrid-retrieval",
-        "ai.context"
+        "ai.harness.agent-loop.context-budget"
       ],
       "followUps": [
         "长上下文嵌入模型普及后，切块会消失吗？",
@@ -880,7 +880,7 @@
       "related": [
         "ai.eval.evaluation-qa.metrics-dataset",
         "ai.serving.infer-serving.cost-latency",
-        "ai.context"
+        "ai.harness.agent-loop.context-budget"
       ],
       "followUps": [
         "这套架构哪个环节最先坏？坏了你怎么第一时间知道？",

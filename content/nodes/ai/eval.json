@@ -15,7 +15,7 @@
 
   { "id": "ai.eval.evaluation-qa.online-regression", "title": "在线指标、A/B 与上线回归门禁", "level": 4, "domain": "ai", "stack": "eval", "topic": "evaluation-qa",
     "prerequisites": ["ai.eval.evaluation-qa.metrics-dataset", "ai.eval.evaluation-qa.llm-as-judge"],
-    "related": ["ai.serving.infer-serving.cost-latency", "eng.release"],
+    "related": ["ai.serving.infer-serving.cost-latency", "cs.devops.iac.release-strategy"],
     "mustMaster": false, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 30,
     "summary": "要能讲在线指标三层结构（质量代理：赞踩/改写率/放弃率；任务级：完成率/转人工率；经济级：单次任务成本与延迟 p95）、离线涨在线不涨的常见原因、金丝雀与影子流量、prompt/模型版本变更的回归门禁设计、反馈数据回流评估集的闭环与采样偏差" },
 
@@ -25,17 +25,17 @@
     "prerequisites": ["ai.multi.agent-orchestration", "ai.harness.agent-loop.loop-dynamics"],
     "related": ["ai.multi.agent-orchestration.shared-state", "ai.harness.agent-loop.context-budget"],
     "mustMaster": false, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 30,
-    "summary": "要能讲什么信号提示该拆多体（上下文互相污染、可并行子任务、权限隔离需求）、supervisor/pipeline/swarm 三种拓扑的误差放大路径、token 成本倍增实测（Anthropic 报告多体约为单体的 15×）、延迟敏感任务为何慎拆、以及『先加强单 Agent+好工具』的决策顺序" },
+    "summary": "要能讲什么信号提示该拆多体（上下文互相污染、可并行子任务、权限隔离需求）、supervisor/pipeline/swarm 三种拓扑的误差放大路径、token 成本倍增实测（Anthropic 报告：多体约消耗普通 chat 的 15×、单体约 4×，所以多体对单体约 4 倍而非 15 倍）、延迟敏感任务为何慎拆、以及『先加强单 Agent+好工具』的决策顺序" },
 
   { "id": "ai.multi.agent-orchestration.framework-mechanics", "title": "LangGraph / AutoGen 类框架：状态图、事件与中断", "level": 4, "domain": "ai", "stack": "eval", "topic": "agent-orchestration",
     "prerequisites": ["ai.multi.agent-orchestration.topology-selection", "ai.tools.tool-calling.function-calling"],
-    "related": ["ai.harness.agent-loop.compaction-recovery", "ai.framework"],
+    "related": ["ai.harness.agent-loop.compaction-recovery", "ai.prompt.core.patterns"],
     "mustMaster": false, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 35,
     "summary": "要能讲 LangGraph 把 Agent 建模为共享 state 上的图（node/edge/conditional edge、super-step、reducer 合并策略、checkpointer 持久化、interrupt 人审）与 AutoGen 对话驱动 group chat 的差异、handoff 模式（OpenAI Agents SDK/Swarm）、何时裸 API 循环更优、框架抽象泄漏的典型现场（重试语义、状态膨胀、调试黑盒）" },
 
   { "id": "ai.multi.agent-orchestration.shared-state", "title": "共享状态、通信契约与失败恢复边界", "level": 4, "domain": "ai", "stack": "eval", "topic": "agent-orchestration",
     "prerequisites": ["ai.multi.agent-orchestration.framework-mechanics", "ai.memory.memory-skill.session-state"],
-    "related": ["ai.harness.agent-loop.compaction-recovery", "ai.reliability"],
+    "related": ["ai.harness.agent-loop.compaction-recovery", "be.mq.reliability.idempotent"],
     "mustMaster": false, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 30,
     "summary": "要能讲共享 state 的并发写冲突与 reducer 设计、消息总线 vs 黑板两种通信范式的取舍、子 Agent 返回结果的契约化（结构化摘要而非原始 transcript）、部分失败的补偿与回滚边界、取消传播与孤儿任务清理、跨 Agent 的幂等键设计" }
 ]

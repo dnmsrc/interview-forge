@@ -125,7 +125,7 @@
     "gapCheck": ["易漏点：注入要带『这是记忆不是事实』的措辞框架——防模型把过时偏好当圣旨执行", "常见误区：忘记多语言/多设备一致性（同一用户两设备的记忆写入竞态）", "加分弹药：引用 LoCoMo/LongMemEval 作为长程记忆评估基准名、Mem0 论文的 ADD/UPDATE 裁决设计", "节奏：五面各 70 秒，风险段最后 90 秒必须保住——那是考官的埋点"],
     "knowledgeLinks": {
       "prereq": ["ai.memory.memory-skill.long-term-memory", "ai.rag.retrieval-pipeline.hybrid-retrieval"],
-      "related": ["ai.eval.evaluation-qa.online-regression", "ai.reliability", "cs.design"],
+      "related": ["ai.eval.evaluation-qa.online-regression", "ai.memory.memory-skill.long-term-memory", "cs.design"],
       "followUps": ["记忆和 RAG 语料冲突时（用户说法 vs 官方文档）听谁的？", "百万 DAU 的抽取成本怎么压到可接受？（小模型初筛+分级触发）", "如果记忆要跨产品共享（App+语音助手），架构上要改哪里？"]
     },
     "resources": [{ "title": "综合参考", "digest": "可引锚点：Mem0 官方 blog《Memory in AI: solutions…》与 mem0.ai/research（抽取-裁决管线与 LoCoMo 上的对比数字）、Letta memory-agent blog（架构谱系）、LongMemEval 论文（arXiv:2410.10813）作评估基准。" }],

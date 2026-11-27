@@ -127,3 +127,34 @@
 
 ## 总量测算
 新栈 19 个 ≈ 230 个新 L4 考点、约 720 题容量；按每点 3 题、核心 5 题落地约 600+ 新题；叠加现有考点补厚约 300 题，最终活跃题目标 850~950 道，5 大板块题量分布从「fe 独大」转为「fe/be/cs/ai/eng 相对均衡」。
+
+---
+
+## 2026-11-27 骨架合并处置（9 条空壳 L2 清理）
+
+### 背景
+
+`content/nodes/_skeleton.json` 里有 9 个 L2 只有骨架、没有任何 L3 章。逐条核对后发现：它们不是「缺内容」，而是**内容早已写在别的枝下、骨架没同步**。判断依据是全库关键词命中——灰度 19 个文件、幂等 37 个、火焰图 6 个、数据迁移 7 个、看门狗与 fencing 在 warstory 里已有完整战例。
+
+结论：7 条并入现有考点后删除（不新建，避免制造重复），2 条确为真空保留待补。
+
+### 处置明细
+
+| 已删除 L2 | 原计划 L3 | 实际宿主 | 独有但未覆盖的部分 |
+|---|---|---|---|
+| `ai.context` 上下文工程 | budget / organize | `ai.harness.agent-loop.context-budget`、`ai.rag.retrieval-pipeline.rerank-compress` | 无（预算、截断、摘要失真、证据组织四点均已被覆盖） |
+| `ai.framework` 应用框架与 Prompt | libs / prompt | `ai.multi.agent-orchestration.framework-mechanics`、`ai.prompt.core.patterns` | 向量库选型（pgvector/Milvus/FAISS）→ 建议挂到 `ai.rag` 之下 |
+| `ai.reliability` 可靠性与安全 | robust / security | `ai.prompt.core.injection`（注入/越权）、`be.micro.governance.resilience`（重试熔断降级） | 终态设计（terminal state）与护栏语义 → 建议挂到 `ai.harness.agent-loop.loop-dynamics` |
+| `eng.incident` 线上故障排查 | method / case | `eng.warstory.be.oom-cpu`、`pool-exhaust`、`slow-sql`、`mq-backlog` | 排查方法论（5why/鱼骨/故障分级/复盘）→ 建议作为 `eng.warstory` 下的 L4 |
+| `eng.perf` 性能调优实战 | 计划文件未单列此枝 | `eng.warstory.be.slow-sql`、`fe.perf.metrics.profiling`（火焰图/Long Task）、`cs.design.limit.ha`（故障演练） | 无 |
+| `eng.consist` 一致性与幂等 | idem / data | `be.mq.reliability.idempotent`、`be.micro.distributed-tx`（CAP/2PC/TCC/Saga）、`cs.design.cases.seckill`（对账） | 对账机制与差异修复 → 建议挂到 `cs.design` 或 `eng.warstory.data` |
+| `eng.release` 发布与灰度 | strategy / compat | `cs.devops.iac.release-strategy`（蓝绿/金丝雀/灰度、特性开关、混沌工程） | 接口向后兼容与数据库零停机变更 → 建议挂到 `cs.devops` 或 `be.mysql` |
+
+### 保留待建（确为真空，属第二批）
+
+- **`ai.llm` 大模型原理**：分词（BPE/WordPiece/SentencePiece）、注意力（MHA/MQA/GQA、FlashAttention、位置编码）、采样（temperature/top-k/top-p/beam、重复惩罚）三块全库 0 命中。KV Cache 与 Prefill/Decode 已在 `ai.serving.infer-serving.kv-cache-batching`，**不得重复计入**。
+- **`eng.data` 数据治理与脏数据**：脏数据校验与修复、历史包袱迁移（双写/影子表/灰度切流）为真空。迁移只在 `cs.design.sharding.strategy`（扩容迁移）与 `be.python.web.orm`（Django migration）提过，非治理视角。
+
+### 引用修复
+
+删除后修正 19 处引用（6 处 nodes 的 prerequisites/related + 13 处 questions 的 knowledgeLinks），全部指向语义最相关的宿主考点；校验结果：残留引用 0、审计孤儿 0。`data/backups/`、`snapshots/` 为历史备份，不改。

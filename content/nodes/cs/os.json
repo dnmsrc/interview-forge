@@ -78,7 +78,7 @@
   { "id": "cs.os.io.epoll", "title": "epoll 的 LT/ET 触发与高效原理", "level": 4, "domain": "cs", "stack": "os", "topic": "io",
     "prerequisites": ["cs.os.io.models"],
     "mustMaster": true, "masteryThreshold": 2, "unlockOverrideAllowed": true, "estMinutes": 30,
-    "summary": "要能讲清 epoll_create/epoll_ctl/epoll_wait 三个接口与红黑树+就绪队列的内核结构；LT 水平触发（fd 可读就一直通知）与 ET 边缘触发（状态变化才通知、必须配非阻塞 fd 一次读干净）的编程差异；epoll 相比 select 高效的三个原因（无 fd 上限线性扫描、mmap/回调加入就绪链表、不重复传 fd 集合），以及 Reactor 模式与惊群现象" },
+    "summary": "要能讲清 epoll_create/epoll_ctl/epoll_wait 三个接口与红黑树+就绪队列的内核结构；LT 水平触发（fd 可读就一直通知）与 ET 边缘触发（状态变化才通知、必须配非阻塞 fd 一次读干净）的编程差异；epoll 相比 select 高效的三个原因（无 fd 上限线性扫描、回调把就绪 fd 挂进内核就绪链表、epoll_wait 只把就绪事件 copy_to_user 回用户态（不是每次重传整个 fd 集合）、不重复传 fd 集合），以及 Reactor 模式与惊群现象" },
 
   { "id": "cs.os.io.zero-copy", "title": "零拷贝 sendfile/mmap、传统拷贝对比与 DMA", "level": 4, "domain": "cs", "stack": "os", "topic": "io",
     "prerequisites": ["cs.os.io.models"],

@@ -269,7 +269,7 @@
       ],
       "related": [
         "ai.tools.tool-calling.function-calling",
-        "ai.reliability"
+        "ai.prompt.core.injection"
       ],
       "followUps": [
         "为什么要 initialize/capabilities 协商而不是直接调工具？",
@@ -550,7 +550,7 @@
         "ai.tools.tool-calling.function-calling"
       ],
       "related": [
-        "ai.reliability",
+        "ai.tools.tool-calling.tool-design-routing",
         "ai.harness.agent-loop.loop-dynamics"
       ],
       "followUps": [
@@ -621,7 +621,7 @@
       ],
       "related": [
         "ai.harness.agent-loop.loop-dynamics",
-        "ai.reliability"
+        "ai.tools.tool-calling.tool-design-routing"
       ],
       "followUps": [
         "指纹检测的窗口 N 定多少？误伤正常重试怎么办？",
@@ -696,7 +696,7 @@
       ],
       "related": [
         "ai.tools.tool-calling.tool-design-routing",
-        "ai.reliability",
+        "ai.prompt.core.injection",
         "ai.multi.agent-orchestration.shared-state"
       ],
       "followUps": [
