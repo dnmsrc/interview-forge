@@ -46,7 +46,7 @@ export interface VueKnowledge {
 
 const LINE_RE = /^(.+?)(?:\s+@(\d))?(?:\s*\|(.*))?$/
 
-export function parseKnowledge(src: string): VueKnowledge {
+export function parseKnowledge(src: string, idPrefix = 'k'): VueKnowledge {
   const nodes: KNode[] = []
   const edges: KEdge[] = []
   const byName = new Map<string, KNode>()
@@ -99,7 +99,7 @@ export function parseKnowledge(src: string): VueKnowledge {
     if (parent && parent.depth !== depth - 1) throw new Error(`层级跳空: ${line.trim()}`)
 
     const node: KNode = {
-      id: `k${seq++}`,
+      id: `${idPrefix}${seq++}`,
       name,
       parentId: parent ? parent.id : null,
       depth,

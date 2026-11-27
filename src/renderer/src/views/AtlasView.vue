@@ -16,7 +16,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { parseKnowledge, type KEdge, type KNode } from '../atlas/vueMap'
-import { FE_MAP_SRC } from '../atlas/feMap.data'
+import { buildStarMap } from '../atlas/starMap'
 import { layoutTree, type Placed, type Vec3 } from '../atlas/layout'
 import { BANK_NODE_TO_TREE, BANK_TOPIC_TO_BRANCH, TREE_TO_BANK_NODE_STRICT } from '../atlas/nodeMap'
 import { buildStages } from '../atlas/learnPath'
@@ -32,8 +32,32 @@ import type { GraphNode } from '@shared/types'
 
 /* ---------------------------------- 数据 ---------------------------------- */
 
-const MAP = parseKnowledge(FE_MAP_SRC)
-const POS = layoutTree(MAP.nodes)
+/**
+ * 星海 = 多片星云（前端 + 后端 + 公共基础 + AI Agent + 工程难题）。
+ * 每域各自 parse + layout，再整体平移；见 atlas/starMap.ts。
+ */
+const STAR = buildStarMap()
+const MAP = STAR
+const POS = STAR.pos
+const DOMAINS = STAR.domains
+const DOMAIN_OF = STAR.domainOf
+
+/** 每个域的标识色：标签条上的圆点与「当前所在星云」的高亮都用它 */
+const DOMAIN_RGB: [number, number, number][] = [
+  [110, 168, 255], // 前端
+  [255, 159, 90],  // 后端
+  [79, 214, 196],  // 公共基础
+  [169, 140, 255], // AI Agent
+  [255, 209, 102]  // 工程难题
+]
+const domainRgb = (key: string): [number, number, number] => {
+  const d = DOMAINS.find((x) => x.key === key)
+  return DOMAIN_RGB[d ? d.tone : 0] ?? DOMAIN_RGB[0]
+}
+
+/** 当前所在的星云：标签条据此高亮，点节点或飞域时都会更新 */
+const activeDomain = ref('fe')
+const activeDomainMeta = computed(() => DOMAINS.find((x) => x.key === activeDomain.value) ?? DOMAINS[0])
 const BY_ID = new Map(MAP.nodes.map((n) => [n.id, n]))
 const PARENT = new Map<string, KNode>()
 for (const n of MAP.nodes) {
@@ -53,7 +77,7 @@ const ROOT_RGB: [number, number, number] = [232, 238, 249]
 const TAU = Math.PI * 2
 const FOCAL = 1050
 const DIST_MIN = 200
-const DIST_MAX = 14000
+const DIST_MAX = 26000
 const PITCH_LIMIT = 1.552
 
 /** 左键轨道灵敏度（弧度/像素）。0.006 在高精度鼠标上跟不住手，略降一档更稳 */
@@ -67,13 +91,13 @@ const V_MAX = 0.035
 
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v))
 
-/** 整棵树的世界半径：初始相机要能一次装下，不能一进来就只看得到一角 */
-const TREE_RADIUS = (() => {
-  // 取 80 分位而不是最大值：少数离群节点会把半径拉大，导致整棵树缩成一小团
+/** 整片星海的世界半径：初始相机要能一次装下，不能一进来就只看得到一角 */
+const STAR_RADIUS = (() => {
+  // 取 92 分位而不是最大值：少数离群节点会把半径拉大，导致整片星系缩成一个小点
   const ds: number[] = []
   for (const p of POS.values()) ds.push(Math.hypot(p.pos.x, p.pos.y, p.pos.z))
   ds.sort((a, b) => a - b)
-  return ds[Math.floor(ds.length * 0.8)] || 1
+  return ds[Math.floor(ds.length * 0.92)] || 1
 })()
 
 const cam = { yaw: 0.62, pitch: -0.34, dist: 2600, panX: 0, panY: 28 }
@@ -177,7 +201,12 @@ function idHash(s: string): number {
  * 阶段按「先跑出页面 → 懂响应式 → 路由 → 工程化 → 源码」排，阶段内父在子前、兄弟由易到难。
  * 它不是点亮规则（点亮仍由题库或手动标记决定），只是推荐顺序 + 一个明确的入口。
  */
-const STAGES = buildStages(MAP.nodes)
+const STAGES = buildStages(
+  // 学习路线是给前端那条线写的（阶段名、主干名都写死在前端树上）。
+  // 把其它域一起喂进去，1200 多个后端/基础节点会全部掉进「进阶补全」，
+  // 阶段进度被稀释成「永远学不完」，而它们本来也不该按前端的顺序学。
+  MAP.nodes.filter((n) => DOMAIN_OF.get(n.id) === 'fe')
+)
 const STAGE_KEY = 'atlas.skippedStages.v2'
 const skippedStages = ref<Set<string>>(new Set())
 try {
@@ -271,6 +300,30 @@ const selectedPath = computed(() => {
   }
   return out
 })
+/** 同名知识点还出现在哪些别的星云（缓存三连、算法、CORS 预检都属于这种） */
+const selectedAlsoIn = computed(() => {
+  const n = selected.value
+  if (!n) return []
+  const own = DOMAIN_OF.get(n.id)
+  return (STAR.dupNames.get(n.name) ?? [])
+    .filter((k) => k !== own)
+    .map((k) => DOMAINS.find((d) => d.key === k))
+    .filter((d): d is (typeof DOMAINS)[number] => !!d)
+})
+/** 同一主题在别的星云也有（缓存三连、CORS、分布式锁、消息积压、算法） */
+const selectedCrossTopics = computed(() => {
+  const n = selected.value
+  if (!n) return []
+  return (STAR.crossTopic.get(n.id) ?? []).map((t) => ({
+    label: t.label,
+    domains: t.domains
+      .map((k) => DOMAINS.find((d) => d.key === k))
+      .filter((d): d is (typeof DOMAINS)[number] => !!d)
+  }))
+})
+const selectedDomain = computed(() =>
+  DOMAINS.find((d) => d.key === (selectedId.value ? DOMAIN_OF.get(selectedId.value) : '')) ?? null
+)
 const selectedKids = computed(() => {
   const id = selectedId.value
   return id ? MAP.nodes.filter((n) => n.parentId === id).length : 0
@@ -337,6 +390,13 @@ function soloVisibleSet(): Set<string> {
  */
 const learnVisible = computed<Set<string> | null>(() => {
   if (mode.value !== 'learn') return null
+  // 切到别的星云时只画那一片：阶段式揭幕是前端路线的机制，
+  // 而且两块星云同时亮着会让人分不清「我现在在学哪条线」
+  if (activeDomain.value !== 'fe') {
+    const only = new Set<string>()
+    for (const n of MAP.nodes) if (DOMAIN_OF.get(n.id) === activeDomain.value) only.add(n.id)
+    return only
+  }
   if (solo.value) return soloVisibleSet()
   const keep = new Set<string>()
   for (const id of litIds.value) {
@@ -489,6 +549,15 @@ const docMarkdown = computed(() => {
       `## 这一枝有什么\n\n下面有 ${kids.length} 条分支，共 ${selected.value.size} 个节点。` +
         `想读哪一条，点卡片里的下级名字可以直接跳过去。`
     )
+  }
+  // 后端/公共基础/AI/工程那四片没有 FE_NOTES（那份笔记是给前端写的），
+  // 叶子节点又是从父考点的 summary 里拆出来的、自身没有描述。
+  // 不加这条，点开「拒绝策略」会得到一块空白面板——比内容少更糟糕。
+  // 兜底用最近的祖先原文，不编内容：它就是这个叶子所属考点的说明。
+  if (!parts.length) {
+    let p = selected.value.parentId ? PARENT.get(selected.value.id) ?? null : null
+    while (p && !p.desc) p = p.parentId ? PARENT.get(p.id) ?? null : null
+    if (p?.desc) parts.push(`**属于「${p.name}」**\n\n${p.desc}`)
   }
   return parts.join('\n\n')
 })
@@ -658,7 +727,9 @@ async function loadLit() {
  * 用 sessionStorage 而不是路由 query：相机有 5 个浮点数，塞进 URL 又长又脏，
  * 而这里只需要活过「练习页 → 星海」这一次跳转。
  */
-const VIEW_KEY = 'atlas:view'
+// v2：星海从「一棵树」变成「多片星云」，世界坐标整体重排过。
+// 沿用旧 key 会把升级前存的相机套到新布局上，表现为「一进来就卡在空白处」。
+const VIEW_KEY = 'atlas:view.v2'
 
 function snapshotView(): void {
   // 先把画面停稳再存。右键甩出去之后惯性还会带着转几帧，
@@ -689,9 +760,19 @@ function practiceNode() {
   router.push({ name: 'practice', query: { node: t.bankId, from: 'atlas' } })
 }
 
-/** 八条主枝的名字，顺序与 BRANCH_RGB 一一对应 */
-const BRANCH_NAMES = MAP.nodes.filter((n) => n.depth === 1).map((n) => n.name)
-const branchName = (i: number) => BRANCH_NAMES[i] ?? ''
+/**
+ * 每个域的顶层主枝名字，顺序与 BRANCH_RGB 一一对应。
+ * 多域之后不能再给一张全局图例：五个域的顶层枝拼在一起有三十多个名字，
+ * 图例本身会变成一面墙，而且点和颜色的对应关系还是错的（branch 是按域从 0 数的）。
+ */
+const BRANCH_NAMES_BY_DOMAIN = new Map<string, string[]>()
+for (const d of DOMAINS) {
+  BRANCH_NAMES_BY_DOMAIN.set(
+    d.key,
+    MAP.nodes.filter((n) => n.depth === 1 && DOMAIN_OF.get(n.id) === d.key).map((n) => n.name)
+  )
+}
+const branchNames = computed(() => BRANCH_NAMES_BY_DOMAIN.get(activeDomain.value) ?? [])
 
 /** 把一个点拉到画面中心并凑近；双击和详情卡里的下级都走这里 */
 function focusNode(id: string) {
@@ -726,6 +807,26 @@ function focusNode(id: string) {
   goal.panY = 0
   goal.dist = clamp(dist, DIST_MIN, DIST_MAX)
   selectedId.value = id
+  const dk = DOMAIN_OF.get(id)
+  if (dk) activeDomain.value = dk
+}
+
+/**
+ * 飞到一个域的星云：轴心搬到星云中心，取景距离按这片星云的包围半径算。
+ * 用包围半径而不是固定距离，是因为「公共基础」那片比「工程难题」大十几倍，
+ * 写死距离的后果是小的那几片缩成一点、大的那片只能看见局部。
+ */
+function focusDomain(key: string): void {
+  const d = DOMAINS.find((x) => x.key === key)
+  if (!d) return
+  setPivot(d.center, { name: d.label, compensate: false })
+  goal.panX = 0
+  goal.panY = 0
+  const half = Math.max(180, Math.min(cssW, cssH) * 0.52)
+  goal.dist = clamp((d.radius * FOCAL) / half * 1.12, DIST_MIN, DIST_MAX)
+  // 不选中任何节点：用户要的是「看这片星云」，不是「打开某个知识点」
+  selectedId.value = null
+  activeDomain.value = key
 }
 
 /**
@@ -1023,7 +1124,18 @@ function render() {
     if (vis <= 0.01) continue
     // 学习模式里没点亮的就是「下一步能学的」前沿，压暗，跟已点亮的一眼分开；
     // 当前阶段内的点再亮一档，让「这段该学什么」在画面里也有层次，而不只是靠左侧说明
-    const dim = visSet ? (lit ? 1 : stageIds.value.has(node.id) ? 0.58 : 0.14) : 1
+    // 别的星云没有「阶段前沿」这回事（阶段是前端路线的），把那套 0.14 压暗
+    // 套到后端头上，整片枝叶会暗到只剩骨架、看着像没数据。查阅区按 0.86 显示。
+    const browse = activeDomain.value !== 'fe'
+    const dim = visSet
+      ? lit
+        ? 1
+        : browse
+          ? 0.86
+          : stageIds.value.has(node.id)
+            ? 0.58
+            : 0.14
+      : 1
     // 记忆属于「练过」：只要有 FSRS 数据就呼吸，不要求已点亮。
     // 否则最该提醒的那批（练过、到期、还没达标）恰好被滤掉，等于只给记性好的做动画。
     const mem = memByNode.value.get(node.name) ?? (lit ? MANUAL_MEM : null)
@@ -1528,8 +1640,35 @@ function onDblClick(e: MouseEvent) {
 
 /** 让整棵树落在画面里：半径 × FOCAL / 半个短边，再留一点边距 */
 function fitDist(): number {
-  const half = Math.min(cssW, cssH) * 0.34
-  return Math.max(1400, Math.min(DIST_MAX, (TREE_RADIUS * FOCAL) / Math.max(160, half)))
+  const half = Math.min(cssW, cssH) * 0.4
+  return Math.max(1400, Math.min(DIST_MAX, (STAR_RADIUS * FOCAL) / Math.max(160, half)))
+}
+
+/**
+ * 把整片星海的屏幕包围盒补到画面正中。
+ * 多片星云不是绕着原点半对称铺开的（后端在上、公共基础在左、AI 与工程在右下），
+ * 光靠 panY=28 这类常数补偿，换个窗口尺寸就又偏了。
+ * 直接用 goal 的 yaw/pitch/dist 做一次静态投影求包围盒，反推 pan。
+ */
+function centerOnStar(): void {
+  const cy = Math.cos(goal.yaw), sy = Math.sin(goal.yaw)
+  const cp = Math.cos(goal.pitch), sp = Math.sin(goal.pitch)
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+  for (const pl of POS.values()) {
+    const x = pl.pos.x, y = pl.pos.y, z = pl.pos.z
+    const x1 = x * cy - z * sy
+    const z1 = x * sy + z * cy
+    const y1 = y * cp - z1 * sp
+    const z2 = y * sp + z1 * cp
+    const depth = goal.dist + z2
+    if (depth < 14) continue
+    const f = FOCAL / depth
+    minX = Math.min(minX, x1 * f); maxX = Math.max(maxX, x1 * f)
+    minY = Math.min(minY, y1 * f); maxY = Math.max(maxY, y1 * f)
+  }
+  if (!Number.isFinite(minX)) return
+  goal.panX = -(minX + maxX) / 2
+  goal.panY = -(minY + maxY) / 2
 }
 
 function reset() {
@@ -1537,7 +1676,8 @@ function reset() {
   goal.pitch = -0.34
   goal.dist = fitDist()
   goal.panX = 0
-  goal.panY = 28
+  goal.panY = 0
+  centerOnStar()
   // 轴心也回树心：复位就是「从零看整棵树」，留着上次的圆心会让下一次拖动莫名其妙
   pivot = { x: 0, y: 0, z: 0 }
   pivotName = ''
@@ -1546,6 +1686,8 @@ function reset() {
   vPitch = 0
   selectedId.value = null
   hoverId.value = null
+  // 复位 = 回到前端那片星云：其它域的偏移还在，轴心留在后端会显得「复位没复位」
+  activeDomain.value = 'fe'
 }
 
 type CamSnap = { yaw: number; pitch: number; dist: number; panX: number; panY: number }
@@ -1616,6 +1758,10 @@ onMounted(() => {
     const d = fitDist()
     cam.dist = d
     goal.dist = d
+    // 只给距离不居中，第一屏会整片压在右下角——五片星云不是绕原点半对称铺开的
+    centerOnStar()
+    cam.panX = goal.panX
+    cam.panY = goal.panY
   }
   // 若刚从练习页返回，用回来前那一帧覆盖掉「装下整棵树」的默认取景
   restoreView()
@@ -1687,6 +1833,22 @@ onBeforeUnmount(() => {
       <div v-if="pivotTip" class="ax-pivot">{{ pivotTip }}</div>
 
       <div v-if="mode === 'learn'" class="ax-guide">
+        <!-- 切到别的星云时不能还挂着前端的阶段卡：用户在看后端，却被告诉
+             「第 1 阶段·先让页面上有东西」，那是在讲另一条线的事 -->
+        <template v-if="activeDomain !== 'fe'">
+          <div class="ax-gd-head">
+            <b>{{ activeDomainMeta.label }} · 星云</b>
+            <span class="ax-gd-count">{{ activeDomainMeta.count }} 点</span>
+          </div>
+          <div class="ax-gd-hint">{{ activeDomainMeta.desc }}</div>
+          <div class="ax-gd-foot">
+            学习路线目前只排到前端那条线；这片星云按主题并列，点节点读讲解、点「下级」往下走。
+          </div>
+          <div class="ax-gd-row">
+            <button class="ax-gd-go" @click="focusDomain('fe')">回到前端星云</button>
+          </div>
+        </template>
+        <template v-else>
         <div class="ax-gd-head">
           <b>第 {{ stageNo }} 阶段 · {{ currentStage.name }}</b>
           <span class="ax-gd-count">{{ stageDone }} / {{ stageTotal }}</span>
@@ -1705,6 +1867,7 @@ onBeforeUnmount(() => {
           已有 {{ memDue.length }} 个学过的点在衰退 · 点这里看最该复习的
         </div>
         <div class="ax-gd-foot">点亮靠做题判对，题库没覆盖的可以手动「标记已学」；这里只是建议顺序。</div>
+        </template>
       </div>
 
       <div class="ax-tools">
@@ -1731,9 +1894,23 @@ onBeforeUnmount(() => {
         <span v-else class="ax-scale">{{ MAP.nodes.length }} 节点 · {{ MAP.edges.length }} 关系</span>
       </div>
 
-      <div class="ax-legend">
-        <span v-for="(rgbArr, i) in BRANCH_RGB" :key="i" class="ax-br">
-          <i :style="{ background: `rgb(${rgbArr.join(',')})` }" />{{ branchName(i) }}
+      <div class="ax-domains">
+        <button
+          v-for="d in DOMAINS"
+          :key="d.key"
+          class="ax-dom"
+          :class="{ on: activeDomain === d.key }"
+          :title="`${d.desc}（${d.count} 个知识点）`"
+          @click="focusDomain(d.key)"
+        >
+          <i :style="{ background: `rgb(${domainRgb(d.key).join(',')})` }" />{{ d.label
+          }}<em>{{ d.count }}</em>
+        </button>
+      </div>
+
+      <div v-if="mode !== 'learn'" class="ax-legend">
+        <span v-for="(nm, i) in branchNames" :key="i" class="ax-br">
+          <i :style="{ background: `rgb(${BRANCH_RGB[i % BRANCH_RGB.length].join(',')})` }" />{{ nm }}
         </span>
       </div>
 
@@ -1743,6 +1920,11 @@ onBeforeUnmount(() => {
           <span class="ax-cd-diff" :title="`难度 ${selected.diff}/5`">
             <i v-for="d in 5" :key="d" :class="{ lit: d <= selected.diff }" />
           </span>
+        </div>
+        <div v-if="selectedDomain" class="ax-cd-domain">
+          <i :style="{ background: `rgb(${domainRgb(selectedDomain.key).join(',')})` }" />{{
+            selectedDomain.label
+          }}<span>·</span>{{ selectedDomain.count }} 个知识点
         </div>
         <div class="ax-cd-path">{{ selectedPath.join(' / ') }}</div>
         <div class="ax-cd-lit">
@@ -1757,6 +1939,17 @@ onBeforeUnmount(() => {
           <i class="ax-mem-bar"><b :class="selectedMem.bucket" :style="{ width: Math.round(selectedMem.retention * 100) + '%' }" /></i>
           <span class="ax-mem-txt">{{ selectedMem.label }}</span>
           <span class="ax-mem-due">{{ dueText(selectedMem.dueIn) }}</span>
+        </div>
+        <div v-if="selectedAlsoIn.length" class="ax-cd-dup">
+          同名也在
+          <a v-for="d in selectedAlsoIn" :key="d.key" @click="focusDomain(d.key)">{{ d.label }}</a>
+        </div>
+        <div v-for="t in selectedCrossTopics" :key="t.label" class="ax-cd-dup ax-cd-dup-topic">
+          {{ t.label }} 也在
+          <a v-for="d in t.domains" :key="d.key" @click="focusDomain(d.key)">{{ d.label }}</a>
+        </div>
+        <div v-if="!selectedKids && selected.depth <= 1" class="ax-cd-hollow">
+          这一主题的细分还没接入题库（点开只有概括）
         </div>
         <div class="ax-cd-meta">
           <span>{{ selectedKids }} 个下级</span>
@@ -2013,12 +2206,48 @@ onBeforeUnmount(() => {
 .ax-cd-practice:hover { background: color-mix(in oklab, var(--accent) 84%, #fff) }
 
 .ax-legend {
-  position: absolute; left: 14px; top: 12px; max-width: 40%;
+  position: absolute; left: 14px; top: 46px; max-width: 42%;
   display: flex; flex-wrap: wrap; gap: 4px 10px;
   font-size: 10.5px; color: var(--text-faint); pointer-events: none;
 }
+@media (max-width: 1180px) {
+  /* 窄窗口里域标签会折成两行（一行放不下五个），下方的图例与阶段卡要跟着让位，
+     否则标签条的折行正好压在卡片的标题上 */
+  .ax-legend { top: 64px }
+  .ax-guide { top: 64px }
+}
+@media (max-width: 900px) {
+  /* 再窄下去标签条会换更多行，图例已经没有地方站，优先保住标签条（它才是导航） */
+  .ax-legend { display: none }
+}
 .ax-br { display: inline-flex; align-items: center; gap: 4px }
 .ax-br i { width: 6px; height: 6px; border-radius: 50%; display: block }
+
+/* 域标签条：点一下把镜头搬到对应的那片星云。放在左上一行，因为它是「我在哪」的第一层信息 */
+.ax-domains {
+  position: absolute; left: 14px; top: 9px; z-index: 6;
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+  /* 右上工具栏宽约 450px 且 right:12：不限制宽度的话，窄窗口里标签条会
+     盖住「全览/学习」两个按钮——按钮还在，但点不到，比看不见更糟 */
+  max-width: calc(100% - 480px);
+}
+.ax-dom {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 999px; cursor: pointer; line-height: 1;
+  background: color-mix(in oklab, var(--surface) 82%, transparent);
+  border: 1px solid var(--border);
+  color: var(--text-dim); font-size: 11px;
+  backdrop-filter: blur(6px);
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.ax-dom:hover { border-color: var(--border-2); color: var(--text) }
+.ax-dom.on {
+  color: var(--text);
+  border-color: color-mix(in oklab, var(--accent) 50%, var(--border));
+  background: color-mix(in oklab, var(--accent) 13%, var(--surface));
+}
+.ax-dom i { width: 7px; height: 7px; border-radius: 50%; display: block }
+.ax-dom em { font-style: normal; font-size: 9.5px; opacity: 0.5; margin-left: 1px }
 
 .ax-card {
   position: absolute; right: 12px; top: 44px; width: 336px;
@@ -2032,6 +2261,12 @@ onBeforeUnmount(() => {
 .ax-cd-diff { display: inline-flex; gap: 2px; padding-top: 3px }
 .ax-cd-diff i { width: 5px; height: 5px; border-radius: 50%; background: var(--surface-3) }
 .ax-cd-diff i.lit { background: var(--accent) }
+.ax-cd-domain {
+  display: flex; align-items: center; gap: 4px; margin-top: 5px;
+  font-size: 10px; color: var(--text-faint);
+}
+.ax-cd-domain i { width: 6px; height: 6px; border-radius: 50%; display: block }
+.ax-cd-domain span { opacity: 0.5 }
 .ax-cd-path {
   margin-top: 5px; font-size: 10.5px; color: var(--text-faint); line-height: 1.5;
   word-break: break-all;
@@ -2040,6 +2275,21 @@ onBeforeUnmount(() => {
 .ax-cd-desc {
   margin: 7px 0 0; font-size: 11.5px; line-height: 1.6; color: var(--text-dim);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.ax-cd-dup {
+  display: flex; align-items: center; gap: 5px; margin-top: 6px; flex-wrap: wrap;
+  font-size: 10px; color: var(--text-faint);
+}
+.ax-cd-dup a {
+  color: var(--accent); cursor: pointer; text-decoration: none;
+  padding: 1px 5px; border-radius: 5px; border: 1px solid color-mix(in oklab, var(--accent) 30%, transparent);
+}
+.ax-cd-dup a:hover { background: color-mix(in oklab, var(--accent) 14%, transparent) }
+/* 空壳主题：必须说清「这里没有细分」，否则用户点了以为自己漏看 */
+.ax-cd-hollow {
+  margin-top: 6px; padding: 4px 7px; border-radius: 6px; font-size: 10px; line-height: 1.45;
+  color: var(--text-dim);
+  background: color-mix(in oklab, var(--surface-3) 55%, transparent);
 }
 .ax-cd-meta { display: flex; gap: 12px; margin-top: 8px; font-size: 10.5px; color: var(--text-faint) }
 
